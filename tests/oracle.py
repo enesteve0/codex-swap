@@ -71,4 +71,6 @@ def spawn(op: str, home: Path, env: dict[str, str] | None = None, **payload) -> 
     assert process.stdin
     process.stdin.write(json.dumps({"op": op, **payload}))
     process.stdin.close()
+    # Python 3.12's communicate() flushes a closed stdin and raises; 3.13+ skips it.
+    process.stdin = None
     return process
