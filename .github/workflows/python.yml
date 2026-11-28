@@ -29,3 +29,5 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: uv sync --locked
       - run: uv run pytest -q
+      - name: Build, check and privately install the package
+        run: uv run python scripts/verify_python_package.py

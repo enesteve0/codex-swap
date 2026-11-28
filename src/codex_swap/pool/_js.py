@@ -12,14 +12,14 @@ MAX_SAFE_INTEGER = 2**53 - 1
 
 # String.prototype.trim: WhiteSpace (incl. U+FEFF and Unicode Zs) plus LineTerminator.
 # Python's str.strip() differs: it also strips U+001C..U+001F and U+0085, and keeps U+FEFF.
-_JS_WHITESPACE = (
+JS_WHITESPACE = (
     "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008"
     "\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
 )
 
 
 def js_trim(value: str) -> str:
-    return value.strip(_JS_WHITESPACE)
+    return value.strip(JS_WHITESPACE)
 
 
 def is_number(value: object) -> bool:

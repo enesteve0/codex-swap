@@ -77,7 +77,7 @@ Mirrors Claude Swap's conventions:
 | `pool/lock.py` | `<path>.write-lock` directory protocol (owner file, rename publish, dead-owner recovery, backoff) | `storage/file-lock.js` |
 | `pool/store.py` | in-lock read (`.reset-intent`, WAL only on ENOENT, `.pending-auth.json` overlay, fail closed) → mutate → WAL → temp → rename → cleanup; `.bak` rotation | `storage.js:2037-2196` |
 | `pool/record_id.py` | `record:`+sha256 with JS number formatting | `record-identity.js` |
-| `runtime_state.py` | read-only quota-cache.json, runtime-observability.json, inference-activity/ for cached quota and "Last routed" | replaces the `status --json` call |
+| `runtime_state.py` | read-only quota-cache.json, reset-credits.json, runtime-observability.json, the app-bind and app-helper status files, and inference-activity/ for cached quota and "Last routed" | replaces the `status --json` call |
 | `auth/oauth.py`, `auth/claims.py`, `auth/login.py` | PKCE, callback on ::1+127.0.0.1:1455, manual paste, exchange, workspaces + `/wham/accounts/check`, add vs. re-sign-in writes that preserve selection | `auth/*`, `login-oauth.js`, `account-pool-write.js` |
 | `usage.py` | `wham/usage` GET with identity check, ≤3 concurrent, 5 s timeout | `fetchQuotas` |
 | `prefs.py` | theme file (same XDG/APPDATA path) | `backend.ts` |
@@ -162,6 +162,23 @@ their own lockfile. pytest runs these against the real upstream:
   - oracle interop tests
   - packaging check: build, install into a temp venv, then `--version` and
     `list --json` on an empty home, plus a wheel/sdist allowlist
+
+### Phase 1 status (2026-11-29)
+Built and tested on the `python-port` branch: the pool layer, `runtime_state.py`, `usage.py`,
+`auth/`, `prefs.py`, `local.py` (the real backend), `cli.py` and the Textual dashboard (`tui/`).
+`codex-swap run` reports that managed launches are not in the Python version yet.
+
+Deliberate differences from codex-multi-auth, all compatible with its router:
+- Unknown pool fields from a newer upstream are preserved on Python writes; upstream drops
+  them on its own next save.
+- `.pending-auth.json` entries are applied on every read but pruned only by upstream's saves.
+- Reads never write: a V1 pool is migrated in memory and saved as V3 on the next edit.
+- Sign-in uses Codex Swap's own prompt (open the browser, paste the redirect URL, or go back)
+  instead of upstream's menu, and prints the link rather than copying it to the clipboard.
+- New rows store the `recordId` upstream's router would derive, so references stay stable.
+
+Still to check by hand: a real browser sign-in against auth.openai.com (the token request uses
+urllib's default User-Agent), and the dashboard in Windows Terminal.
 
 ## Phase 2: Python router for `codex-swap run`
 1. **Spike first: capture Codex 0.172.0 against a logging stub.** Check:

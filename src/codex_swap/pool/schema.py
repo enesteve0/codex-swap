@@ -33,7 +33,7 @@ def _identity_key(value: object, field: str) -> str | None:
     return js_trim(value) or None
 
 
-def _ref(account: Account) -> Ref:
+def identity_ref(account: Account) -> Ref:
     """toAccountIdentityRef: trimmed accountId, trimmed lowercase email, trimmed refresh token."""
     account_id = _identity_key(account.get("accountId"), "accountId")
     email = _identity_key(account.get("email"), "email")
@@ -45,7 +45,7 @@ def _selection_ref(raw_accounts: list, index: int) -> Ref:
     row = raw_accounts[index] if index < len(raw_accounts) else None
     if not isinstance(row, dict):
         return (None, None, None)
-    return _ref({key: row.get(key) if isinstance(row.get(key), str) else None
+    return identity_ref({key: row.get(key) if isinstance(row.get(key), str) else None
                  for key in ("accountId", "email", "refreshToken")})
 
 
@@ -181,7 +181,7 @@ def _dedupe_pass(accounts: list[Account]) -> list[Account]:
             id_owners[account_id].discard(index)
 
     for account in accounts:
-        ref = account_id, email, token = _ref(account)
+        ref = account_id, email, token = identity_ref(account)
         existing = None
         if account_id and email and (account_id, email) in composite:
             existing = composite[account_id, email].newest()
@@ -235,7 +235,7 @@ def _newest_matching(accounts: list[Account], refs: list[Ref], matches: Callable
     return found
 
 
-def _find_matching_index(accounts: list[Account], refs: list[Ref], candidate: Ref) -> int | None:
+def find_matching_index(accounts: list[Account], refs: list[Ref], candidate: Ref) -> int | None:
     account_id, email, token = candidate
     if account_id and email:
         found = _newest_matching(accounts, refs, lambda ref: ref[0] == account_id and ref[1] == email)
@@ -272,7 +272,7 @@ def _resolve_selection(accounts: list[Account], refs: list[Ref], candidate: Ref,
     if not accounts:
         return 0
     account_id, email, token = candidate
-    found = _find_matching_index(accounts, refs, _ref({"accountId": account_id, "email": email, "refreshToken": token}))
+    found = find_matching_index(accounts, refs, identity_ref({"accountId": account_id, "email": email, "refreshToken": token}))
     return found if found is not None else clamp_index(fallback, len(accounts))
 
 
@@ -331,7 +331,7 @@ def normalize(data: object) -> dict | None:
     valid = [_keep_live_invalidation(account) for account in base["accounts"]
              if isinstance(account, dict) and isinstance(account.get("refreshToken"), str) and js_trim(account["refreshToken"])]
     accounts = deduplicate(valid)
-    refs = [_ref(account) for account in accounts]
+    refs = [identity_ref(account) for account in accounts]
     result: dict[str, Any] = {
         "version": 3,
         "accounts": accounts,

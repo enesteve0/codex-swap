@@ -92,6 +92,164 @@ const ops = {
   },
 };
 
+// Sign-in (src/codex_swap/auth). Each op runs upstream's own helpers; the only copied code is
+// the post-sign-in glue of runAuthLoginFlow, which upstream does not export.
+const fixedNow = (now) => {
+  const real = Date.now;
+  Date.now = () => now;
+  return () => { Date.now = real; };
+};
+Object.assign(ops, {
+  // A real authorization flow: Python rebuilds the URL from the verifier and state upstream chose.
+  async auth_authorize({forceNewLogin}) {
+    const m = await lib("auth/auth.js");
+    const flow = await m.createAuthorizationFlow({forceNewLogin});
+    return {verifier: flow.pkce.verifier, challenge: flow.pkce.challenge, state: flow.state, url: flow.url};
+  },
+  async auth_parse_inputs({inputs, expectedState}) {
+    const auth = await lib("auth/auth.js");
+    const manual = await lib("codex-manager/manual-callback.js");
+    return {results: inputs.map((input) => ({
+      parsed: auth.parseAuthorizationInput(input),
+      classified: manual.classifyManualCallbackInput(input, expectedState),
+    }))};
+  },
+  // Claims, workspace candidates, the picker's offer, and resolveAccountSelection for token pairs.
+  async auth_claims({pairs}) {
+    const auth = await lib("auth/auth.js");
+    const t = await lib("auth/token-utils.js");
+    const oauth = await lib("codex-manager/login-oauth.js");
+    const choice = await lib("codex-manager/login-workspace-choice.js");
+    const results = [];
+    for (const {access, idToken, target, org} of pairs) {
+      const candidates = t.getAccountIdCandidates(access, idToken);
+      let offered = null;
+      await choice.chooseLoginWorkspace(candidates, {
+        interactive: true,
+        select: async (items) => { offered = items.map((item) => item.value); return null; },
+      });
+      const {access: _a, idToken: _i, refresh: _r, expires: _e, ...selection} =
+        oauth.resolveAccountSelection({access, idToken, refresh: "r", expires: 1}, org ?? undefined, target ?? undefined);
+      results.push({
+        decodedAccess: access ? auth.decodeJWT(access) : null,
+        decodedId: idToken ? auth.decodeJWT(idToken) : null,
+        accountId: t.extractAccountId(access) ?? null,
+        email: t.extractAccountEmail(access, idToken) ?? null,
+        candidates,
+        best: t.selectBestAccountCandidate(candidates) ?? null,
+        personal: candidates.map((c) => t.isPersonalAccountCandidate(c)),
+        offered,
+        selection,
+      });
+    }
+    return {results};
+  },
+  // exchangeAuthorizationCode against canned token-endpoint responses, recording its request.
+  async auth_exchange({responses, now}) {
+    const auth = await lib("auth/auth.js");
+    const restore = fixedNow(now);
+    const results = [];
+    try {
+      for (const {status, body} of responses) {
+        let request = null;
+        globalThis.fetch = async (url, init) => {
+          request = {url: String(url), method: init.method, headers: init.headers, body: String(init.body)};
+          return new Response(body, {status});
+        };
+        try {
+          results.push({result: await auth.exchangeAuthorizationCode("the code", "the-verifier"), request});
+        } catch (error) {
+          results.push({error: error.name, request});
+        }
+      }
+    } finally {
+      restore();
+    }
+    return {results};
+  },
+  async auth_accounts_check({payloads}) {
+    const m = await lib("auth/account-access.js");
+    return {results: payloads.map((payload) => m.parseAuthorizedAccounts(payload))};
+  },
+  // `login --preserve-selection [--account <slot>]` after a successful OAuth exchange, per scenario:
+  // writes `poolText` (or no file), runs login-flow.js:247-458 with upstream's helpers, and returns
+  // the resulting pool file. `authorized` is the accounts/check payload, or null when that call fails.
+  async auth_login_many({scenarios}) {
+    const s = await storage();
+    const {readdirSync, readFileSync, rmSync, writeFileSync} = await import("node:fs");
+    const {basename, dirname, join: joinPath} = await import("node:path");
+    const flow = await lib("codex-manager/login-flow.js");
+    const oauth = await lib("codex-manager/login-oauth.js");
+    const choice = await lib("codex-manager/login-workspace-choice.js");
+    const access = await lib("auth/account-access.js");
+    const t = await lib("auth/token-utils.js");
+    const orgs = await lib("auth/org-override.js");
+    const ids = await lib("storage/record-identity.js");
+    const path = s.getStoragePath();
+    const read = () => { try { return readFileSync(path, "utf8"); } catch { return null; } };
+    const results = [];
+    for (const sc of scenarios) {
+      // Start clean: a leftover backup or journal from the previous scenario could be recovered.
+      for (const name of readdirSync(dirname(path))) {
+        if (name.startsWith(basename(path))) rmSync(joinPath(dirname(path), name), {force: true, recursive: true});
+      }
+      if (sc.poolText !== null) writeFileSync(path, sc.poolText);
+      if (sc.envOrg) process.env.CODEX_AUTH_ACCOUNT_ID = sc.envOrg;
+      else delete process.env.CODEX_AUTH_ACCOUNT_ID;
+      const restore = fixedNow(sc.now);
+      try {
+        const storage = await s.loadAccounts();
+        const expectedAccount = sc.slot ? (storage ? flow.resolveLoginAccountTarget(storage, String(sc.slot)) : null) : undefined;
+        if (sc.slot && !expectedAccount) throw Error("missing target");
+        const expectedAccountIndex = expectedAccount && storage ? storage.accounts.indexOf(expectedAccount) : -1;
+        const tokenResult = {type: "success", ...sc.tokens, multiAccount: true};
+        const workspaceOverride = expectedAccount || orgs.resolveOrgOverride(undefined)
+          ? undefined
+          : await choice.chooseLoginWorkspace(t.getAccountIdCandidates(tokenResult.access, tokenResult.idToken),
+            {interactive: true, select: async () => sc.choice});
+        if (workspaceOverride === null) {
+          results.push({cancelled: true, text: read()});
+          continue;
+        }
+        let resolved = oauth.resolveAccountSelection(tokenResult, workspaceOverride, expectedAccount?.accountId);
+        if (!expectedAccount && resolved.accountIdOverride) {
+          const authorized = sc.authorized === null ? null : access.parseAuthorizedAccounts(sc.authorized);
+          const constrained = access.applyAuthorizedAccountConstraint(resolved, authorized);
+          if (constrained.result?.changed) {
+            if (resolved.accountIdSource === "manual") {
+              resolved = {...resolved, codexCliMirror: {forAccountId: resolved.accountIdOverride, accountId: constrained.result.accountId}};
+            } else {
+              resolved = {...constrained.selection, codexCliMirror: null};
+            }
+          } else if (authorized?.accountIds.includes(resolved.accountIdOverride.trim())) {
+            resolved = {...resolved, codexCliMirror: null};
+          }
+        }
+        // A router may rewrite the pool while the user signs in.
+        if (sc.poolTextAtWrite) writeFileSync(path, sc.poolTextAtWrite);
+        const persisted = await oauth.persistAccountPool([resolved], false, {
+          preserveSelection: true,
+          expectedAccount: expectedAccount ?? undefined,
+          expectedAccountIndex: expectedAccountIndex >= 0 ? expectedAccountIndex : undefined,
+        });
+        const text = read();
+        results.push({
+          text,
+          outcome: persisted?.outcome ?? null,
+          accountIndex: persisted?.accountIndex ?? null,
+          accountEnabled: persisted?.accountEnabled ?? null,
+          recordIds: JSON.parse(text).accounts.map((account) => ids.resolveAccountRecordId(account)),
+        });
+      } catch (error) {
+        results.push({error: error.name, message: error.message, text: read()});
+      } finally {
+        restore();
+      }
+    }
+    return {results};
+  },
+});
+
 let input = "";
 for await (const chunk of process.stdin) input += chunk;
 const request = JSON.parse(input);
