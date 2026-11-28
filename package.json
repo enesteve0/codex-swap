@@ -1,0 +1,25 @@
+{
+  "name": "codex-swap-tui",
+  "version": "0.1.0",
+  "description": "Terminal account switcher and usage dashboard for Codex",
+  "type": "module",
+  "license": "MIT",
+  "engines": {"node": ">=22.19.0"},
+  "bin": {"codex-swap": "./dist/cli.js"},
+  "files": ["dist", "README.md", "LICENSE", "NOTICE.md"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --no-warnings --test"
+  },
+  "dependencies": {
+    "codex-multi-auth": "2.26.2",
+    "ink": "6.8.0",
+    "react": "19.2.3"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.7",
+    "@types/react": "19.2.7",
+    "ink-testing-library": "4.0.0",
+    "typescript": "5.9.3"
+  }
+}

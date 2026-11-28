@@ -1,0 +1,8 @@
+node_modules/
+dist/
+*.tgz
+.env*
+*.sqlite*
+*.jsonl
+auth.json
+openai-codex-accounts.json*
