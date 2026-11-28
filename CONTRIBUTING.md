@@ -34,7 +34,7 @@ node scripts/verify-package.mjs
 | --- | --- |
 | Account identity and edits | [Model tests](test/model.test.mjs) and [CLI lifecycle tests](test/cli.test.mjs) exercise duplicate-email workspaces, stale references, pinning, enabling, disabling, and removal. |
 | Terminal interactions | [Dashboard tests](test/dashboard.test.mjs) exercise the menu, keyboard navigation, confirmation, cancellation, and theme preview. |
-| Session launcher and routing | [Routing tests](test/rotation.test.mjs) exercise the version-checked adapter, a manual switch in one thread, and quota fallback with synthetic upstream responses. |
+| Session launcher and routing | [Routing tests](test/rotation.test.mjs) exercise the version-checked launcher and sign-in adapters, the skipped install setup, a manual switch in one thread, and quota fallback with synthetic upstream responses. |
 | Installable package | [Package verification](scripts/verify-package.mjs) checks allowed files, installs into a temporary prefix, and exercises the installed command. |
 
 CI runs the portable build, tests, and package verification on macOS, Linux,

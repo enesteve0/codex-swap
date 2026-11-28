@@ -7,9 +7,10 @@ a separate release decision after the source and package are reviewed.
 
 1. Review the [product acceptance criteria](PRODUCT.md#acceptance-criteria)
    against the intended change.
-2. Keep the version consistent in [`package.json`](../package.json), the
-   lockfile, the CLI version output, and the package verification script.
-   Update the install example in the README for a new package filename.
+2. Keep the version consistent in [`package.json`](../package.json) and the
+   lockfile. The CLI version output and the package verification script read
+   it from `package.json`. Update the install example in the README for a new
+   package filename.
 3. Verify from a clean checkout using the lockfile:
 
    ```sh

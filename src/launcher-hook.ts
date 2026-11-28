@@ -1,38 +1,48 @@
-// Compatibility adapter for the pinned MIT-licensed upstream launcher.
+// Compatibility adapter for the pinned MIT-licensed upstream router and sign-in flow.
 // Loads in managed child processes only. The installed dependency stays intact.
-import {registerHooks,createRequire} from "node:module";
+import * as nodeModule from "node:module";
 import {dirname,join} from "node:path";
 import {pathToFileURL} from "node:url";
 
-const require=createRequire(import.meta.url);
+const require=nodeModule.createRequire(import.meta.url);
 const packageJson=require("codex-multi-auth/package.json") as {version:string};
-const launcher=pathToFileURL(join(dirname(require.resolve("codex-multi-auth/package.json")),"scripts/codex.js")).href;
+const root=dirname(require.resolve("codex-multi-auth/package.json"));
+const launcher=pathToFileURL(join(root,"scripts/codex.js")).href;
+const loginFlow=pathToFileURL(join(root,"dist/lib/codex-manager/login-flow.js")).href;
 
-export function adaptLauncher(input:string):string {
+function patch(input:string,edits:Array<[from:string,to:string]>):string {
   let code=input.replaceAll("\r\n","\n");
-  const replace=(from:string,to:string)=>{
+  for(const [from,to] of edits) {
     if(code.split(from).length!==2) throw Error("Unsupported Codex router build.");
     code=code.replace(from,()=>to);
-  };
-  replace('const resumeProvider = resolveResumeSessionProvider(rawArgs, baseContext.env);',
-    'const resumeProvider = await indexedProvider(rawArgs, baseContext.env);');
-  replace('detachOnExit: true,\n\t\t\tuseCanonicalHome: true,\n\t\t\tproviderId:',
-    'detachOnExit: false,\n\t\t\tuseCanonicalHome: true,\n\t\t\tproviderId:');
-  replace('`openai_base_url=${configTomlModule.tomlStringLiteral(proxyBaseUrl)}`,',
-    '`openai_base_url=${configTomlModule.tomlStringLiteral(proxyBaseUrl)}`,\n\t\t\t\'model_provider="openai"\',');
-  replace('return upstreamBaseUrl\n\t\t? { clientApiKey, upstreamBaseUrl }',
-    'return upstreamBaseUrl\n\t\t? { clientApiKey, upstreamBaseUrl, nativeOpenai: true }');
-  replace(': { clientApiKey };', ': { clientApiKey, nativeOpenai: true };');
-  replace('repairCodexSessionIndex(resolveCodexHomeDir(baseEnv));',
-    '// The shared SQLite catalog also contains compressed rollouts.');
-  replace('if (hasNativeAppBinding(process.env)) {\n        const forced',
-    'if (hasNativeAppBinding(process.env)) {\n        console.error("A desktop router binding conflicts with Codex Swap. Use the official Codex command for that binding.");\n        return 1;\n        const forced');
-  replace('if (!enabled) {\n\t\tif (requireConfiguredUpstream)',
-    'if (!enabled) {\n\t\tif (true)');
-  replace('if (!configTomlModule) {\n\t\tif (requireConfiguredUpstream)',
-    'if (!configTomlModule) {\n\t\tif (true)');
-  replace('const CODEX_ROOT_COMMANDS = new Set([', 'const CODEX_ROOT_COMMANDS = new Set(["agents","queue","migrate-nfs-db",');
-  replace('const forwardArgs = [...forcedAccount.forwardArgs];', `const forwardArgs = [...forcedAccount.forwardArgs];
+  }
+  return code;
+}
+
+export function adaptLauncher(input:string):string {
+  return patch(input,[
+    ['const resumeProvider = resolveResumeSessionProvider(rawArgs, baseContext.env);',
+      'const resumeProvider = await indexedProvider(rawArgs, baseContext.env);'],
+    ['detachOnExit: true,\n\t\t\tuseCanonicalHome: true,\n\t\t\tproviderId:',
+      'detachOnExit: false,\n\t\t\tuseCanonicalHome: true,\n\t\t\tproviderId:'],
+    ['`openai_base_url=${configTomlModule.tomlStringLiteral(proxyBaseUrl)}`,',
+      '`openai_base_url=${configTomlModule.tomlStringLiteral(proxyBaseUrl)}`,\n\t\t\t\'model_provider="openai"\','],
+    ['return upstreamBaseUrl\n\t\t? { clientApiKey, upstreamBaseUrl }',
+      'return upstreamBaseUrl\n\t\t? { clientApiKey, upstreamBaseUrl, nativeOpenai: true }'],
+    [': { clientApiKey };', ': { clientApiKey, nativeOpenai: true };'],
+    ['repairCodexSessionIndex(resolveCodexHomeDir(baseEnv));',
+      '// The shared SQLite catalog also contains compressed rollouts.'],
+    ['if (hasNativeAppBinding(process.env)) {\n        const forced',
+      'if (hasNativeAppBinding(process.env)) {\n        console.error("A desktop router binding conflicts with Codex Swap. Use the official Codex command for that binding.");\n        return 1;\n        const forced'],
+    ['if (!enabled) {\n\t\tif (requireConfiguredUpstream)',
+      'if (!enabled) {\n\t\tif (true)'],
+    ['if (!configTomlModule) {\n\t\tif (requireConfiguredUpstream)',
+      'if (!configTomlModule) {\n\t\tif (true)'],
+    ['const CODEX_ROOT_COMMANDS = new Set([', 'const CODEX_ROOT_COMMANDS = new Set(["agents","queue","migrate-nfs-db",'],
+    // Codex Swap pins the router, so upgrade advice for a global install does not apply.
+    ['function shouldRunStartupUpdateNotice(rawArgs, normalizedArgs) {',
+      'function shouldRunStartupUpdateNotice(rawArgs, normalizedArgs) {\n\tif (process.env.CODEX_SWAP_LAUNCH === "1") return false;'],
+    ['const forwardArgs = [...forcedAccount.forwardArgs];', `const forwardArgs = [...forcedAccount.forwardArgs];
     const rootCommand = findForwardedCommand(forwardArgs)?.command;
     const options = [];
     for (let i = 0; i < forwardArgs.length && forwardArgs[i] !== "--"; i++) {
@@ -45,8 +55,8 @@ export function adaptLauncher(input:string):string {
         || forcedAccount.forwardArgs.length !== rawArgs.length) {
       console.error("Use Codex Swap run for local interactive sessions, resume, and fork. Other commands belong to codex.");
       return 2;
-    }`);
-  replace('function readRolloutSessionMeta(path) {', `async function indexedProvider(args, env) {
+    }`],
+    ['function readRolloutSessionMeta(path) {', `async function indexedProvider(args, env) {
     const command = findForwardedCommand(args);
     if (!command || !["resume","fork"].includes(command.command) || args.includes("--last")) return "openai";
     const at = findRootPositional(args, command.index + 1).index;
@@ -63,18 +73,34 @@ export function adaptLauncher(input:string):string {
       throw Error("This conversation uses a different provider. Open it with the official codex command.");
     } finally { db.close(); }
   }
-  function readRolloutSessionMeta(path) {`);
-  return code;
+  function readRolloutSessionMeta(path) {`],
+  ]);
 }
 
-if (process.env.CODEX_SWAP_LAUNCH==="1") {
+// --preserve-selection and --account skip the manager's own dashboard, so a cancelled
+// sign-in method prompt must exit like upstream's other explicit-mode cancel paths
+// instead of re-entering the same prompt.
+export function adaptLoginFlow(input:string):string {
+  return patch(input,[
+    ['if (signInMode === "cancel") {\n                if (existingCount > 0) {',
+      'if (signInMode === "cancel") {\n                if (!explicitSignInMode && existingCount > 0) {'],
+  ]);
+}
+
+const adapters=new Map([[launcher,adaptLauncher],[loginFlow,adaptLoginFlow]]);
+
+// Managed Codex inherits NODE_OPTIONS, so this module also loads into every Node
+// process Codex starts in the user's project. Stay inert there: registerHooks is
+// read at runtime because a static import fails to link before Node 22.15.
+if (process.env.CODEX_SWAP_LAUNCH==="1" && typeof nodeModule.registerHooks==="function") {
   if(packageJson.version!=="2.26.2") throw Error("Unsupported account router version.");
-  registerHooks({
+  nodeModule.registerHooks({
     load(url,context,next) {
       const loaded=next(url,context);
-      if(url!==launcher) return loaded;
+      const adapt=adapters.get(url);
+      if(!adapt) return loaded;
       const source=typeof loaded.source==="string"?loaded.source:loaded.source?Buffer.from(loaded.source as Uint8Array).toString("utf8"):"";
-      return {...loaded,source:adaptLauncher(source)};
+      return {...loaded,source:adapt(source)};
     },
   });
 }

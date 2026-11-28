@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {mutate,ref,rows,selectRow,clean} from "../dist/model.js";
+import {mutate,ref,rows,selectRow,clean,placeWindows} from "../dist/model.js";
 
 const account=(recordId, workspace, email="same@example.test")=>({
   recordId,email,accountId:workspace,
@@ -41,6 +41,21 @@ test("remove a different account without assigning its slot to the pin",()=>{
   assert.equal(after.accounts[0].recordId,b.recordId);
   assert.equal(mutate(after,"auto").pinnedAccountIndex,undefined);
   assert.equal(mutate(after,"remove",ref(b)).pinnedAccountIndex,undefined);
+});
+test("a manual pin clears only the target's rate-limit markers",()=>{
+  const limited=pool([a,{...b,rateLimitResetTimes:{codex:Date.now()+60_000}},{...c,rateLimitResetTimes:{codex:1}}]);
+  const pinned=mutate(limited,"switch",ref(b));
+  assert.equal(pinned.accounts[1].rateLimitResetTimes,undefined);
+  assert.deepEqual(pinned.accounts[2].rateLimitResetTimes,{codex:1});
+  assert.ok(limited.accounts[1].rateLimitResetTimes,"the input pool is not modified");
+});
+test("usage windows are labelled by their length, not their position",()=>{
+  const five={usedPercent:20,resetAtMs:1,minutes:300}, week={usedPercent:70,resetAtMs:2,minutes:10080};
+  assert.deepEqual(placeWindows([five,week]),{fiveHour:{usedPercent:20,resetAtMs:1},weekly:{usedPercent:70,resetAtMs:2}});
+  assert.deepEqual(placeWindows([week,five]),{fiveHour:{usedPercent:20,resetAtMs:1},weekly:{usedPercent:70,resetAtMs:2}});
+  assert.deepEqual(placeWindows([week,undefined]),{weekly:{usedPercent:70,resetAtMs:2}});
+  assert.deepEqual(placeWindows([{usedPercent:5},{usedPercent:6}]),{fiveHour:{usedPercent:5,resetAtMs:undefined},weekly:{usedPercent:6,resetAtMs:undefined}});
+  assert.deepEqual(placeWindows([{usedPercent:5,minutes:1440},{}]),{});
 });
 test("terminal controls are stripped from untrusted account labels",()=>{
   assert.equal(clean("\x1b\u202ehello\n"),"  hello ");

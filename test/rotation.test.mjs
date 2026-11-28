@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {mkdtemp, rm, writeFile, mkdir, readFile} from "node:fs/promises";
+import {existsSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {dirname,join} from "node:path";
 import {pathToFileURL} from "node:url";
 import {createRequire} from "node:module";
-import {adaptLauncher} from "../dist/launcher-hook.js";
+import {execFile} from "node:child_process";
+import {promisify} from "node:util";
+import {adaptLauncher,adaptLoginFlow} from "../dist/launcher-hook.js";
+import {backendEnv} from "../dist/backend.js";
 import {mutate,ref} from "../dist/model.js";
 const require=createRequire(import.meta.url);
 const root=dirname(require.resolve("codex-multi-auth/package.json"));
@@ -17,8 +21,48 @@ test("portable loader adapts the exact shipped upstream launcher and rejects une
   assert.match(patched,/readOnly: true/);
   assert.match(patched,/nativeOpenai: true/);
   assert.match(patched,/model_provider="openai"/);
+  assert.match(patched,/if \(process\.env\.CODEX_SWAP_LAUNCH === "1"\) return false;/);
   assert.throws(()=>adaptLauncher("unsupported source"),/Unsupported/);
   assert.equal(await readFile(join(root,"scripts/codex.js"),"utf8"),source);
+});
+
+test("a cancelled sign-in method prompt exits instead of re-entering it",async()=>{
+  const source=await readFile(join(root,"dist/lib/codex-manager/login-flow.js"),"utf8");
+  assert.match(adaptLoginFlow(source),
+    /if \(signInMode === "cancel"\) \{\n\s+if \(!explicitSignInMode && existingCount > 0\) \{/);
+  assert.throws(()=>adaptLoginFlow("unsupported source"),/Unsupported/);
+});
+
+test("the loader stays inert in other Node processes that managed Codex starts",async()=>{
+  // A static registerHooks import fails to link before Node 22.15, in any project process.
+  const hook=await readFile(new URL("../dist/launcher-hook.js",import.meta.url),"utf8");
+  assert.doesNotMatch(hook,/import\s*\{[^}]*registerHooks[^}]*\}\s*from\s*["']node:module["']/);
+  const {stdout}=await promisify(execFile)(process.execPath,
+    ["--import="+new URL("../dist/launcher-hook.js",import.meta.url).href,"-e","console.log('ok')"],
+    {cwd:tmpdir(),env:{...process.env,CODEX_SWAP_LAUNCH:"1"}});
+  assert.equal(stdout.trim(),"ok");
+});
+
+test("manager calls skip the one-time install setup without claiming its marker",async()=>{
+  const dir=await mkdtemp(join(tmpdir(),"codex-swap-first-run-"));
+  const {ensureFirstRunSetup}=await import(pathToFileURL(join(root,"dist/lib/runtime/first-run.js")).href);
+  const calls=[];
+  const step=name=>async()=>{calls.push(name);return "completed";};
+  const deps={installedContext:true,markerPath:join(dir,"first-run.json"),notify:()=>{},
+    resolveRotation:()=>true,detectDesktopApp:()=>true,
+    enforceAuthStore:step("config.toml"),bindCodexApp:step("desktop app"),installLauncher:step("launcher")};
+  // A minimal base keeps CI variables out, so the opt-out under test is the only gate.
+  const base={PATH:process.env.PATH};
+  try {
+    for(const kind of ["status","login"])
+      assert.deepEqual(await ensureFirstRunSetup({...deps,env:backendEnv(kind,base)}),{ran:false,reason:"ci"});
+    assert.deepEqual(calls,[]);
+    assert.equal(existsSync(deps.markerPath),false);
+    assert.equal(backendEnv("run",base).npm_config_ignore_scripts,undefined);
+    // Control: the same setup runs without the opt-out.
+    assert.equal((await ensureFirstRunSetup({...deps,env:base})).ran,true);
+    assert.deepEqual(calls,["config.toml","desktop app","launcher"]);
+  } finally {await rm(dir,{recursive:true,force:true});}
 });
 
 test("live runtime honors a per-thread manual change and falls back on a quota rejection",async()=>{

@@ -12,10 +12,18 @@ const menu: Array<{label:string;view: View|"quit"}> = [
   {label:"Theme",view:"theme"},{label:"Quit",view:"quit"}
 ];
 const titles: Partial<Record<View,string>>=Object.fromEntries(menu.filter(x=>x.view!=="quit").map(x=>[x.view,x.label]));
-const formatReset = (ms: number) => new Date(ms).toLocaleString([], {month:"short", day:"numeric", hour:"2-digit", minute:"2-digit"});
+const addIndex=menu.findIndex(x=>x.view==="add");
+const accountViews: View[]=["switch","toggle","remove","add"];
+function resetText(ms: number, now=Date.now()) {
+  const minutes=Math.ceil((ms-now)/60_000);
+  if (minutes<=0) return "reset time passed";
+  const d=Math.floor(minutes/1440), h=Math.floor(minutes%1440/60), m=minutes%60;
+  const at=new Date(ms).toLocaleString([],d?{month:"short",day:"numeric"}:{hour:"2-digit",minute:"2-digit"});
+  return `resets in ${d?`${d}d ${h}h`:h?`${h}h ${m}m`:`${m}m`} (${at})`;
+}
 function windowText(window?: Window) {
   if (!window || !Number.isFinite(window.usedPercent)) return "Not reported";
-  return `${window.usedPercent}% used${window.resetAtMs ? " · resets " + formatReset(window.resetAtMs) : ""}`;
+  return `${Math.round(window.usedPercent)}% used${window.resetAtMs ? " · " + resetText(window.resetAtMs) : ""}`;
 }
 export function quotaText(q?: Quota) {
   if(!q || (q.unavailable&&!q.fiveHour&&!q.weekly)) return "Quota unavailable";
@@ -62,6 +70,10 @@ export function Dashboard({api,initialView="home",initialNotice="",onLogin}:{
     return ()=>{mounted.current=false;stdout.off("resize",resize);};
   },[stdout,api]);
   useEffect(()=>{
+    // An empty pool starts on Add account, the only action that can help.
+    if(!loading&&view==="home"&&snapshot&&!snapshot.accounts.length) setIndex(addIndex);
+  },[loading]);
+  useEffect(()=>{
     if (view!=="watch"&&view!=="auto") return;
     const ctl=new AbortController();
     let querying=false;
@@ -96,6 +108,8 @@ export function Dashboard({api,initialView="home",initialNotice="",onLogin}:{
     setTarget(undefined);
     setView(next);
     setNotice("");
+    // Pickers act on the current pool, which may have changed since the last read.
+    if(accountViews.includes(next)) void refresh();
   }
   async function change(action:Operation,row?:Row) {
     if (changing.current) return;
@@ -115,6 +129,8 @@ export function Dashboard({api,initialView="home",initialNotice="",onLogin}:{
       const message=error instanceof Error ? error.message : "";
       setNotice(/^(The selected account|That account|There are no saved|Account selection state|Could not save the account)/.test(message)
         ? message : "Could not save the account change.");
+      // Show the current entries so the user can choose again.
+      void refresh();
     }
     finally {changing.current=false;setBusy(false);}
   }
@@ -186,6 +202,7 @@ export function Dashboard({api,initialView="home",initialNotice="",onLogin}:{
       .map(a=><Text color={foreground} key={key(a.ref)+a.slot} wrap="truncate">{rowLabel(a)} · {a.health}</Text>)}
     {view==="confirm"&&target?<Text color={foreground} wrap="truncate">Remove {rowLabel(target)}?</Text>:null}
     {loading?<Text dimColor>Reading saved accounts…</Text>:null}
+    {!loading&&!accounts.length&&(view==="home"||!choices.length)?<Text color={foreground}>No saved accounts. Choose Add account.</Text>:null}
     {view==="watch"&&checking?<Text dimColor>Checking usage…</Text>:null}
     {view==="watch"?accounts.slice(watchStart,watchStart+watchPage).map(a=>{
       const live=quotas[key(a.ref)], cached=snapshot?.quotas[key(a.ref)];
@@ -201,7 +218,6 @@ export function Dashboard({api,initialView="home",initialNotice="",onLogin}:{
       color={selected===start+i?accent:foreground} bold={selected===start+i}>
       {selected===start+i?"> ":"  "}{c}
     </Text>)}
-    {!loading&&!choices.length&&!accounts.length?<Text>No saved accounts. Choose Add account.</Text>:null}
     {notice?<Text wrap="truncate" color={busy?accent:undefined}>{notice}</Text>:null}
     <Text dimColor>↑ ↓ {view==="watch"?"scroll":"move"} · {view==="watch"?"Esc back":"Enter select · "+(view==="home"?"q quit":"Esc back")}</Text>
   </Box>;
