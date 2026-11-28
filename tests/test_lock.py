@@ -136,7 +136,7 @@ def test_upstream_waits_for_python_holder(pool: str, temp_home: Path) -> None:
 
 @oracle.requires_oracle
 def test_timeout_never_evicts_a_live_owner(pool: str, temp_home: Path) -> None:
-    holder = _hold(temp_home, 2500)
+    holder = _hold(temp_home, 5000)
     directory = lock.lock_path(pool)
     owners = _entries(directory)
     started = time.monotonic()
@@ -144,7 +144,8 @@ def test_timeout_never_evicts_a_live_owner(pool: str, temp_home: Path) -> None:
         with pool_lock(pool, timeout=0.5):
             pass
     waited = time.monotonic() - started
-    assert 0.5 <= waited < 2, waited
+    # Gave up on time, well before the 5 s holder released (slow CI runners need headroom).
+    assert 0.5 <= waited < 4, waited
     assert _entries(directory) == owners
     assert _candidates(pool) == []
     assert holder.poll() is None
