@@ -1,0 +1,26 @@
+[project]
+name = "codex-swap-tui"
+version = "0.2.0.dev0"
+description = "Terminal account switcher and usage dashboard for Codex"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE", "NOTICE.md"]
+requires-python = ">=3.12"
+dependencies = [
+  # Process liveness for the shared pool lock; os.kill(pid, 0) terminates processes on Windows.
+  "psutil>=7; sys_platform == 'win32'",
+]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/codex_swap"]
+
+[dependency-groups]
+dev = ["pytest>=8.3", "pytest-xdist>=3.5"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
