@@ -35,9 +35,30 @@ in the repository only as a test oracle.
 - Codex 0.172 sends its own bearer token and `chatgpt-account-id` to the
   configured `openai_base_url`, and, before any prompt, runs
   workspace-routing discovery against `chatgpt_base_url`
-  (`/wham/accounts/check`, with a per-workspace `backend_origin`). Whether it
-  falls back from WebSocket to SSE on HTTP 426 is not yet verified; Phase 0
-  settles it.
+  (`/wham/accounts/check`, with a per-workspace `backend_origin`).
+
+## Phase 0 gate result (2026-11-28): go
+
+Real Codex 0.172 was launched from a temporary Codex home with only
+`openai_base_url` pointed at a logging stub. The stub answered every model
+request, so no model request reached OpenAI.
+
+- **Transport:** Codex first opens a WebSocket on `GET /responses`
+  (`OpenAI-Beta: responses_websockets=2026-02-06`). After an HTTP 426 it
+  falls back to `POST /responses` with SSE and renders the streamed reply.
+  The proxy answers WebSocket upgrades with 426, so no WebSocket gateway is
+  needed.
+- **Request bodies are zstd-compressed** (`Content-Encoding: zstd`,
+  30-190 KB) with `stream: true` and `store: false`. The proxy must decode
+  zstd: stdlib `compression.zstd` on Python 3.14+, `backports.zstd` below.
+- **503 is retried hard:** about 30 attempts in 25 seconds, same body. A
+  usage-limit 429 was sent once and not retried. The proxy therefore answers
+  "no eligible account" and "pinned account unavailable" with a 429 error
+  body, never a 503.
+- **Background requests:** Codex also sends requests on small models (for
+  example `gpt-5.6-luna`), so routing must not assume one model per session.
+- **Not captured:** how Codex renders a usage-limit 429 on the main turn
+  (the 429 landed on a background request). A Phase 2 test covers it.
 
 ## Package layout (src/codex_swap/)
 Mirrors Claude Swap's conventions:
@@ -171,6 +192,9 @@ their own lockfile. pytest runs these against the real upstream:
    - client auth: client key, a live pool token, or the auth.json token hash
    - `/responses` pass-through, with SSE via `iter_any`, no default timeout,
      header filtering, and body decode (gzip, deflate, br, zstd)
+   - WebSocket upgrades on `/responses` answered with 426 (verified fallback)
+   - "no eligible account" and "pinned account unavailable" answered with a
+     429 error body; Codex retries 503 about 30 times
    - simplified `/models`
    - generic pass-through for other paths
 4. **Selection, re-read on every request:**
