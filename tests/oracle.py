@@ -52,19 +52,20 @@ def call(op: str, home: Path, env: dict[str, str] | None = None, timeout: float 
     """Run one oracle operation to completion and return its JSON result."""
     command, child_env = _command(home, env)
     done = subprocess.run(
-        command, input=json.dumps({"op": op, **payload}), capture_output=True, text=True,
+        command, input=json.dumps({"op": op, **payload}), capture_output=True, text=True, encoding="utf-8",
         cwd=home, env=child_env, timeout=timeout,
     )
     if done.returncode != 0:
         raise AssertionError(f"oracle {op} failed ({done.returncode}):\n{done.stderr[-2000:]}")
-    return json.loads(done.stdout.strip().splitlines()[-1])
+    # Split on "\n" only: str.splitlines also breaks inside JSON strings at U+0085/U+2028/U+2029.
+    return json.loads(done.stdout.rstrip("\n").split("\n")[-1])
 
 
 def spawn(op: str, home: Path, env: dict[str, str] | None = None, **payload) -> subprocess.Popen[str]:
     """Start an oracle operation and return the running process (stdin already sent)."""
     command, child_env = _command(home, env)
     process = subprocess.Popen(
-        command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
         cwd=home, env=child_env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0,
     )
     assert process.stdin

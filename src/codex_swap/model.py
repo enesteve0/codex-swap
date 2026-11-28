@@ -1,0 +1,205 @@
+"""Account rows, exact references, selection rules and pure pool edits (port of src/model.ts)."""
+from __future__ import annotations
+
+import copy
+import json
+import math
+import re
+from dataclasses import dataclass
+from typing import Any, Literal, Mapping
+
+from .pool.record_id import resolve_record_id
+
+Operation = Literal["switch", "enable", "disable", "remove", "auto"]
+Health = Literal["Ready", "Disabled", "Workspace disabled", "Needs sign-in", "Cooling down"]
+MAX_SAFE_INTEGER = 2**53 - 1
+
+
+class SelectionError(Exception):
+    """A user-facing selection problem; the message is safe to display."""
+
+
+@dataclass(frozen=True)
+class AccountRef:
+    """A saved entry's record identity plus its selected workspace."""
+    id: str
+    workspace: str
+
+
+@dataclass(frozen=True)
+class Row:
+    ref: AccountRef
+    slot: int
+    email: str
+    workspace: str
+    health: Health
+    enabled: bool
+
+    @property
+    def label(self) -> str:
+        return f"#{self.slot} {self.email} · {self.workspace}"
+
+
+@dataclass(frozen=True)
+class Window:
+    used_percent: float
+    reset_at_ms: float | None = None
+
+
+@dataclass(frozen=True)
+class Quota:
+    observed_at: float
+    five_hour: Window | None = None
+    weekly: Window | None = None
+    unavailable: bool = False
+
+
+_CONTROLS = re.compile("[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+
+
+def clean(text: str) -> str:
+    """Strip terminal controls and bidi overrides from untrusted labels."""
+    return _CONTROLS.sub(" ", text)[:180]
+
+
+def _selected_workspace(account: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    workspaces = account.get("workspaces") or []
+    if workspaces:
+        index = account.get("currentWorkspaceIndex") or 0
+        return workspaces[index] if isinstance(index, int) and 0 <= index < len(workspaces) else None
+    account_id = account.get("accountId")
+    return {"id": account_id, "enabled": True} if account_id else None
+
+
+def ref(account: Mapping[str, Any]) -> AccountRef:
+    workspace = _selected_workspace(account) or {}
+    return AccountRef(resolve_record_id(account), str(workspace.get("id") or ""))
+
+
+def health(account: Mapping[str, Any], now_ms: float) -> Health:
+    if account.get("enabled") is False:
+        return "Disabled"
+    workspace = _selected_workspace(account)
+    if not workspace or workspace.get("enabled") is False:
+        return "Workspace disabled"
+    if account.get("authInvalidatedAt"):
+        return "Needs sign-in"
+    if (account.get("coolingDownUntil") or 0) > now_ms:
+        return "Cooling down"
+    return "Ready"
+
+
+def rows(accounts: list[Mapping[str, Any]], now_ms: float) -> list[Row]:
+    result = []
+    for index, account in enumerate(accounts):
+        workspace = _selected_workspace(account) or {}
+        workspace_id = str(workspace.get("id") or "")
+        label = workspace.get("name") or (f"Workspace …{workspace_id[-8:]}" if workspace_id else "Workspace unavailable")
+        result.append(Row(ref=ref(account), slot=index + 1, email=clean(account.get("email") or "Saved account"),
+                          workspace=clean(str(label)), health=health(account, now_ms),
+                          enabled=account.get("enabled") is not False))
+    return result
+
+
+def selected_index(pool: Mapping[str, Any] | None) -> int | None:
+    """The pin in pinned mode, otherwise the router's Codex cursor (upstream resolveActiveIndex)."""
+    if not pool:
+        return None
+    for value in (pool.get("pinnedAccountIndex"), (pool.get("activeIndexByFamily") or {}).get("codex"), pool.get("activeIndex")):
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+    return None
+
+
+def select_row(items: list[Row], selector: str) -> Row:
+    if re.fullmatch(r"[1-9]\d*", selector):
+        for row in items:
+            if row.slot == int(selector):
+                return row
+    else:
+        hits = [row for row in items if row.email.lower() == selector.lower()]
+        if len(hits) == 1:
+            return hits[0]
+        if len(hits) > 1:
+            raise SelectionError("That email has multiple workspaces. Use the account slot from codex-swap list.")
+    raise SelectionError("No matching saved account.")
+
+
+def place_windows(readings: list[Mapping[str, Any] | None]) -> dict[str, Window]:
+    """Assign readings to the five-hour and weekly slots by window length (minutes).
+
+    A reading without a length keeps its reported position; one whose length matches
+    neither slot is left out rather than mislabeled.
+    """
+    placed: dict[str, Window] = {}
+    for index, reading in enumerate(readings):
+        if not reading:
+            continue
+        used = reading.get("used_percent")
+        if not isinstance(used, (int, float)) or isinstance(used, bool) or not math.isfinite(used):
+            continue
+        minutes = reading.get("minutes")
+        if not isinstance(minutes, (int, float)) or not math.isfinite(minutes):
+            slot: str | None = "five_hour" if index == 0 else "weekly"
+        else:
+            slot = "five_hour" if minutes <= 360 else "weekly" if minutes >= 8640 else None
+        if slot and slot not in placed:
+            placed[slot] = Window(float(used), reading.get("reset_at_ms"))
+    return placed
+
+
+def mutate(pool: Mapping[str, Any] | None, operation: Operation, target: AccountRef | None, now_ms: float) -> dict[str, Any]:
+    """Apply one dashboard edit to a freshly read pool, matching the saved entry exactly."""
+    if not pool:
+        raise SelectionError("There are no saved accounts. Use Add account first.")
+    revised = copy.deepcopy(dict(pool))
+    if operation == "auto":
+        revised.pop("pinnedAccountIndex", None)
+    else:
+        hits = [i for i, account in enumerate(revised["accounts"]) if target is not None and ref(account) == target]
+        if len(hits) != 1:
+            raise SelectionError("The selected account or workspace has changed. Reopen the account list.")
+        index = hits[0]
+        account = revised["accounts"][index]
+        families = revised.get("activeIndexByFamily") or {}
+        if operation == "switch":
+            if health(account, now_ms) != "Ready":
+                raise SelectionError("That account is unavailable. Check its login or enable it first.")
+            revised["pinnedAccountIndex"] = index
+            revised["activeIndex"] = index
+            # Like the manager's own switch: a manual pin asks for a fresh upstream attempt.
+            account.pop("rateLimitResetTimes", None)
+            for family in families:
+                families[family] = index
+        elif operation == "remove":
+            del revised["accounts"][index]
+
+            def remap(slot: int) -> int | None:
+                return None if slot == index else slot - 1 if slot > index else slot
+
+            fallback = next((i for i, a in enumerate(revised["accounts"]) if a.get("enabled") is not False), -1)
+            active = remap(revised.get("activeIndex", 0))
+            revised["activeIndex"] = active if active is not None else max(0, fallback)
+            if "pinnedAccountIndex" in revised:
+                pinned = remap(revised["pinnedAccountIndex"])
+                if pinned is None:
+                    del revised["pinnedAccountIndex"]
+                else:
+                    revised["pinnedAccountIndex"] = pinned
+            for family, slot in list(families.items()):
+                if isinstance(slot, int):
+                    mapped = remap(slot)
+                    families[family] = mapped if mapped is not None else revised["activeIndex"]
+        else:
+            account["enabled"] = operation == "enable"
+            if operation == "disable" and revised.get("pinnedAccountIndex") == index:
+                del revised["pinnedAccountIndex"]
+    generation = revised.get("affinityGeneration", 0)
+    if not isinstance(generation, int) or isinstance(generation, bool) or not 0 <= generation < MAX_SAFE_INTEGER:
+        raise SelectionError("Account selection state is invalid.")
+    revised["affinityGeneration"] = generation + 1
+    return revised
+
+
+def key(target: AccountRef) -> str:
+    return json.dumps([target.id, target.workspace])

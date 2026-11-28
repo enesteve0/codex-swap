@@ -63,6 +63,33 @@ const ops = {
     });
     return {released: true};
   },
+  // Like increment, but pauses `gapMs` between transactions so another writer can get the lock.
+  async increment_paced({times, gapMs}) {
+    const s = await storage();
+    for (let i = 0; i < times; i++) {
+      await s.withAccountStorageTransaction(async (current, persist) => {
+        const next = structuredClone(current);
+        next.affinityGeneration = (next.affinityGeneration ?? 0) + 1;
+        await persist(next);
+      });
+      await sleep(gapMs);
+    }
+    return {done: times};
+  },
+  // Normalizes many pools in one process. A throw becomes {error} so one bad pool can't end the batch.
+  // The results travel as an ASCII-only JSON string: the caller splits stdout with Python's
+  // splitlines, which also breaks lines at U+0085, U+2028 and U+2029.
+  async normalize_many({items}) {
+    const s = await storage();
+    const results = items.map((data) => {
+      try {
+        return {result: s.normalizeAccountStorage(data) ?? null};
+      } catch (error) {
+        return {error: error.name, message: error.message};
+      }
+    });
+    return {json: JSON.stringify(results).replace(/[\u007f-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`)};
+  },
 };
 
 let input = "";
