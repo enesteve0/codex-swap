@@ -5,6 +5,7 @@ import {mkdtempSync,mkdirSync,rmSync,readFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join,resolve} from "node:path";
 const tmp=mkdtempSync(join(tmpdir(),"codex-swap-install-"));
+const {version}=JSON.parse(readFileSync("package.json","utf8"));
 const npmArgs=args=>process.platform==="win32" ?
   [process.env.ComSpec||"cmd.exe",["/d","/s","/c","npm",...args]] : ["npm",args];
 function npm(args, cwd) {
@@ -26,7 +27,7 @@ try {
   const ver=process.platform==="win32"
     ? execFileSync(process.env.ComSpec||"cmd.exe",["/d","/s","/c","codex-swap.cmd","--version"],{cwd:bin,encoding:"utf8"})
     : execFileSync(join(bin,"codex-swap"),["--version"],{encoding:"utf8"});
-  assert.equal(ver.trim(),"codex-swap 0.1.0");
+  assert.equal(ver.trim(),"codex-swap "+version);
   const output=execFileSync(process.execPath,[entry,"list","--json"],{
     encoding:"utf8",env:{...process.env,CODEX_HOME:home,CODEX_MULTI_AUTH_DIR:join(home,"pool")},
   });

@@ -9,7 +9,9 @@ ChatGPT sign-ins.
 On an empty setup, run `codex-swap add` or choose **Add account** in the
 dashboard. Finish sign-in in the browser and select the workspace you want.
 To refresh an existing saved login, choose **Sign in again** with its
-account and workspace, or run `codex-swap add <slot>`.
+account and workspace, or run `codex-swap add <slot>`. To cancel, choose
+**Back** or press `Q` in the sign-in prompt. The dashboard returns without a
+change.
 
 For managed sessions, first set up the official Codex CLI's ChatGPT login
 with file credential storage. The supported configuration is
@@ -37,8 +39,9 @@ the pin before sending a prompt. Pinning applies to the shared managed pool,
 so changes can affect other managed terminal sessions.
 
 Watch opens with cached readings and makes a read-only refresh while the
-screen is open. A window can be **Not reported** even while another window
-has data. **Quota unavailable** means no usable reading is available.
+screen is open. Each window shows whole-percent usage and the time until the
+reported reset, for example `5h 42% used · resets in 2h 13m (21:50)`. A
+window can be **Not reported** even while another window has data. **Quota unavailable** means no usable reading is available.
 **Stale** indicates a cached reading older than five minutes or one kept
 after a failed refresh. A reset time should be interpreted as reported by
 the workspace.

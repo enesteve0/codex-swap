@@ -8,7 +8,8 @@ import {spawn, execFile} from "node:child_process";
 import {promisify} from "node:util";
 import {getStoragePath, normalizeAccountStorage, withAccountStorageTransaction, setStoragePath,
   type AccountStorageV3} from "codex-multi-auth/storage";
-import {rows, key, ref, mutate, clean, type AccountRef, type Operation, type Snapshot, type Quota} from "./model.js";
+import {rows, key, ref, mutate, clean, placeWindows, type AccountRef, type Operation, type Snapshot, type Quota,
+  type WindowReading} from "./model.js";
 
 const exec = promisify(execFile);
 const require = createRequire(import.meta.url);
@@ -31,18 +32,26 @@ export type Backend = {
   setTheme(theme: Theme): Promise<void>;
 };
 
-function env(managed = false): NodeJS.ProcessEnv {
-  const child = {...process.env};
+/** Environment for a backend child: the manager's `status`, its `login`, or the managed launcher (`run`). */
+export function backendEnv(kind: "status" | "login" | "run", base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const child = {...base};
   for (const k of Object.keys(child)) {
     if (/^(?:OPENAI_API_KEY|OPENAI_BASE_URL|CODEX_SWAP_LAUNCH|CODEX_API_KEY|CODEX_ACCESS_TOKEN|NODE_OPTIONS|CODEX_MULTI_AUTH_BYPASS|CODEX_MULTI_AUTH_FORCE_ACCOUNT(?:_INDEX)?|CODEX_MULTI_AUTH_RUNTIME_PROXY_UPSTREAM_BASE_URL)$/i.test(k)) delete child[k];
   }
+  // Status prints JSON on stdout, where upstream console logging would corrupt it.
+  if (kind === "status") delete child.CODEX_CONSOLE_LOG;
   Object.assign(child,{
     CODEX_MULTI_AUTH_SYNC_CODEX_CLI:"0",
     CODEX_MULTI_AUTH_AUTO_SYNC_ON_STARTUP:"0",
     CODEX_MULTI_AUTH_FORCE_FILE_AUTH_STORE:"0",
   });
-  if (managed) Object.assign(child,{
-    CODEX_SWAP_LAUNCH:"1", NODE_OPTIONS:`--import=${hookUrl.href}`,
+  // The manager's one-time install setup can rewrite config.toml, bind the desktop app,
+  // and install launchers. Its own --ignore-scripts opt-out skips that without claiming
+  // the setup marker. The managed launcher also starts manager children, so it gets the
+  // opt-out too; the adapter removes it before Codex starts, or npm there would skip scripts.
+  child.npm_config_ignore_scripts = "true";
+  if (kind !== "status") Object.assign(child,{CODEX_SWAP_LAUNCH:"1", NODE_OPTIONS:`--import=${hookUrl.href}`});
+  if (kind === "run") Object.assign(child,{
     CODEX_MULTI_AUTH_RUNTIME_ROTATION_PROXY:"1",
     // An inherited global HTTP proxy must not capture the loopback router connection.
     NO_PROXY:[child.NO_PROXY,"localhost","127.0.0.1","::1"].filter(Boolean).join(","),
@@ -67,6 +76,9 @@ async function primary(): Promise<AccountStorageV3 | null> {
 }
 
 function spawned(file:string,args:string[], options:NodeJS.ProcessEnv): Promise<number> {
+  // The child owns terminal input until it exits. A stream left reading by an earlier
+  // Ink render would otherwise take a share of the keystrokes typed into the child.
+  process.stdin.pause();
   return new Promise((done,reject) => {
     const child=spawn(process.execPath,[file,...args],{stdio:"inherit",env:options,shell:false});
     child.once("error",()=>reject(Error("The Codex backend could not start.")));
@@ -74,21 +86,23 @@ function spawned(file:string,args:string[], options:NodeJS.ProcessEnv): Promise<
   });
 }
 
+type CachedWindow = {usedPercent?: number; resetAtMs?: number; windowMinutes?: number};
 type CachedStatus = {
   runtimeInUseIndex?: number | null;
   recommendationReason?: string;
-  accounts?: Array<{index:number; quota?: Quota; reason?: string; lastInferenceRequestAt?: number}>;
+  accounts?: Array<{index:number; quota?: unknown; reason?: string; lastInferenceRequestAt?: number}>;
 };
 
 async function getSnapshot(): Promise<Snapshot> {
   const p=await primary();
   const items=rows(p?.accounts ?? []);
-  const selected=items[p?.pinnedAccountIndex ?? p?.activeIndex ?? -1] ?? null;
+  const selected=items[p?.pinnedAccountIndex ?? p?.activeIndexByFamily?.codex ?? p?.activeIndex ?? -1] ?? null;
   const snapshot:Snapshot={accounts:items,selected,lastRouted:null,
     mode:p?.pinnedAccountIndex!==undefined?"pinned":"automatic",reason:"",quotas:{}};
   if(!items.length) return snapshot;
   try {
-    const response=await exec(process.execPath,[manager,"status","--json"],{env:env(),timeout:5000,maxBuffer:1_500_000});
+    // The embedded model inventory can reach several megabytes.
+    const response=await exec(process.execPath,[manager,"status","--json"],{env:backendEnv("status"),timeout:5000,maxBuffer:8_000_000});
     const status:CachedStatus=JSON.parse(response.stdout);
     const latest=rows((await primary())?.accounts??[]);
     if (latest.length!==items.length || latest.some((row,i)=>key(row.ref)!==key(items[i].ref))) return snapshot;
@@ -101,21 +115,24 @@ async function getSnapshot(): Promise<Snapshot> {
     for (const a of status.accounts??[]) {
       const row=items[a.index];
       if (!row || !a.quota) continue;
-      const q=a.quota as Quota & {updatedAt?: number;primary?: Quota["fiveHour"];secondary?: Quota["weekly"]};
+      const q=a.quota as {updatedAt?: number; primary?: CachedWindow; secondary?: CachedWindow};
       const observe=Number(q.updatedAt);
-      if (Number.isFinite(observe)) snapshot.quotas[key(row.ref)]={observedAt:observe,fiveHour:q.primary,weekly:q.secondary};
+      const reading=(w?: CachedWindow): WindowReading|undefined=>w&&{usedPercent:w.usedPercent,resetAtMs:w.resetAtMs,minutes:w.windowMinutes};
+      if (Number.isFinite(observe)) snapshot.quotas[key(row.ref)]={observedAt:observe,...placeWindows([reading(q.primary),reading(q.secondary)])};
     }
   } catch {snapshot.reason="Runtime status is unavailable. Saved accounts are still shown.";}
   return snapshot;
 }
 
-function validWindow(v: unknown) {
+function validWindow(v: unknown): WindowReading | undefined {
   if (!v || typeof v!=="object") return undefined;
-  const w=v as {used_percent?:unknown;reset_at?:unknown};
+  const w=v as {used_percent?:unknown;reset_at?:unknown;limit_window_seconds?:unknown};
   if (typeof w.used_percent!=="number" || !Number.isFinite(w.used_percent) ||
       w.used_percent<0 || w.used_percent>100) return undefined;
   const reset=typeof w.reset_at==="number"&&Number.isFinite(w.reset_at)?w.reset_at*1000:undefined;
-  return {usedPercent:w.used_percent,resetAtMs:reset};
+  const seconds=w.limit_window_seconds;
+  return {usedPercent:w.used_percent,resetAtMs:reset,
+    minutes:typeof seconds==="number"&&Number.isFinite(seconds)&&seconds>0?seconds/60:undefined};
 }
 
 async function fetchQuotas(signal: AbortSignal): Promise<Record<string,Quota>> {
@@ -147,8 +164,8 @@ async function fetchQuotas(signal: AbortSignal): Promise<Record<string,Quota>> {
         }
         const q=await response.json() as {account_id:string; user_id:string; rate_limit?:{primary_window?:unknown;secondary_window?:unknown}};
         if(q.account_id!==workspace || q.user_id!==user) throw Error("Workspace could not be verified");
-        const fiveHour=validWindow(q.rate_limit?.primary_window), weekly=validWindow(q.rate_limit?.secondary_window);
-        out[k]={observedAt:Date.now(),fiveHour,weekly};
+        out[k]={observedAt:Date.now(),
+          ...placeWindows([validWindow(q.rate_limit?.primary_window),validWindow(q.rate_limit?.secondary_window)])};
       } catch {out[k]={observedAt:Date.now(),unavailable:true};}
     }));
   }
@@ -177,12 +194,13 @@ export const backend:Backend={
       refreshIndex=matches[0].slot;
       args.push("--account",String(refreshIndex));
     }
-    if(await spawned(manager,args,env())!==0) throw Error("Sign-in did not complete.");
+    if(await spawned(manager,args,backendEnv("login"))!==0) throw Error("Sign-in did not complete.");
     const after=(await primary())?.accounts??[];
     // The manager may exit zero when browser sign-in was cancelled.
     if(target) {
       const previous=before[(refreshIndex??1)-1];
-      const updated=after.find(a=>key(ref(a))===key(target));
+      // Match the record alone: a refresh can move the entry's selected workspace.
+      const updated=after.find(a=>ref(a).id===target.id);
       if(updated && (updated.accessToken!==previous?.accessToken || updated.lastUsed!==previous.lastUsed))
         return "Saved login refreshed.";
       return "No login change detected.";
@@ -200,9 +218,9 @@ export const backend:Backend={
       const auth=JSON.parse(await readFile(join(home,"auth.json"),"utf8"));
       if (auth.auth_mode!=="chatgpt" || !auth.tokens?.access_token) throw Error("Login missing");
     } catch { throw Error("The managed launcher needs a file-backed ChatGPT login. Run codex login using file credential storage."); }
-    const options=env(true);
     // NODE_OPTIONS carries the loader to the router's own child process as well.
-    return spawned(launcher,["--no-daemon",...args],options);
+    // The file store override matches the auth.json checked above without editing config.toml.
+    return spawned(launcher,["--no-daemon","-c",'cli_auth_credentials_store="file"',...args],backendEnv("run"));
   },
   async theme(){
     try {

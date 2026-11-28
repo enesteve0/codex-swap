@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 import React from "react";
+import {createRequire} from "node:module";
 import {render} from "ink";
 import {backend,themes,type Theme} from "./backend.js";
 import {Dashboard,quotaText,type LoginRequest,type View} from "./dashboard.js";
 import {selectRow,rowLabel,key,type Operation,type Row} from "./model.js";
 
+const {version}=createRequire(import.meta.url)("../package.json") as {version:string};
 const HELP=`Codex Swap
 
 Usage
@@ -69,7 +71,7 @@ async function main() {
   const [command, ...args]=process.argv.slice(2);
   if(!command) return ui("home");
   if(["help","--help","-h"].includes(command)) {console.log(HELP);return;}
-  if(command==="--version"||command==="-V"){console.log("codex-swap 0.1.0");return;}
+  if(command==="--version"||command==="-V"){console.log("codex-swap "+version);return;}
   if(command==="run") {
     if(args.length>0&&args[0]!=="--")usage("run [-- codex arguments]");
     process.exitCode=await backend.run(args.slice(1));
@@ -122,7 +124,7 @@ try {await main();}
 catch(error) {
   const message=error instanceof Error ? error.message : "";
   // Only present intentional user-facing errors. Upstream errors can include raw data.
-  const safe=/^(?:Usage: codex-swap |The dashboard needs|The Codex backend could not|Unknown command|There are no saved|Add or enable|No matching saved|That email|That account|The selected account|Account selection state|Managed Codex requires|The managed launcher needs|Sign-in requires|Sign-in did not|Saved accounts could not|Saved account storage)/;
+  const safe=/^(?:Usage: codex-swap |The dashboard needs|The Codex backend could not|Unknown command|There are no saved|Add or enable|No matching saved|That email|That account|The selected account|Account selection state|Managed Codex requires|The managed launcher needs|Sign-in requires|Sign-in did not|Saved accounts could not|Saved account storage|Could not save the account change)/;
   console.error(safe.test(message)?message:"Codex Swap could not complete that operation. Check the local Codex setup.");
   process.exitCode=1;
 }

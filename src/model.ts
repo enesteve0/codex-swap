@@ -13,6 +13,7 @@ export type Row = {
   enabled: boolean;
 };
 export type Window = {usedPercent: number; resetAtMs?: number};
+export type WindowReading = {usedPercent?: number; resetAtMs?: number; minutes?: number};
 export type Quota = {observedAt: number; fiveHour?: Window; weekly?: Window; unavailable?: boolean};
 export type Snapshot = {
   accounts: Row[];
@@ -62,6 +63,23 @@ export function rows(a: AccountMetadataV3[]): Row[] {
   });
 }
 
+/**
+ * Assign readings to the five-hour and weekly slots by window length. A reading
+ * without a length keeps its reported position (primary, then secondary); one whose
+ * length matches neither slot is left out rather than mislabeled.
+ */
+export function placeWindows(readings: Array<WindowReading | undefined>): {fiveHour?: Window; weekly?: Window} {
+  const placed: {fiveHour?: Window; weekly?: Window} = {};
+  readings.forEach((r, i) => {
+    if (!r || typeof r.usedPercent !== "number" || !Number.isFinite(r.usedPercent)) return;
+    const m = r.minutes;
+    const slot = typeof m !== "number" || !Number.isFinite(m) ? (i === 0 ? "fiveHour" : "weekly")
+      : m <= 360 ? "fiveHour" : m >= 8640 ? "weekly" : undefined;
+    if (slot && !placed[slot]) placed[slot] = {usedPercent: r.usedPercent, resetAtMs: r.resetAtMs};
+  });
+  return placed;
+}
+
 export function rowLabel(row: Row): string {
   return `#${row.slot} ${row.email} · ${row.workspace}`;
 }
@@ -92,6 +110,8 @@ export function mutate(input: AccountStorageV3 | null, operation: Operation, tar
       if (health(account) !== "Ready") throw Error("That account is unavailable. Check its login or enable it first.");
       next.pinnedAccountIndex = i;
       next.activeIndex = i;
+      // Like the manager's own switch: a manual pin asks for a fresh upstream attempt.
+      delete account.rateLimitResetTimes;
       for (const family of Object.keys(next.activeIndexByFamily ?? {}) as (keyof NonNullable<AccountStorageV3["activeIndexByFamily"]>)[]) {
         next.activeIndexByFamily![family] = i;
       }
