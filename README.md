@@ -1,17 +1,20 @@
 # Codex Swap
 
-A keyboard-driven account switcher and usage dashboard for Codex. Open
-`codex-swap` to switch accounts, watch usage, see automatic selection,
-add sign-ins, enable or disable accounts, remove saved entries, and change
-the theme. Press ↑ or ↓, Enter, Escape, or q to navigate.
+Codex Swap is a keyboard-driven account switcher and usage dashboard for the
+official Codex CLI. It brings the familiar Claude Swap terminal workflow to
+Codex: pick a saved ChatGPT account and workspace, watch its usage, or let the
+router select an eligible account while a managed conversation stays open.
 
-## Install from source
+The dashboard opens with `codex-swap`. Use ↑ and ↓ to move, Enter to select,
+Escape to go back, and `q` to quit from the main menu.
 
-You need Node.js 22.19 or later, npm, and the official Codex CLI. The supported
-backend versions for this release are Codex CLI 0.172.0 and codex-multi-auth
-2.26.2. The latter comes in the package dependency tree.
+## Quick start
 
-Run these commands from a checkout on macOS, Linux, or Windows:
+Install Node.js 22.19 or later, npm, and the official Codex CLI. The current
+compatibility baseline is Codex CLI 0.172.0 and codex-multi-auth 2.26.2. The
+account manager comes with the dependency tree.
+
+From a checkout on macOS, Linux, or Windows:
 
 ```sh
 npm ci --ignore-scripts
@@ -21,11 +24,9 @@ npm install -g --ignore-scripts ./codex-swap-tui-0.1.0.tgz
 codex-swap
 ```
 
-If you already have a codex-multi-auth pool, the dashboard reads it. For an
-empty setup, choose **Add account** and finish browser sign-in. To start a
-managed Codex session, sign in to the official CLI with ChatGPT using its
-file credential store. Codex Swap uses the same local Codex home for its
-managed launches.
+An existing codex-multi-auth pool appears on first launch. For an empty
+setup, choose **Add account** and finish browser sign-in. Starting a managed
+session also requires a file-backed ChatGPT login in the official Codex CLI.
 
 ```sh
 codex-swap list
@@ -35,31 +36,23 @@ codex-swap run
 codex-swap run -- resume --all
 ```
 
-Switching pins a saved account and workspace for managed requests. Automatic
-mode returns selection to the account router. The dashboard shows the
-selected entry separately from the account that last served a request.
-Disable takes an entry out of the pool. Remove requires a confirmation in
-the dashboard, or `--yes` for script use. Removing an entry keeps local
-conversation history and makes no remote sign-out request.
+Switching pins one saved account and workspace. Automatic mode lets the
+router choose among eligible accounts. Both operate within managed Codex
+sessions that use the existing local conversation history.
 
-Watch reads quota data and displays reset times when the selected workspace
-reports them. It does not generate prompts. Expired or unavailable quota
-is labelled accordingly. Use a slot number from `list` when an email has
-more than one saved workspace. Run `codex-swap help` for the command list.
+## Documentation
 
-## Tests and release checks
+- [Product specification](docs/PRODUCT.md) explains the scope of the project,
+  the eight menu actions, and what counts as a working release.
+- [User guide](docs/USAGE.md) covers setup, commands, login recovery, and
+  troubleshooting.
+- [Architecture](docs/ARCHITECTURE.md) explains how account selection, quota
+  display, and session continuity work.
+- [Contributing](CONTRIBUTING.md) and [release checklist](docs/RELEASING.md)
+  explain how to develop, verify, and package a change.
 
-```sh
-npm test
-node scripts/verify-package.mjs
-```
+Use `npm uninstall -g codex-swap-tui` to remove an npm installation. The
+shared Codex home and account pool are independent of the package.
 
-CI covers macOS, Linux, and Windows. Before publishing a release, exercise
-Add account and a cancelled sign-in in a real terminal on each OS. Confirm
-that the active Codex CLI accepts the launcher and that two account choices
-can continue an open conversation. Fixtures cover account edits and an
-in-process router with synthetic responses. CI uses no live account
-credentials.
-
-Uninstall with `npm uninstall -g codex-swap-tui`. Your saved account pool,
-Codex configuration, and session files remain in their existing locations.
+Codex Swap is an independent MIT-licensed project. See the [license](LICENSE)
+and [notices](NOTICE.md).

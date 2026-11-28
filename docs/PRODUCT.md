@@ -1,0 +1,74 @@
+# Product specification
+
+## Purpose
+
+Codex Swap brings the eight commands of the Claude Swap terminal menu to
+people who use Codex with more than one saved ChatGPT account or workspace.
+The first release should make the common workflow straightforward: choose
+an account, understand its current allowance, and continue work in the
+same local conversation.
+
+The product is a reusable terminal application for macOS, Linux, and Windows.
+Codex remains the agent. Codex Swap supplies account selection, quota display,
+and a managed launch path. A macOS menu bar app, web dashboard, and account
+import or export are outside the first release. Scheduled greetings and
+synchronized warmups are handled separately.
+
+## Main menu
+
+The order is part of the familiar flow. Keep navigation usable with arrow
+keys, Enter, Escape, and the main menu's `q` shortcut.
+
+| Action | Expected behavior |
+| --- | --- |
+| Switch account | List saved entries by slot, email, and workspace. Pin the exact selected entry for the next request in a managed session. Surface an unavailable entry clearly. |
+| Watch accounts | Show five-hour and weekly usage, reported reset times, and account health. Mark unavailable readings, missing individual windows, and stale cached readings separately. Use read-only quota requests. |
+| Auto-switch view | Show automatic or pinned mode, the selected entry, the last routed entry when known, and relevant availability information. Offer a path back to automatic mode. |
+| Add account | Start the backend's browser sign-in flow for a new account or a selected saved entry. Return to the dashboard after sign-in finishes or is cancelled. |
+| Disable / enable account | Take the selected saved entry out of routing or return it to the pool while preserving its login. Clearing the pin on a disabled entry restores automatic selection. |
+| Remove account | Ask for confirmation using the exact label and workspace. Remove the saved entry from the pool, preserve local history, and clear its pin if selected. |
+| Theme | Preview System, Dark, or Light as the highlight moves. Enter saves the choice. Escape restores the previously saved theme. |
+| Quit | Exit the dashboard and stop its quota polling. Open Codex sessions remain independent of the dashboard. |
+
+Treat a saved entry's account identity and selected workspace as its target.
+An email may identify more than one workspace, and a slot is a display
+position that can change after removal or reordering. Revalidate the
+selection before applying an edit. Report a stale selection and ask the user
+to choose again.
+
+## Routing and conversations
+
+- **Selected** shows the saved pin in pinned mode or the current pool cursor
+  in automatic mode. **Last routed** shows observed routing activity when
+  available.
+- **Pinned mode** directs managed requests to the selected account. If it
+  cannot serve a request, the user can switch or return to automatic mode.
+- **Automatic mode** gives the backend responsibility for eligibility and
+  retry decisions. A confirmed quota rejection before output can move a
+  request to another eligible account. Once output may have started, preserve
+  the interruption as a user-visible failure.
+- Managed launches keep conversations in the existing Codex home. Users
+  should be able to reopen ordinary, imported, and compressed threads under
+  their original IDs. Resuming a thread uses the same provider metadata that
+  Codex recorded.
+- Use plain, distinct states for missing data, stale data, disabled accounts,
+  and invalid credentials. A local **Ready** label means the entry passes
+  local checks. The backend evaluates live availability and model access.
+
+## Acceptance criteria
+
+A release is ready when all eight actions are reachable and keyboard
+operable, and:
+
+1. An existing account pool appears without a migration or an extra sign-in.
+   An empty pool provides a direct path to Add account.
+2. A switch or removal involving duplicate emails affects only the chosen
+   workspace. Cancelling a destructive action leaves the pool unchanged.
+3. Watching usage makes no model request and presents stale or missing quota
+   data accurately.
+4. An account can change between turns in one managed conversation. An
+   eligible fallback can handle a confirmed quota rejection without creating
+   a new conversation. A partial response is never replayed across accounts.
+5. The packed command installs and the terminal, login, and resume workflows
+   pass on all three target platforms. See the
+   [release checklist](RELEASING.md) for automated and manual checks.
