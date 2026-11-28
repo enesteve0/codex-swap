@@ -7,6 +7,9 @@ license = "MIT"
 license-files = ["LICENSE", "NOTICE.md"]
 requires-python = ">=3.12"
 dependencies = [
+  "textual>=8.2.8,<9",
+  # The OS trust store for HTTPS (Windows' bundled store can be stale).
+  "truststore>=0.10.4",
   # Process liveness for the shared pool lock; os.kill(pid, 0) terminates processes on Windows.
   "psutil>=7; sys_platform == 'win32'",
 ]
@@ -19,8 +22,9 @@ build-backend = "hatchling.build"
 packages = ["src/codex_swap"]
 
 [dependency-groups]
-dev = ["pytest>=8.3", "pytest-xdist>=3.5"]
+dev = ["pytest>=8.3", "pytest-xdist>=3.5", "pytest-asyncio>=0.24"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
+asyncio_mode = "auto"
