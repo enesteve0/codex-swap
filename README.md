@@ -50,6 +50,8 @@ sessions that use the existing local conversation history.
   display, and session continuity work.
 - [Contributing](CONTRIBUTING.md) and [release checklist](docs/RELEASING.md)
   explain how to develop, verify, and package a change.
+- [Python port plan](docs/PYTHON-PORT.md) tracks the in-progress rewrite in
+  Python.
 
 Use `npm uninstall -g codex-swap-tui` to remove an npm installation. The
 shared Codex home and account pool are independent of the package.
