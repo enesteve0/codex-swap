@@ -39,6 +39,12 @@ export function adaptLauncher(input:string):string {
     ['if (!configTomlModule) {\n\t\tif (requireConfiguredUpstream)',
       'if (!configTomlModule) {\n\t\tif (true)'],
     ['const CODEX_ROOT_COMMANDS = new Set([', 'const CODEX_ROOT_COMMANDS = new Set(["agents","queue","migrate-nfs-db",'],
+    // Codex Swap's install-setup opt-out is for the router's manager children, not for
+    // Codex, where npm would read it and skip lifecycle scripts in the user's project.
+    ['const childEnv = captureOutput\n\t\t\t\t? withCiKnownForwardedCodexLogSilencers(env)\n\t\t\t\t: env;',
+      'const { npm_config_ignore_scripts: _installOptOut, ...childEnv } = captureOutput\n\t\t\t\t? withCiKnownForwardedCodexLogSilencers(env)\n\t\t\t\t: env;'],
+    ['const id = await pickResumeThread({ ...pickerRequest, codexBin: realCodexBin });',
+      'const { npm_config_ignore_scripts: _installOptOut, ...pickerEnv } = process.env;\n\t\t\t\tconst id = await pickResumeThread({ ...pickerRequest, codexBin: realCodexBin, env: pickerEnv });'],
     // Codex Swap pins the router, so upgrade advice for a global install does not apply.
     ['function shouldRunStartupUpdateNotice(rawArgs, normalizedArgs) {',
       'function shouldRunStartupUpdateNotice(rawArgs, normalizedArgs) {\n\tif (process.env.CODEX_SWAP_LAUNCH === "1") return false;'],

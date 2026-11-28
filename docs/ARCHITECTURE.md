@@ -42,7 +42,9 @@ The backend runs a one-time install setup before its commands on a global
 install. That setup can rewrite the Codex config, bind the desktop app, and
 install launchers. Codex Swap's status and sign-in calls use the backend's
 `--ignore-scripts` opt-out, which skips that setup without recording it as
-done. Managed Codex does not inherit the opt-out.
+done. The managed launcher carries the opt-out for the manager processes it
+starts, and the adapter removes it wherever the launcher starts Codex, so npm
+commands in a managed session still run lifecycle scripts.
 
 ## Usage data
 
@@ -79,8 +81,9 @@ other length is omitted rather than shown under the wrong label.
    Each launch passes the file credential store as a per-run setting, so
    Codex reads the checked login without a change to its config file.
 4. Codex inherits the loader through `NODE_OPTIONS`, so every Node process
-   it starts loads the adapter. Outside the router the adapter registers
-   nothing and avoids APIs that older Node versions lack.
+   it starts loads the adapter. Outside the router and sign-in modules the
+   adapter's load hook passes modules through unchanged. It reads the hook
+   API at runtime, so Node versions without it load the adapter as a no-op.
 5. The backend handles credential refresh and request routing. Direct
    Codex sessions use the official CLI's own launch and authentication path.
 

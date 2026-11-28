@@ -47,8 +47,9 @@ export function backendEnv(kind: "status" | "login" | "run", base: NodeJS.Proces
   });
   // The manager's one-time install setup can rewrite config.toml, bind the desktop app,
   // and install launchers. Its own --ignore-scripts opt-out skips that without claiming
-  // the setup marker. Managed Codex must not inherit it, or npm installs there skip scripts.
-  if (kind !== "run") child.npm_config_ignore_scripts = "true";
+  // the setup marker. The managed launcher also starts manager children, so it gets the
+  // opt-out too; the adapter removes it before Codex starts, or npm there would skip scripts.
+  child.npm_config_ignore_scripts = "true";
   if (kind !== "status") Object.assign(child,{CODEX_SWAP_LAUNCH:"1", NODE_OPTIONS:`--import=${hookUrl.href}`});
   if (kind === "run") Object.assign(child,{
     CODEX_MULTI_AUTH_RUNTIME_ROTATION_PROXY:"1",
