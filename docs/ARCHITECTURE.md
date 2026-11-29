@@ -9,12 +9,12 @@ files in their exact format, so both can run at the same time.
 | Module | Responsibility |
 | --- | --- |
 | [`cli.py`](../src/codex_swap/cli.py) | Command parsing, script output, dashboard entry, and the terminal handoff for sign-in. |
-| [`tui/`](../src/codex_swap/tui) | The Textual dashboard: views, keyboard navigation, confirmation, theme previews, and quota polling. |
+| [`tui/`](../src/codex_swap/tui) | The Textual dashboard, styled after Claude Swap's terminal UI: `app.py` holds the screens, navigation, worker threads and polling; `widgets.py` the palette, usage bars, account cards and rows; `appearance.py` the terminal background probe for the System theme; `codex_swap.tcss` the layout. |
 | [`model.py`](../src/codex_swap/model.py) | Workspace labels, exact account references, selection rules, and pure pool edits. |
 | [`backend.py`](../src/codex_swap/backend.py), [`local.py`](../src/codex_swap/local.py) | The interface the dashboard and CLI share, and its real implementation. |
 | [`pool/`](../src/codex_swap/pool) | The shared pool: path resolution, normalization, serialization, the cross-process lock, and transactions. |
 | [`runtime_state.py`](../src/codex_swap/runtime_state.py) | Read-only cached quota and routing state from codex-multi-auth's runtime files. |
-| [`usage.py`](../src/codex_swap/usage.py) | Read-only live usage requests for Watch. |
+| [`usage.py`](../src/codex_swap/usage.py) | Read-only live usage requests for the dashboard. |
 | [`auth/`](../src/codex_swap/auth) | Browser sign-in, token claims, and lease-safe token refresh. |
 | [`launcher.py`](../src/codex_swap/launcher.py) | `run`: preconditions, the argument guard, resume provider lookup, and the Codex child process. |
 | [`proxy/`](../src/codex_swap/proxy) | The loopback router that sends each Codex request through an eligible saved account. |
@@ -49,7 +49,7 @@ the pin. Edits advance the affinity generation so running routers apply the new
 selection.
 
 Sign-in runs in the plain terminal after the dashboard exits, then the
-dashboard comes back with the result. A new entry gets the record identity the
+dashboard comes back with the result as a notification. A new entry gets the record identity the
 router would derive; selection, pin, and generation are left unchanged. Display
 and script output contain only account labels, health, selection, and quota
 projections.
@@ -62,17 +62,44 @@ the quota cache, reset-credit readings, the runtime and app status files, and
 inference activity, read without locking or writing. **Last routed** falls back
 to the account with the most recent recorded inference.
 
-Watch adds periodic usage GET requests using each workspace's saved access
-token. It reads at most three accounts concurrently, uses bounded request
+While the main menu, Switch account or Watch accounts is shown, the dashboard
+adds periodic usage GET requests using each workspace's saved access token:
+one cycle on opening and then every 60 seconds, never two cycles at once. A
+cycle reads at most three accounts concurrently, uses bounded request
 timeouts, and checks the response's user and workspace identity before
 accepting quota data. A disabled, invalidated, or expired credential produces
-an unavailable reading without a request. The watcher stops polling on exit and
-retains usable prior readings with a stale indicator when a refresh fails.
+an unavailable reading without a request. Auto-switch view re-reads only the
+snapshot, every five seconds. Polling stops when the dashboard quits and before
+it hands over to sign-in. Cards show the newer of the live reading and the
+cached quota (codex-multi-auth refreshes that cache while it routes; Codex
+Swap's own router never writes it), and retain usable prior readings, dimmed
+as stale, when a refresh fails.
 
 Readings are placed by the window length the workspace reports: up to six
 hours is the five-hour window and six days or more is the weekly window.
 A reading without a length keeps its reported position. A reading of any
 other length is omitted rather than shown under the wrong label.
+
+## Dashboard
+
+The dashboard is a Textual app whose screens (main menu, Switch, Watch,
+Auto-switch view, the remove confirmation) redraw from the app's state. Backend
+calls block, so they run in worker threads and hand results back to the event
+loop; a snapshot read is applied only if no newer read has started. One account
+edit runs at a time, and keys other than Ctrl+C and Ctrl+T are ignored until it
+finishes. A failed edit shows the backend's own message only for a
+`BackendError` (any other error shows a generic one) and re-reads the list so
+the user can choose again. Every list row carries its account reference, and
+the highlight follows `model.key` across refreshes rather than the position,
+so Enter always acts on the row the user saw.
+
+Add account exits the app with a `LoginRequest`; the CLI runs browser sign-in in
+the plain terminal and relaunches the dashboard. For the System theme, the
+dashboard asks the terminal for its background (OSC 11, then DA1 as an ordered
+end marker, with a one-second limit) before Textual starts. Like Claude Swap,
+it asks whatever theme is saved, so choosing System later in the session
+works, and caches the answer for the process. It is skipped on Windows, under tmux or GNU
+screen, for `TERM=dumb` or `linux`, and without a terminal; those cases use Dark.
 
 ## Launcher and router
 
