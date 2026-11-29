@@ -428,6 +428,71 @@ Deliberate differences from Claude Swap:
   codex-multi-auth router keeps its pin (docs/ARCHITECTURE.md, "Pool
   reorders").
 
+### P3a status (2026-11-30): the auto-switch engine
+
+Claude Swap's `autoswitch.py` and `lines.py` are ported (`autoswitch.py`,
+`lines.py`, with the pool view in `autoswitch_pool.py`). The port covers:
+- the events and their JSON forms, `TickOutcome` (the `--once` exit codes
+  0/1/2/3) and `ThresholdMap`;
+- the per-window lines and per-account thresholds and priorities;
+- the proactive, at-limit and failover triggers, the cooldown, the hysteresis,
+  the all-above margin and the no-return bar with its recovery and horizon
+  rules;
+- all four strategies, the consume-first two-phase commit, the
+  one-alternate-per-tick cadence with escalation, the idle-hold, jitter and
+  sleep rules, and dry-run.
+
+`coswap auto` is Claude Swap's `_auto_command`. The new `autoswitch` and
+`restore-auto` pool ops are proven against codex-multi-auth's router. The Auto
+screen, the Switch screen's `b` and the dashboard's engine thread are P3b.
+
+Deliberate differences from Claude Swap:
+- The active account is the selected one (the pin, else the router's codex
+  cursor). A switch moves the pin (`autoswitch` op) instead of swapping a login.
+  The op keeps the router's rate-limit markers and writes
+  `lastSwitchReason: "best"` for every trigger: codex-multi-auth's values have
+  none for at-limit or failover.
+- Candidates must be routable for a pin (Ready, and no marker or cooldown the
+  router honours), not only enabled. The check covers the codex family and the
+  Responses family (`gpt-5.2`), where a usage-limit 429 leaves its marker; a
+  codex-family check alone would miss it. Claude Swap's spare poll slot for
+  disabled accounts goes to the accounts held out of routing.
+- A marker, cooldown or sign-in problem on the pinned active account is an
+  at-limit trigger at once, whoever pinned it, judged by the router's own rule
+  for a pin: the router still serves a pin through its six-second
+  network-error cooldown, so that cooldown is not a trigger. In automatic mode
+  the router skips such an account itself, so it is not a trigger either.
+- The state file names accounts by identity (`model.key`), not slot number;
+  events still carry slot numbers.
+- Freshening uses the shared refresh protocol. Only an invalidated refresh
+  token quarantines a target (Claude Swap also quarantines a missing refresh
+  token and an identity conflict). A held refresh lease is the one systemic
+  refusal (`lease-busy`); any other failure skips the target for the tick.
+  `skip-live-session` uses the session registry, whose entries name no account
+  until P5.
+- The idle-hold reads the usage store's `token-expired` sentinel: no router has
+  used the account lately, since routers refresh a token when they use it.
+- `no-active-account` means an empty pool; there is no unmanaged live login.
+- An unexpected error in a tick is reported by its type only, as everywhere in
+  Codex Swap.
+- Added for Codex: the `automatic-restored` event and the
+  `another-engine-live` no-switch reason. A live loop owns its pins (ownership
+  record, heartbeat, hand-back on every stop path, crash recovery at every
+  command start), and only one live loop runs at a time.
+- The loop also stops on SIGHUP. Ctrl-C stops it through a signal handler, so
+  the hand-back is not interrupted; it still prints "Auto-switch stopped" and
+  exits 130, and a second Ctrl-C interrupts at once.
+- `coswap auto` keeps the Codex-only `auto status` (which now reports the loop
+  and its pin) and `auto on`. `--debug` is global; a JSON error is the envelope
+  on one line; a usage error exits 1.
+- Crash recovery runs at every command start, the live loop's own included, so
+  a restarted `coswap auto` begins in automatic mode. Taking over a dead
+  owner's "before" applies to an engine that finds one later (the dashboard's
+  and the menu bar's).
+- A candidate whose saved access token has expired reads as `token-expired` and
+  is not a target until a router refreshes it: Codex Swap never refreshes a
+  token to read usage (P1).
+
 ### Not applicable to Codex
 
 These Claude Swap features depend on Claude-only internals and are left out:
@@ -449,7 +514,13 @@ These Claude Swap features depend on Claude-only internals and are left out:
   `--model` filter of `switch --strategy`, and the login-expiry row under
   each account in `list` and `status`;
 - moving session profiles and credential backups with `swap` and `move`
-  (Codex Swap keeps neither; rows move whole in the pool).
+  (Codex Swap keeps neither; rows move whole in the pool);
+- in the auto-switch engine: API-key candidates and `active-api-key`,
+  `--include-api-key-accounts`, `--model` with its per-model windows and the
+  `config-warning` event for an unknown model name, the unmanaged-live-login
+  hold, the Keychain and credential-store freshen refusals
+  (`store-unmirrored`, `invalid_client`, `stash-unreadable`, `consume-busy`),
+  the identity-conflict quarantine and `skip-live-login`.
 
 ## Risks, ranked, with mitigation
 1. **Pool interop** (lock, schema, pending-auth, recordId). Mitigated by

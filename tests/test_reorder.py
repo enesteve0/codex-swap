@@ -118,6 +118,7 @@ class Run:
     models: str | None  # the account the next codex-family request (/models) reached, if it reached one
     final: dict
     affinity: list[dict]  # every change the router made to its session affinity
+    held_saves: int = 0  # how many saves the router had made when the held request reached the upstream
 
 
 def run_router(home: Path, edits: list[Edit], *, reply: str, release_first: bool = True, native: bool = False,
@@ -149,7 +150,7 @@ def run_router(home: Path, edits: list[Edit], *, reply: str, release_first: bool
     [served] = [hit["token"] for hit in following["upstream"] if hit["input"] == "next"]
     listed = [hit["token"] for hit in models["upstream"]]  # native mode may answer from its catalog
     return Run(name_of(held["token"], before), before, written, settled, name_of(served, final),
-               name_of(listed[-1], final) if listed else None, final, result["affinity"])
+               name_of(listed[-1], final) if listed else None, final, result["affinity"], held["saveCount"])
 
 
 def stale_save(run: Run) -> dict:

@@ -36,6 +36,9 @@ coswap switch                     Rotate to the next usable account
 coswap switch 2                   Pin the workspace currently in slot 2
 coswap switch dev                 Pin an account by its alias
 coswap switch --strategy best     Pin the account with the most quota left
+coswap auto                       Switch automatically before a limit (Ctrl-C stops)
+coswap auto --dry-run --once      Show what auto-switch would do now, change nothing
+coswap auto status                Show the mode and whether an auto-switch loop runs
 coswap auto on                    Return to automatic selection
 coswap watch                      Open the usage watcher
 coswap run                        Start a managed Codex conversation
@@ -54,6 +57,45 @@ In automatic mode, a request that an account rejects for its usage limit
 moves to the next eligible account before any reply reaches Codex. Once a
 reply has started, an interruption is shown as a failure and never replayed
 on another account. In pinned mode the selected account is the only one used.
+
+### Auto-switch
+
+`coswap auto` is Claude Swap's auto-switch loop. Every minute (`--interval`,
+`autoswitch.intervalSeconds`) it reads the selected account's usage from the
+shared cache, fetching only what is due. When a window reaches its switch line
+(`--threshold`, default 90%; `--weekly-threshold` gives the weekly window its
+own line; `coswap threshold` sets one account's own line), it pins the account
+with the most room. A target must be under every one of its lines and beat the
+current account by `autoswitch.hysteresisPct` points, and proactive switches
+are at least `--cooldown` seconds apart (300 by default). An account the
+router has marked rate-limited, is cooling down or needs sign-in is never a
+target, and such a marker on the pinned account is an immediate switch (a
+brief network-error cooldown, which the router retries through, is not). If the
+selected account's usage stays unreadable for `autoswitch.unhealthyTicks`
+polls, it fails over. `--strategy` picks the target: `best` (default),
+`weekly-first`, `consume-first` (use the account whose weekly window resets
+soonest, even below the line) or `priority-consume-first` (`coswap priority`).
+
+Each event is a timestamped line, or with `--json` one JSON object per line
+(`poll`, `switch`, `no-switch` with a reason, `all-exhausted`, `sleep`,
+`error`, `account-quarantined`, `account-unquarantined` and
+`automatic-restored`). `--dry-run` only reports; it writes nothing to the pool
+and refreshes no token. `--once` runs one check and exits with 0 (switched),
+1 (error), 2 (nothing to do) or 3 (wanted to switch but could not), for cron
+or a systemd timer.
+
+A switch pins the chosen account, so managed sessions and a codex-multi-auth
+router use it from their next request. A pin has no fallback, so the loop owns
+the pins it sets: when it stops (Ctrl-C, SIGTERM, or SIGHUP when the terminal
+closes) and the pool was in automatic mode before its first switch, it clears
+its pin and automatic selection resumes at the account it last chose. If you
+had pinned an account before, its pin stays, as Claude Swap's active account
+does. If you pin another account or run `coswap auto on` while it runs, the
+loop leaves your choice alone when it stops. If the loop is killed, the next
+`coswap` command restores automatic selection for it. A `--once` switch keeps
+its pin (`coswap auto on` returns to automatic). Only one live loop runs at a
+time; `--dry-run` loops can always run, and a `--once` run while a loop is
+live leaves the switching to the loop.
 
 The dashboard opens with stored readings. While the main menu, Switch
 account or Watch accounts is open, it checks every three seconds and fetches
@@ -121,7 +163,8 @@ highlighted account stays highlighted when a refresh reorders the list.
 | `switch [--strategy best\|next-available] [--json]` | Rotate to the next usable account (skipping disabled entries and any that need sign-in), or with `best` move to the account with strictly more quota left, or with `next-available` rotate past accounts at their limit. |
 | `switch <num\|email\|alias> [--force] [--json]` | Pin that saved entry. Switching to the account already pinned changes nothing; `--force` pins it again and clears its rate-limit markers. The account must be Ready. |
 | `watch` | Open Watch accounts over the main menu; Escape returns to the menu. |
-| `auto [status\|on]` | Open Auto-switch view, print the current status, or clear the pin. |
+| `auto [--once] [--dry-run] [--json] [--interval S] [--threshold PCT] [--weekly-threshold PCT] [--cooldown S] [--strategy NAME]` | Run the auto-switch loop, or one check with `--once`; see [Auto-switch](#auto-switch). Settings come from `settings.json`; flags override them for this run. |
+| `auto status`, `auto on` | Print the mode, the selection and whether an auto-switch loop is running and owns the pin; or clear the pin (return to automatic selection). |
 | `add [num\|email] [--slot N] [--alias NAME] [--yes]` | Add an account with browser sign-in, or sign in again to a saved entry. `--slot N` then moves it to slot N; if another account is there, it asks `Overwrite slot N? [y/N]` and removes that account on yes (`--yes` skips the question). `--alias` names it. Requires a terminal. |
 | `remove <num\|email\|alias> [--yes]`, `rm` | Remove the saved entry after `Are you sure …? [y/N]`. Without a terminal, `--yes` is required. Its alias and settings go with it. |
 | `enable <num\|email\|alias>`, `disable …` | Return a saved entry to routing, or hold it out (releasing its pin). |
@@ -141,8 +184,8 @@ All commands in the first column start with `coswap` or `codex-swap`. A slot
 is a position in the shared pool, so it can change after `swap`, `move`,
 `remove` or a removal elsewhere; an email shared by two workspaces needs the
 slot (at a terminal, `switch` and `remove` ask which one). Use `list --json`,
-`status --json` or `switch --json` for scripts and an interactive terminal
-for the menus, sign-in, and managed Codex. Codex Swap refuses to run as root
+`status --json`, `switch --json` or `auto --json` for scripts and an
+interactive terminal for the menus, sign-in, and managed Codex. Codex Swap refuses to run as root
 outside a container.
 
 JSON output starts with `"schemaVersion": 1`, which changes only when a
@@ -158,12 +201,14 @@ and beside a null `usage` the last reading (`lastGoodUsage`) and the failure
 (`usageError`, `usageRetryAt`), plus `duplicateAccountWarnings` and
 `lockstepUsageWarnings` when there are any. `status --json` adds `active` and
 `totalManagedAccounts`. `switch --json` prints `switched`, `from`, `to`,
-`strategy`, `reason`, `message` and `warnings`. In JSON mode an error is
-printed to stdout as
-`{"schemaVersion": 1, "error": {"type": ..., "message": ...}}` and the command
-exits with status 1. Every command exits with 0 on success, 1 on an error
-(including a usage error) and 130 when interrupted with Ctrl-C (`run` exits
-with Codex's own status).
+`strategy`, `reason`, `message` and `warnings`. `auto --json` prints one
+event per line, each with `schemaVersion`, `event` and `ts`. In JSON mode an
+error is printed to stdout as
+`{"schemaVersion": 1, "error": {"type": ..., "message": ...}}` (on one line for
+`auto`) and the command exits with status 1. Every command exits with 0 on
+success, 1 on an error (including a usage error) and 130 when interrupted with
+Ctrl-C (`run` exits with Codex's own status, and `auto --once` with its
+outcome).
 
 `run` accepts only a new session, `resume`, or `fork`; other Codex commands
 belong to the official `codex` command. It also refuses `-c` options that would
@@ -185,6 +230,7 @@ account pool.
 | `accounts.json` | Each account's alias, switch-away threshold and priority, keyed by the account and workspace (not the slot), so they follow the account through a swap or move. |
 | `cache/usage.json` | The usage readings every Codex Swap window shares, without any login token. |
 | `sessions/` | One small file per running `coswap run`, removed when it ends. |
+| `autoswitch_state.json` | The auto-switch loop's cooldown, last switch, quarantined logins (by a hash of the token, never the token) and, while a live loop runs, the pin it owns and the mode before it. |
 | `codex-swap.log` | Failed usage requests and other notes, rotated at 1 MB with three older copies. |
 
 The first time Codex Swap reads its settings, a theme saved by an earlier
@@ -212,6 +258,8 @@ output is not a terminal.
 | `remove` or `purge` says it asks for confirmation | Run it in a terminal, or add `--yes` in a script. |
 | `switch <email>` says the email is ambiguous | The email has two workspaces; use the slot number from `list`, or an alias (`coswap alias 2 work`). |
 | Auto-switch view stays pinned | Select **Use automatic selection** or run `coswap auto on`. |
+| `coswap auto` says another auto-switch engine is live | Another `coswap auto` loop is running (`coswap auto status` shows its pid). Stop it, or watch with `--dry-run`. |
+| A pin stays after `coswap auto --once` | A single check keeps its pin; run `coswap auto on`. The loop returns to automatic selection when it stops. |
 | The System theme picks the wrong colors | The background is detected once at startup. Detection is skipped under tmux, GNU screen, Windows, and the Linux console, which use Dark. Choose Dark or Light with Ctrl+T or `coswap theme dark`. |
 | Codex reports that no saved account is available | Every eligible account is disabled, needs sign-in, or is at its usage limit. Check Watch and Auto-switch view, or switch to an account that is ready. |
 | Resume cannot find a conversation | Open `coswap run -- resume --all` and check that the CLI is using the Codex home that owns the thread. For a thread using a different provider, use the official CLI for that provider. |

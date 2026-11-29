@@ -118,6 +118,20 @@ def skip_reason(account: Mapping[str, Any], family: str, model: str | None, now:
     return None
 
 
+def pin_skip_reason(account: Mapping[str, Any], now: float) -> str | None:
+    """Why the router could not serve `account` as the pin now, for any request, or None.
+
+    Checks both families a Codex request is routed under: the codex family and the Responses
+    family (`model_family`), which is where a usage-limit 429 on a Responses request leaves its
+    marker. A codex-family check alone would miss the marker a pinned session actually hits.
+    """
+    for family in (CODEX_FAMILY, model_family(None)):
+        reason = skip_reason(account, family, None, now, pinned=True)  # type: ignore[arg-type]
+        if reason is not None:
+            return reason
+    return None
+
+
 def pinned_index(pool: Pool | None) -> int | None:
     """The pin; the pool reader already drops one that is out of range."""
     pin = pool.get("pinnedAccountIndex") if pool else None

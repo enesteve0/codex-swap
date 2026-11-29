@@ -8,7 +8,10 @@ history. Scheduled warmups are managed separately.
 - Codex Swap is pure Python (`src/codex_swap`). Node appears only in `compat/`,
   the pinned codex-multi-auth test oracle; never add a runtime Node dependency.
 - Read the [architecture notes](docs/ARCHITECTURE.md) before changing
-  routing, credential handling, account selection, usage polling, or resume.
+  routing, credential handling, account selection, usage polling, the
+  auto-switch engine, or resume. A live auto-switch loop owns the pins it
+  writes and must hand them back on every stop path; never run a live
+  `coswap auto` against a real pool.
 - Write the pool only through `codex_swap.pool.store.transaction`. Match
   changes to the saved account and workspace, and keep quota watching
   read-only. Never advance `affinityGeneration` for a pool reorder
@@ -18,8 +21,9 @@ history. Scheduled warmups are managed separately.
 - Codex Swap's own state lives in its data root (`data_paths.py`):
   `settings.json`, the per-account metadata `accounts.json` (alias, threshold,
   priority, keyed by account identity), the usage cache `cache/usage.json`, the
-  session registry `sessions/`, `codex-swap.log`, and the files reserved for
-  later phases.
+  session registry `sessions/`, the auto-switch engine's state
+  `autoswitch_state.json`, `codex-swap.log`, and the files reserved for later
+  phases.
   Write those atomically through `fsutil`, never into the pool, and keep tokens
   out of them and the log.
 - Use test fixtures or an isolated Codex home for account writes. Keep

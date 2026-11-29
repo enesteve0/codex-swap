@@ -191,23 +191,10 @@ class LocalBackend:
 
     @staticmethod
     def _replan_new_active(target: AccountRef) -> None:
-        """Pull the newly selected account's poll plan to the active floor (Claude Swap's
-        _replan_new_active). Its stored plan was computed while it was an idle candidate and may wait
-        up to ten minutes. The deadline anchors on the last reading (an old one comes due at once; a
-        never-read account keeps no plan) and only ever moves earlier. Best-effort: the switch has
-        already committed."""
-        from .poll_policy import MIN_INTERVAL_S
-        from .usage_store import UsageStore
+        """Pull the newly selected account's poll plan to the active floor (usage_store.replan_new_active)."""
+        from .usage_store import UsageStore, replan_new_active
         try:
-            usage_store = UsageStore()
-            account_key = key(target)
-            entry = usage_store.entries([account_key])[account_key]
-            if entry.fetched_at is None:
-                return
-            next_poll = max(usage_store.clock(), entry.fetched_at + MIN_INTERVAL_S)
-            if entry.next_poll_at is not None and entry.next_poll_at <= next_poll:
-                return
-            usage_store.set_poll_plan({account_key: (next_poll, MIN_INTERVAL_S)})
+            replan_new_active(UsageStore(), key(target))
         except Exception as error:  # noqa: BLE001 - never turn a committed switch into a failure
             _logger.warning("Post-switch poll re-plan failed (switch itself succeeded): %s", type(error).__name__)
 

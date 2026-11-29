@@ -69,11 +69,14 @@ _MESSAGES = {
 
 
 class RefreshError(Exception):
-    """A refresh failed; `invalidated` means the login must be signed in again."""
+    """A refresh failed; `invalidated` means the login must be signed in again. `reason` is
+    "coordination_error" when another process holds the refresh lease (nothing is wrong with the
+    login), else None."""
 
-    def __init__(self, message: str, *, invalidated: bool = False) -> None:
+    def __init__(self, message: str, *, invalidated: bool = False, reason: str | None = None) -> None:
         super().__init__(message)
         self.invalidated = invalidated
+        self.reason = reason
 
 
 def _wall_ms() -> int:
@@ -658,7 +661,7 @@ def ensure_fresh(account: dict[str, Any], *, pool_path: str | None = None, skew_
     result = _refresh(token, auth_base, now_ms)
     if result.get("type") != "success":
         if result.get("reason") == "coordination_error":
-            raise RefreshError(_MESSAGES["coordination_error"])  # Says nothing about the login.
+            raise RefreshError(_MESSAGES["coordination_error"], reason="coordination_error")  # Says nothing about the login.
         invalidated = is_invalidation(result.get("message"))
         _persist_failure(path, source, invalidated, _now(now_ms))
         raise RefreshError(_failure_message(result, invalidated), invalidated=invalidated)

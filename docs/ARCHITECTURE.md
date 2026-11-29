@@ -20,6 +20,7 @@ files in their exact format, so both can run at the same time.
 | [`usage.py`](../src/codex_swap/usage.py) | Read-only usage requests, each ending in a reading or a classified failure (429, other HTTP status, network). |
 | [`usage_store.py`](../src/codex_swap/usage_store.py), [`poll_policy.py`](../src/codex_swap/poll_policy.py) | The shared usage cache every surface reads, and the cadence that decides when an account is due. |
 | [`pace.py`](../src/codex_swap/pace.py) | Weekly pace: expected use, the ahead-of-pace test, and straight-line projections. |
+| [`autoswitch.py`](../src/codex_swap/autoswitch.py), [`autoswitch_pool.py`](../src/codex_swap/autoswitch_pool.py), [`lines.py`](../src/codex_swap/lines.py) | The auto-switch engine and its events, its view of the pool and the usage store, and the per-window switch lines. |
 | [`auth/`](../src/codex_swap/auth) | Browser sign-in, token claims, and lease-safe token refresh. |
 | [`launcher.py`](../src/codex_swap/launcher.py) | `run`: preconditions, the argument guard, resume provider lookup, and the Codex child process. |
 | [`sessions.py`](../src/codex_swap/sessions.py) | The registry of running `run` sessions and its liveness check. |
@@ -29,8 +30,8 @@ files in their exact format, so both can run at the same time.
 | [`fsutil.py`](../src/codex_swap/fsutil.py), [`locking.py`](../src/codex_swap/locking.py) | Atomic 0600 writes and the file lock for those own files. |
 
 The data root, settings, usage store, poll policy, pace, logging, JSON
-envelope, command line and per-account metadata are ported from Claude Swap
-1.2.0 with the closest Codex equivalent;
+envelope, command line, per-account metadata and the auto-switch engine are
+ported from Claude Swap 1.2.0 with the closest Codex equivalent;
 each ported module names its source. The dashboard and CLI use the same backend
 interface, so dashboard tests substitute a fixture backend. Pool, runtime, sign-in, refresh, and router tests
 run against a temporary home. Compatibility tests also run the pinned
@@ -58,7 +59,9 @@ the reference inside the transaction before saving. A pin follows its account
 when another row is removed, and disabling or removing the pinned entry clears
 the pin. Edits that change the selection advance the affinity generation so
 running routers apply it. Edits that only move rows leave the generation alone
-(see [Pool reorders](#pool-reorders)).
+(see [Pool reorders](#pool-reorders)). The auto-switch engine has two edits of
+its own (`autoswitch` and `restore-auto`, see
+[The auto-switch engine](#the-auto-switch-engine)).
 
 Sign-in runs in the plain terminal after the dashboard exits, then the
 dashboard comes back with the result as a notification. A new entry gets the record identity the
@@ -230,6 +233,85 @@ to sign-in.
 Cards show the merged reading. They keep a usable prior reading, dimmed as
 stale, when a request fails.
 
+## The auto-switch engine
+
+`autoswitch.py` is Claude Swap's engine, ported for Codex's five-hour and
+weekly windows: the per-window switch lines (`lines.py`), per-account
+thresholds and priorities from `accounts.json`, the proactive, at-limit and
+failover triggers, the cooldown, the hysteresis margin, the all-above-the-line
+margin and the no-return bar, the four strategies, its cadence (one alternate
+reading per tick, every candidate when a switch is near) and its events. It
+reads usage only through the usage store. `autoswitch_pool.py` is its view of
+the pool, the Codex counterpart of the switcher Claude Swap's engine composes:
+one pool read per tick, accounts named by identity (`model.key`), and slot
+numbers only in events. `coswap auto` runs it as a loop or as one tick
+(`--once`); the dashboard and the menu bar will run the same engine in a thread
+(`start`, `stop`, `set_live`, `apply_threshold`).
+
+**Switching moves the pin.** The active account is the selected one (the pin,
+or the router's codex cursor in automatic mode). A switch is `model.mutate`'s
+`autoswitch` op in one pool transaction: like a manual `switch` it pins the
+target, points `activeIndex` and every family cursor at it and advances the
+generation, but it keeps the router's rate-limit markers, refuses a target
+that is not Ready or that the router would skip (`model.unroutable`, which
+checks `proxy.policy` for both the codex family and the Responses family that
+a usage-limit 429 marks), and writes `lastSwitchReason: "best"`. Candidates
+pass the same check. A marker, cooldown or sign-in problem on the pinned
+active account is an at-limit trigger at once, judged by the router's own rule
+for a pin (`policy.pin_skip_reason`: its short network-error cooldown still
+lets a pin through, so a network blip does not move the pin). In automatic
+mode the router handles its own markers. Before a live switch, a target whose token expires
+within ten minutes is refreshed through `auth.refresh.ensure_fresh` (the
+shared lease); only an invalidated refresh token quarantines it, and the
+quarantine is released when a new sign-in changes the token. A dry run never
+refreshes, because a refresh writes the pool.
+
+`tests/test_autoswitch_gate.py` checks both ops against codex-multi-auth's
+real router through the staged stale save of the reorder gate. After the
+router's pre-write manager saves, the pin names the engine's target and the
+next requests go there. A request the router rotated before the write merges
+in by identity (its family cursor and a `rotation` stamp on the account it
+served); the pin decides routing either way.
+
+**The pin a live loop owns.** A pin has no 429 fallback and Claude Swap has no
+automatic mode, so a live loop records in `autoswitch_state.json`, under
+`.autoswitch_state.lock`:
+- its engine id and pid;
+- a heartbeat with the longest gap it may leave (the longest sleep plus a tick
+  budget);
+- the account it pinned;
+- the mode before its first pin, and the earlier pin if there was one.
+
+At that first pin, "before" is read from the pool inside the `autoswitch`
+transaction. The record is written, marked pending, before the pool write and
+confirmed after it, so a crash between the two stays recoverable. A later
+switch keeps the first "before". If the pool's pin stops naming the engine's
+account, ownership ends and the next switch records "before" afresh.
+
+When the loop stops, on any path (Ctrl-C, SIGTERM, SIGHUP, an exception, or
+the API's `stop` or `set_live(False)`), it acts only if it still owns the pin
+and "before" was automatic. Then `restore-auto` clears the pin, points every
+cursor and `activeIndex` at the account it last chose, and advances the
+generation, all in one transaction re-matched by identity. A pin that
+replaced the user's pin stays. The gate shows the router's stale save keeps
+the cleared pin cleared.
+
+Every command except `help` and `--version` first checks for a dead owner
+(`recover_dead_owner`). It reads the state file without a lock, so with no
+file or a live owner nothing is created or written. For a dead owner it does
+what that loop's stop would have done. An owner is alive only while its pid
+is alive and its heartbeat is within the gap; in the same process, only while
+its engine is running. A reused pid therefore cannot keep a dead loop's pin.
+A new live engine that finds a dead owner whose pin is still in place takes
+over its "before".
+
+Only one live loop owns pins at a time: a second one refuses to start. A
+`--once` run never records ownership; while a live loop runs it writes no pool
+(not even a refresh) and reports `another-engine-live`. Dry runs always run.
+The cooldown and last-switch data are shared through the locked state file,
+so two engines never double-switch on a proactive trigger. Lock order is
+always the state file's lock first, then the pool's.
+
 ## Dashboard
 
 The dashboard is a Textual app whose screens (main menu, Switch, Watch,
@@ -302,8 +384,9 @@ keys, so none of this lives in the pool.
 | `accounts.json` | `schemaVersion` 1 and each account's `alias`, `threshold` and `priority` (`accounts_meta.py`). |
 | `cache/usage.json` | The usage store. |
 | `sessions/<pid>.json` | One entry per running `run` session. |
+| `autoswitch_state.json` | The auto-switch engine's cooldown and last switch (by account identity), its departure snapshot for the no-return bar, the unreadable-usage counters, quarantined logins (by a hash of the refresh token), and the live loop's ownership record. |
 | `codex-swap.log` | The log, rotated at 1 MB with three backups. |
-| `mappings.json`, `menubar_settings.json`, `autoswitch_state.json`, `cache/update_check.json` | Reserved for run mappings, the menu bar, the auto-switch engine and the update check. |
+| `mappings.json`, `menubar_settings.json`, `cache/update_check.json` | Reserved for run mappings, the menu bar and the update check. |
 
 Everything there is written atomically with 0600 files in 0700 directories.
 A write through a symlinked file lands where the link points, and the link

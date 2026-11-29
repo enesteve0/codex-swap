@@ -63,6 +63,13 @@ to choose again.
   retry decisions. A confirmed quota rejection before output can move a
   request to another eligible account. Once output may have started, preserve
   the interruption as a user-visible failure.
+- **Auto-switch** (`coswap auto`, Claude Swap's engine) watches the selected
+  account's usage and pins another account before a window reaches its switch
+  line. It only targets accounts the router could route a pin to. A live loop
+  owns the pins it sets: when it stops, it returns to automatic selection if
+  that was the mode before its first switch, and leaves a pin the user chose
+  alone. The next command recovers a loop that was killed. `--dry-run` only
+  reports, and `--once` keeps its pin.
 - Managed launches keep conversations in the existing Codex home. Users
   should be able to reopen ordinary, imported, and compressed threads under
   their original IDs. Resuming a thread uses the same provider metadata that
