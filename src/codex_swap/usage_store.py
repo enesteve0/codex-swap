@@ -442,7 +442,7 @@ def collect_usage(store: UsageStore, accounts: Sequence[Mapping[str, Any]], canc
                   weekly_threshold: float | None = None, fetch: Callable[..., dict[str, FetchOutcome]] | None = None,
                   on_fetch: Callable[[], None] | None = None, stagger: float = FETCH_STAGGER_S,
                   rng: Callable[[], float] = random.random,
-                  only: Collection[str] | None = None) -> dict[str, UsageEntry]:
+                  only: Collection[str] | None = None, scheduled: bool | None = None) -> dict[str, UsageEntry]:
     """One collection pass over the pool's accounts: serve what is fresh, fetch only what is due.
 
     Accounts whose credential allows no request are never claimed or written; they read as their
@@ -453,6 +453,11 @@ def collect_usage(store: UsageStore, accounts: Sequence[Mapping[str, Any]], canc
     before the first request of the pass. A cancelled pass releases the claims it did not use.
     ``only`` limits the accounts that may be fetched (``status`` reads just the selected one); the
     others are still returned as stored, and slot numbers in the log stay the pool's.
+
+    ``scheduled`` (the auto-switch engine, which always passes ``only``) is Claude Swap's explicit
+    fetch set: plans do not hold a stale reading back, so a due plan beats the serve TTL (urgent
+    cadence); ``scheduled=True`` keeps a valid future plan and repairs only an impossible one,
+    ``False`` (escalation) fetches every stale account in ``only``.
     """
     slots = {key(ref(account)): (slot, account) for slot, account in enumerate(accounts, start=1)}
     now_ms = store.clock() * 1000
@@ -462,7 +467,10 @@ def collect_usage(store: UsageStore, accounts: Sequence[Mapping[str, Any]], canc
                  if account_key not in sentinels and (only is None or account_key in only)]
     claims: dict[str, str] = {}
     if requested and not cancel.is_set():
-        claims = store.reserve(requested, respect_plans=not force, repair_overslept=not force)
+        if scheduled is None:
+            claims = store.reserve(requested, respect_plans=not force, repair_overslept=not force)
+        else:
+            claims = store.reserve(requested, respect_plans=False, repair_overslept=scheduled)
     if claims:
         if on_fetch is not None:
             on_fetch()
@@ -489,6 +497,25 @@ def collect_usage(store: UsageStore, accounts: Sequence[Mapping[str, Any]], canc
         store.record(outcomes, claims, plans)
     entries = store.entries(slots)
     return {account_key: with_sentinel(entries[account_key], sentinels.get(account_key)) for account_key in slots}
+
+
+def replan_new_active(store: UsageStore, account_key: str) -> None:
+    """Pull a newly selected account's poll plan to the active floor (Claude Swap's
+    _replan_new_active). Its stored plan was computed while it was an idle candidate and may wait up
+    to ten minutes. The deadline anchors on the last reading (an old one comes due at once; a
+    never-read account keeps no plan) and only ever moves earlier. Best-effort: the switch has
+    already committed."""
+    from .poll_policy import MIN_INTERVAL_S
+    try:
+        entry = store.entries([account_key])[account_key]
+        if entry.fetched_at is None:
+            return
+        next_poll = max(store.clock(), entry.fetched_at + MIN_INTERVAL_S)
+        if entry.next_poll_at is not None and entry.next_poll_at <= next_poll:
+            return
+        store.set_poll_plan({account_key: (next_poll, MIN_INTERVAL_S)})
+    except Exception as error:  # noqa: BLE001 - never turn a committed switch into a failure
+        _logger.warning("Post-switch poll re-plan failed (switch itself succeeded): %s", type(error).__name__)
 
 
 def merge_quota(live: Quota | None, cached: Quota | None) -> Quota | None:

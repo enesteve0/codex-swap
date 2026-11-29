@@ -438,11 +438,29 @@ def status(backend: LocalBackend, *, as_json: bool = False) -> dict | None:
 
 
 def auto_status(backend: LocalBackend) -> None:
-    """`coswap auto status` (Codex-only): mode, selection and the last routed account."""
+    """`coswap auto status` (Codex-only): mode, selection, the last routed account, and whether a live
+    auto-switch loop is running and owns the pin."""
+    from .autoswitch import engine_status
+    from .pool import store
     snapshot = backend.snapshot()
     print("Mode: " + ("Pinned" if snapshot.mode == "pinned" else "Automatic"))
     print("Selected: " + (snapshot.selected.label if snapshot.selected else "—"))
     print("Last routed: " + (snapshot.last_routed.label if snapshot.last_routed else "—"))
+    try:
+        engine = engine_status(pool=store.read_pool())
+    except store.PoolUnreadable:
+        engine = engine_status()
+    if not engine.running:
+        print("Auto-switch loop: not running")
+    else:
+        print(f"Auto-switch loop: running (pid {engine.pid})")
+        owned = next((row for row in snapshot.accounts if key(row.ref) == engine.pinned_account), None)
+        if owned is None:
+            print("Loop's pin: none")
+        elif engine.restores_automatic:
+            print(f"Loop's pin: {owned.label} (automatic selection returns when the loop stops)")
+        else:
+            print(f"Loop's pin: {owned.label} (stays pinned when the loop stops: you had pinned before)")
     if snapshot.reason:
         print(snapshot.reason)
     if not snapshot.accounts:

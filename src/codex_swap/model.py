@@ -10,13 +10,18 @@ from typing import Any, Literal, Mapping
 
 from .pool.record_id import resolve_record_id
 
-Operation = Literal["switch", "enable", "disable", "remove", "auto"]
+Operation = Literal["switch", "enable", "disable", "remove", "auto", "autoswitch", "restore-auto"]
 Health = Literal["Ready", "Disabled", "Workspace disabled", "Needs sign-in", "Cooling down"]
 MAX_SAFE_INTEGER = 2**53 - 1
 
 
 class SelectionError(Exception):
     """A user-facing selection problem; the message is safe to display."""
+
+
+class PinMoved(SelectionError):
+    """The pin no longer names the account an auto-switch engine pinned, so it is not the engine's
+    to clear (the user pinned another account, or returned to automatic selection)."""
 
 
 class AmbiguousSelection(SelectionError):
@@ -102,6 +107,17 @@ def health(account: Mapping[str, Any], now_ms: float) -> Health:
     if (account.get("coolingDownUntil") or 0) > now_ms:
         return "Cooling down"
     return "Ready"
+
+
+def unroutable(account: Mapping[str, Any], now_ms: float) -> str | None:
+    """Why a pin on this entry could not route now, or None: not Ready, or blocked for the router
+    by a rate-limit marker or cooldown it honours (proxy.policy.pin_skip_reason). A pin has no
+    fallback, so an auto-switch target must pass this, not only the Ready check."""
+    state = health(account, now_ms)
+    if state != "Ready":
+        return state
+    from .proxy.policy import pin_skip_reason  # The router's rules import this module.
+    return pin_skip_reason(account, now_ms)
 
 
 def rows(accounts: list[Mapping[str, Any]], now_ms: float) -> list[Row]:
@@ -268,13 +284,31 @@ def mutate(pool: Mapping[str, Any] | None, operation: Operation, target: Account
         index = _locate(revised["accounts"], target)
         account = revised["accounts"][index]
         families = revised.get("activeIndexByFamily") or {}
-        if operation == "switch":
+        if operation in ("switch", "autoswitch"):
             if health(account, now_ms) != "Ready":
                 raise SelectionError("That account is unavailable. Check its login or enable it first.")
+            if operation == "autoswitch" and unroutable(account, now_ms) is not None:
+                # The auto-switch engine keeps the markers, so a target the router would skip
+                # would leave the pin, which has no fallback, on an account that cannot serve.
+                raise SelectionError("That account is rate-limited or cooling down. Choose another account.")
             revised["pinnedAccountIndex"] = index
             revised["activeIndex"] = index
-            # Like the manager's own switch: a manual pin asks for a fresh upstream attempt.
-            account.pop("rateLimitResetTimes", None)
+            if operation == "switch":
+                # Like the manager's own switch: a manual pin asks for a fresh upstream attempt.
+                account.pop("rateLimitResetTimes", None)
+            else:
+                # The engine chose it for its headroom; the router's markers are still true.
+                account["lastSwitchReason"] = "best"
+            for family in families:
+                families[family] = index
+        elif operation == "restore-auto":
+            # An auto-switch engine handing its pin back: automatic selection resumes at the
+            # account it last chose. Only while the pin still names that account.
+            pin = revised.get("pinnedAccountIndex")
+            if not (isinstance(pin, int) and not isinstance(pin, bool) and pin == index):
+                raise PinMoved("The pin no longer names the account the auto-switch engine pinned.")
+            del revised["pinnedAccountIndex"]
+            revised["activeIndex"] = index
             for family in families:
                 families[family] = index
         elif operation == "remove":

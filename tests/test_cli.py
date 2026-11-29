@@ -185,7 +185,9 @@ def test_empty_home_and_command_errors(capsys) -> None:
     (["remove", " "], "'remove' requires a non-empty NUM|EMAIL"),
     (["theme", "purple"], "theme takes one of: dark, light, auto (system is auto)"),
     (["run", "resume"], "run takes Codex arguments after --"),
-    (["auto", "off"], "auto takes status or on"),
+    (["auto", "off"], "auto takes status, on, or options such as --once (see coswap auto --help)"),
+    (["auto", "status", "now"], "auto status takes no arguments"),
+    (["auto", "--interval", "soon"], "argument --interval: invalid float value: 'soon'"),
     (["alias", "1"], "NAME is required (or pass --unset to remove the alias)"),
     (["alias", "1", "dev", "--unset"], "--unset does not take a NAME argument"),
     (["alias", "--unset"], "NUM|EMAIL is required with --unset"),
@@ -474,7 +476,7 @@ def test_status_shows_the_selected_account_mode_and_last_routing(capsys) -> None
 def test_auto_status_and_auto_on_keep_their_codex_forms(capsys) -> None:
     write_pool(pinnedAccountIndex=1)
     assert cli(capsys, "auto", "status")[1] == ("Mode: Pinned\nSelected: #2 test@example.test · Business\n"
-                                                "Last routed: —\n")
+                                                "Last routed: —\nAuto-switch loop: not running\n")
     assert cli(capsys, "auto", "on")[1] == "Automatic selection is on.\n"
     assert "pinnedAccountIndex" not in saved()
 

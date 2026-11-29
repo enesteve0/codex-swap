@@ -4,8 +4,11 @@ The verb table, help text and guards are ported from Claude Swap's cli.py (reali
 MIT): memorable verbs are rewritten into hidden flags for one main parser, and the verbs with
 positional arguments (`alias`, `threshold`, `priority`, `swap`, `move`, `config`) have their own
 parsers. Differences, for Codex Swap's contract: a usage error exits 1 (argparse exits 2), and in
-JSON mode it is printed as the error envelope; `run` and `auto` keep Codex Swap's own forms;
-`--debug` is global, stripped before any `--`.
+JSON mode it is printed as the error envelope; `run` keeps Codex Swap's own form, and `auto` adds
+the Codex-only `auto status` and `auto on`; `--debug` is global, stripped before any `--`.
+
+Every command except `help` and `--version` first recovers the pin of an auto-switch loop that died
+without stopping (autoswitch.recover_dead_owner).
 """
 from __future__ import annotations
 
@@ -146,7 +149,8 @@ Commands:
   %(prog)s alias                      list all aliases
   %(prog)s swap <a> <b>               exchange two accounts' slot numbers
   %(prog)s move <a> <slot>            assign an account to a slot (swaps with its account)
-  %(prog)s auto [status|on]           open auto-switch view, print it, or return to automatic
+  %(prog)s auto                       switch automatically before limits (--once, --dry-run)
+  %(prog)s auto status|on             show auto-switch state, or return to automatic
   %(prog)s config [set KEY VALUE]     show or change settings (settings.json)
   %(prog)s theme [dark|light|auto]    choose the color theme
   %(prog)s tui                        interactive dashboard (also: bare %(prog)s)
@@ -455,18 +459,166 @@ def _ui(backend: Any, view: str) -> None:
         view = "home"
 
 
-def _auto_command(argv: list[str], backend: Any) -> None:
-    """`auto [status|on]`, Codex Swap's own until the auto-switch engine arrives."""
+AUTO_EPILOG = """
+Exit codes with --once:
+  0  switched to another account
+  1  error (network trouble, lock contention, ...)
+  2  no action needed
+  3  blocked: wanted to switch but no viable target / all exhausted
+
+Examples:
+  coswap auto                       # foreground loop, switch at 90% used
+  coswap auto --threshold 80        # switch earlier
+  coswap auto --weekly-threshold 97 # let the weekly window run higher before switching
+  coswap auto --json                # one JSON event per line (for scripts)
+  coswap auto --once; echo $?       # single tick, outcome in exit code
+  coswap auto --dry-run             # log decisions, never actually switch
+  coswap auto status                # mode, selection, and whether a loop is running
+  coswap auto on                    # clear the pin: back to automatic selection
+
+A switch pins the chosen account. When the loop stops (Ctrl-C, SIGTERM, SIGHUP) it returns a pin
+it set to automatic selection if the pool was in automatic mode before its first switch; a pin
+that replaced one you set stays. A --once switch always keeps its pin (`coswap auto on` returns
+to automatic). Only one live loop runs at a time.
+
+Defaults live in settings.json in the data directory; flags override them.
+"""
+
+
+def _auto_parser() -> Parser:
+    from .settings import AUTOSWITCH_STRATEGIES
+    parser = Parser(prog=f"{prog_name()} auto", formatter_class=argparse.RawDescriptionHelpFormatter,
+                    description="Automatically switch accounts when the active one nears its 5h/7d rate limit. Runs "
+                                "a foreground polling loop; use --once for a single tick (cron-friendly). "
+                                "`auto status` and `auto on` show the state and return to automatic selection.",
+                    epilog=AUTO_EPILOG)
+    parser.add_argument("--once", action="store_true", help="Evaluate once, maybe switch, and exit (exit code = outcome)")
+    parser.add_argument("--json", action="store_true", help="Emit one machine-readable JSON event per line on stdout")
+    parser.add_argument("--interval", type=float, metavar="SECONDS", help="Poll interval in loop mode (min 15; default 60)")
+    parser.add_argument("--threshold", type=float, metavar="PCT",
+                        help="Switch when the active account's 5h window (or any window, without a weekly line) "
+                             "reaches this utilization (50-99.9; default 90)")
+    parser.add_argument("--weekly-threshold", type=float, metavar="PCT",
+                        help="Separate switch line for the 7-day window (50-99.9; default: the threshold). A flag "
+                             "cannot unset a configured value; use 'coswap config unset'")
+    parser.add_argument("--cooldown", type=float, metavar="SECONDS", help="Minimum time between proactive switches "
+                                                                         "(default 300)")
+    parser.add_argument("--strategy", choices=AUTOSWITCH_STRATEGIES, default=None,
+                        help="Target selection: 'best' (most quota left; default), 'weekly-first' (switch at the "
+                             "threshold like best, onto the account whose weekly window resets soonest), "
+                             "'consume-first' (proactively use the account whose weekly window resets soonest), or "
+                             "'priority-consume-first' (highest account priority, then soonest weekly reset; only "
+                             "targets below all switch lines)")
+    parser.add_argument("--dry-run", action="store_true", help="Evaluate and report, but never switch or write state")
+    return parser
+
+
+def _auto_command(argv: list[str], backend: Any) -> int | None:
+    """`auto [options]`: the auto-switch engine (Claude Swap's _auto_command), a foreground loop or one
+    tick with --once. `auto status` and `auto on` are Codex Swap's own."""
     from . import switcher
-    if not argv:
-        return _ui(backend, "auto")
-    if len(argv) != 1 or argv[0] not in ("status", "on"):
-        raise UsageError("auto takes status or on", f"usage: {prog_name()} auto [status|on]\n", f"{prog_name()} auto")
+    if argv and argv[0] in ("status", "on"):
+        if len(argv) != 1:
+            raise UsageError(f"auto {argv[0]} takes no arguments", f"usage: {prog_name()} auto [status|on]\n",
+                             f"{prog_name()} auto")
+        guard_root()
+        if argv[0] == "status":
+            return switcher.auto_status(backend)
+        backend.change("auto", None)
+        print("Automatic selection is on.")
+        return None
+    parser = _auto_parser()
+    if argv and not argv[0].startswith("-"):
+        parser.error("auto takes status, on, or options such as --once (see coswap auto --help)")
+    args = parser.parse_args(argv)
     guard_root()
-    if argv[0] == "status":
-        return switcher.auto_status(backend)
-    backend.change("auto", None)
-    print("Automatic selection is on.")
+    try:
+        return _run_auto_engine(args)
+    except (BackendError, SelectionError) as error:
+        if not args.json:
+            raise
+        # One line, like the events, so a JSONL reader can parse it.
+        print(json.dumps(error_envelope(type(error).__name__, str(error)), ensure_ascii=False), flush=True)
+        return 1
+
+
+def _run_auto_engine(args: argparse.Namespace) -> int:
+    import signal
+    import time as _time
+
+    from .autoswitch import AutoSwitchEngine, AutoSwitchEvent, pct_label
+    from .settings import load_settings, merged_with_cli
+
+    def jsonl_emit(event: AutoSwitchEvent) -> None:
+        print(json.dumps(event.to_json(), ensure_ascii=False), flush=True)
+
+    def human_emit(event: AutoSwitchEvent) -> None:
+        stamp = _time.strftime("%H:%M:%S")
+        line = event.human()
+        if event.kind in ("switch", "automatic-restored"):
+            line = printer.accent(line)
+        elif event.kind in ("error", "account-quarantined"):
+            line = printer.yellowed(line)
+        elif event.kind in ("poll", "no-switch", "sleep"):
+            line = printer.dimmed(line)
+        print(f"{stamp}  {line}", flush=True)
+
+    settings = merged_with_cli(load_settings(), args)
+    engine = AutoSwitchEngine(None, settings, jsonl_emit if args.json else human_emit, dry_run=args.dry_run)
+    if args.once:
+        # A single tick never owns its pin, so nothing is handed back when it exits.
+        return engine.tick().value
+    if not args.dry_run:
+        engine.claim()  # One live loop at a time: EngineBusy is the user-facing refusal.
+
+    # Ctrl-C, SIGTERM (systemd stop) and SIGHUP (the terminal closed) all stop the loop, which then
+    # hands its pin back. A second Ctrl-C interrupts at once.
+    interrupted: list[int] = []
+
+    def on_signal(signum: int, _frame: object) -> None:
+        interrupted.append(signum)
+        engine.stop()
+        if signum == signal.SIGINT:
+            signal.signal(signal.SIGINT, signal.default_int_handler)
+
+    previous = {}
+    for name in ("SIGINT", "SIGTERM", "SIGHUP"):
+        signum = getattr(signal, name, None)
+        if signum is not None:
+            previous[signum] = signal.signal(signum, on_signal)
+    try:
+        if not args.json:
+            weekly = (f", weekly {pct_label(settings.weekly_threshold)}%" if settings.weekly_threshold is not None else "")
+            print(printer.dimmed(f"Auto-switch running: threshold {pct_label(settings.threshold)}%{weekly}, every "
+                                 f"{settings.interval_seconds:.0f}s{' (dry-run)' if args.dry_run else ''} — Ctrl-C to stop"),
+                  flush=True)
+        code = engine.run_loop()
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+    if signal.SIGINT in interrupted:
+        print(f"\n{printer.dimmed('Auto-switch stopped')}", file=sys.stderr if args.json else sys.stdout, flush=True)
+        return 130
+    return code
+
+
+def recover_engine_pin(argv: list[str]) -> None:
+    """Crash recovery at a command's start: hand back the pin of an auto-switch loop that died
+    without stopping. Never raises and never prints to stdout; a quick read when there is nothing
+    to recover. Skipped for help and --version."""
+    head = argv[: argv.index("--")] if "--" in argv else argv
+    if (head and head[0] == "help") or any(arg in ("-h", "--help", "--version") for arg in head):
+        return
+    try:
+        from .autoswitch import recover_dead_owner
+        restored = recover_dead_owner()
+    except Exception as error:  # noqa: BLE001 - recovery must never stop the command
+        import logging
+        logging.getLogger("codex-swap").warning("Auto-switch pin recovery failed: %s", type(error).__name__)
+        return
+    if restored is not None:
+        print(printer.dimmed(f"Automatic selection restored: a stopped auto-switch loop had pinned "
+                             f"Account-{restored.ref.get('number')}."), file=sys.stderr)
 
 
 def _close_log() -> None:
@@ -480,6 +632,7 @@ def _close_log() -> None:
 def run(argv: list[str], backend: Any) -> int | None:
     """Run one command. Returns an exit code when the command has its own (Codex's, for run)."""
     from . import switcher
+    recover_engine_pin(argv)
     verb = argv[0] if argv else None
     if verb == "run":
         rest = argv[1:]
@@ -542,17 +695,19 @@ def split_debug(argv: list[str]) -> tuple[list[str], bool]:
 
 
 def json_mode(argv: list[str]) -> bool:
-    """Whether stdout must stay one JSON document: `list`, `status` or `switch` with --json, and
-    `config` with --json (it allows that with list and get only)."""
+    """Whether stdout must stay JSON: `list`, `status` or `switch` with --json, `config` with --json
+    (it allows that with list and get only), and `auto --json` (one JSON event per line)."""
     if not argv or "--json" not in argv[1:]:
         return False
-    return argv[0] in ("list", "ls", "status", "switch", "config")
+    return argv[0] in ("list", "ls", "status", "switch", "config", "auto")
 
 
-def _print_error(json_output: bool, error_type: str, message: str, usage: str = "", prog: str = "") -> None:
-    """In JSON mode stdout stays pure JSON: the error envelope goes there instead of a stderr line."""
+def _print_error(json_output: bool, error_type: str, message: str, usage: str = "", prog: str = "", *,
+                 compact: bool = False) -> None:
+    """In JSON mode stdout stays pure JSON: the error envelope goes there instead of a stderr line
+    (on one line for `auto`'s JSONL)."""
     if json_output:
-        print(json.dumps(error_envelope(error_type, message), indent=2, ensure_ascii=False))
+        print(json.dumps(error_envelope(error_type, message), indent=None if compact else 2, ensure_ascii=False))
     elif error_type == "UsageError":
         print(f"{usage}{prog or prog_name()}: error: {message}", file=sys.stderr)
     else:
@@ -583,10 +738,10 @@ def main(argv: list[str] | None = None, backend: Any = None) -> int:
         return done.status
     except UsageError as error:
         logger.debug("command refused: UsageError")
-        _print_error(as_json, "UsageError", str(error), error.usage, error.prog)
+        _print_error(as_json, "UsageError", str(error), error.usage, error.prog, compact=argv[:1] == ["auto"])
     except (BackendError, SelectionError) as error:
         logger.debug("command refused: %s", type(error).__name__)
-        _print_error(as_json, type(error).__name__, str(error))
+        _print_error(as_json, type(error).__name__, str(error), compact=argv[:1] == ["auto"])
     except KeyboardInterrupt:
         # stderr in JSON mode, so stdout stays parseable.
         print("\n" + printer.dimmed("Operation cancelled"), file=sys.stderr if as_json else sys.stdout)

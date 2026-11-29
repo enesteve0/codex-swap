@@ -51,6 +51,11 @@ commit, and pass or fail for each platform.
 - With a codex-multi-auth router using the same pool, confirm that a pin set
   in Codex Swap is followed and that neither tool reports a locked or
   unreadable pool.
+- On a test pool, run `coswap auto --dry-run --once`, then a live
+  `coswap auto` with a low `--threshold` so it switches. Stop it with Ctrl-C
+  (and on macOS and Linux with SIGTERM, and by closing the terminal), and
+  confirm `coswap auto status` shows automatic mode with no loop running. Kill
+  a live loop and confirm the next `coswap list` restores automatic selection.
 - Uninstall the test package and confirm the Codex home and saved pool remain
   available to their original tools.
 

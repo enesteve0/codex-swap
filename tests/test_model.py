@@ -5,8 +5,9 @@ import pytest
 
 import dataclasses
 
-from codex_swap.model import (AmbiguousSelection, SelectionError, Window, clean, move, mutate, place_windows, ref,
-                              replace, rows, select_row, selected_index, swap)
+from codex_swap.model import (AmbiguousSelection, PinMoved, SelectionError, Window, clean, move, mutate, place_windows,
+                              ref, replace, rows, select_row, selected_index, swap, unroutable)
+from codex_swap.proxy import policy
 from codex_swap.pool.record_id import derive_record_id
 
 NOW = 1_800_000_000_000
@@ -167,6 +168,49 @@ def test_a_manual_pin_clears_only_the_targets_rate_limit_markers() -> None:
     assert "rateLimitResetTimes" not in pinned["accounts"][1]
     assert pinned["accounts"][2]["rateLimitResetTimes"] == {"codex": 1}
     assert limited["accounts"][1]["rateLimitResetTimes"], "the input pool is not modified"
+
+
+def test_an_engine_pin_keeps_the_markers_needs_a_routable_target_and_records_best() -> None:
+    """The auto-switch engine's pin (mutate "autoswitch"): like a manual switch it pins the target and
+    points every cursor at it with a generation bump, but it keeps the router's rate-limit markers,
+    so it must refuse a target the router would skip, and it records why it chose the account."""
+    later = NOW + 60_000
+    responses_marker = {policy.workspace_quota_key("gpt-5.2", "Client"): later}  # what a Responses 429 writes
+    limited = pool([A, {**B, "rateLimitResetTimes": {"codex": 1}}, {**C, "rateLimitResetTimes": responses_marker}])
+    pinned = mutate(limited, "autoswitch", ref(B), NOW)
+    assert (pinned["pinnedAccountIndex"], pinned["activeIndex"], pinned["activeIndexByFamily"]) == (1, 1, {"codex": 1})
+    assert pinned["accounts"][1]["rateLimitResetTimes"] == {"codex": 1}, "an expired marker is the router's to drop"
+    assert pinned["accounts"][1]["lastSwitchReason"] == "best"
+    assert pinned["affinityGeneration"] == 8
+    assert "lastSwitchReason" not in limited["accounts"][1], "the input pool is not modified"
+    assert unroutable(limited["accounts"][2], NOW) == "rate-limited"
+    with pytest.raises(SelectionError, match="rate-limited or cooling down"):
+        mutate(limited, "autoswitch", ref(C), NOW)
+    codex_marker = pool([A, {**B, "rateLimitResetTimes": {"codex": later}}])
+    with pytest.raises(SelectionError, match="rate-limited or cooling down"):
+        mutate(codex_marker, "autoswitch", ref(B), NOW)
+    # A network-error cooldown lets the router retry a pin, but the account is not Ready.
+    cooling = pool([A, {**B, "coolingDownUntil": NOW + 1, "cooldownReason": "network-error"}])
+    assert unroutable(cooling["accounts"][1], NOW) == "Cooling down"
+    with pytest.raises(SelectionError, match="unavailable"):
+        mutate(cooling, "autoswitch", ref(B), NOW)
+    with pytest.raises(SelectionError, match="unavailable"):
+        mutate(pool([A, {**B, "authInvalidatedAt": 5}]), "autoswitch", ref(B), NOW)
+
+
+def test_an_engine_restore_needs_its_own_pin_and_resumes_automatic_selection_at_its_account() -> None:
+    engine_pin = {**pool(), "pinnedAccountIndex": 2, "activeIndex": 2, "activeIndexByFamily": {"codex": 2, "gpt-5.2": 0}}
+    restored = mutate(engine_pin, "restore-auto", ref(C), NOW)
+    assert "pinnedAccountIndex" not in restored
+    assert (restored["activeIndex"], restored["activeIndexByFamily"]) == (2, {"codex": 2, "gpt-5.2": 2})
+    assert restored["affinityGeneration"] == 8
+    assert engine_pin["pinnedAccountIndex"] == 2, "the input pool is not modified"
+    with pytest.raises(PinMoved):  # the user pinned another account meanwhile
+        mutate(engine_pin, "restore-auto", ref(B), NOW)
+    with pytest.raises(PinMoved):  # automatic selection is already on
+        mutate(pool(), "restore-auto", ref(C), NOW)
+    with pytest.raises(SelectionError, match="changed"):  # the account is gone
+        mutate(engine_pin, "restore-auto", ref({**C, "recordId": "fixture-gone"}), NOW)
 
 
 def test_usage_windows_are_labelled_by_length_not_position() -> None:
