@@ -30,7 +30,7 @@ import random
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -441,7 +441,8 @@ def collect_usage(store: UsageStore, accounts: Sequence[Mapping[str, Any]], canc
                   force: bool = False, active_key: str | None = None, threshold: float = 90.0,
                   weekly_threshold: float | None = None, fetch: Callable[..., dict[str, FetchOutcome]] | None = None,
                   on_fetch: Callable[[], None] | None = None, stagger: float = FETCH_STAGGER_S,
-                  rng: Callable[[], float] = random.random) -> dict[str, UsageEntry]:
+                  rng: Callable[[], float] = random.random,
+                  only: Collection[str] | None = None) -> dict[str, UsageEntry]:
     """One collection pass over the pool's accounts: serve what is fresh, fetch only what is due.
 
     Accounts whose credential allows no request are never claimed or written; they read as their
@@ -450,12 +451,15 @@ def collect_usage(store: UsageStore, accounts: Sequence[Mapping[str, Any]], canc
     (the dashboard's ``f``) a reading older than SERVE_TTL_S is fetched even before its plan.
     Backoff, 429 holds and another process's claim always win. ``on_fetch`` runs once, just
     before the first request of the pass. A cancelled pass releases the claims it did not use.
+    ``only`` limits the accounts that may be fetched (``status`` reads just the selected one); the
+    others are still returned as stored, and slot numbers in the log stay the pool's.
     """
     slots = {key(ref(account)): (slot, account) for slot, account in enumerate(accounts, start=1)}
     now_ms = store.clock() * 1000
     sentinels = {account_key: reason for account_key, (_, account) in slots.items()
                  if (reason := request_blocker(account, now_ms)) is not None}
-    requested = [account_key for account_key in slots if account_key not in sentinels]
+    requested = [account_key for account_key in slots
+                 if account_key not in sentinels and (only is None or account_key in only)]
     claims: dict[str, str] = {}
     if requested and not cancel.is_set():
         claims = store.reserve(requested, respect_plans=not force, repair_overslept=not force)

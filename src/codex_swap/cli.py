@@ -1,45 +1,59 @@
-"""Command parsing, script output, dashboard entry and the sign-in handoff (ported from the TypeScript CLI)."""
+"""Command parsing, script output, dashboard entry and the sign-in handoff.
+
+The verb table, help text and guards are ported from Claude Swap's cli.py (realiti4/claude-swap,
+MIT): memorable verbs are rewritten into hidden flags for one main parser, and the verbs with
+positional arguments (`alias`, `threshold`, `priority`, `swap`, `move`, `config`) have their own
+parsers. Differences, for Codex Swap's contract: a usage error exits 1 (argparse exits 2), and in
+JSON mode it is printed as the error envelope; `run` and `auto` keep Codex Swap's own forms;
+`--debug` is global, stripped before any `--`.
+"""
 from __future__ import annotations
 
+import argparse
 import json
+import os
 import sys
-import time
 from importlib.metadata import PackageNotFoundError, version
-from typing import Any
+from pathlib import Path
+from typing import Any, NoReturn
 
-from .backend import THEMES, Backend, BackendError, Snapshot
-from .json_output import error_envelope, versioned
+from . import printer
+from .accounts_meta import ACCOUNT_PRIORITY_MAX, ACCOUNT_THRESHOLD_MAX, ACCOUNT_THRESHOLD_MIN
+from .backend import BackendError
+from .json_output import error_envelope
 from .logging_config import setup_logging
-from .model import Operation, Quota, Row, SelectionError, key, select_row
-
-HELP = """Codex Swap
-
-Usage
-  codex-swap                          Open the terminal dashboard
-  codex-swap list [--json]            List accounts and cached usage
-  codex-swap status [--json]          Show selection and routing status
-  codex-swap switch [slot|email]      Choose an account and pin it
-  codex-swap watch                    Watch five-hour and weekly usage
-  codex-swap auto [status|on]         Open or change automatic selection
-  codex-swap add [slot|email]         Add a login or sign in to a saved entry again
-  codex-swap enable <slot|email>      Return an account to the pool
-  codex-swap disable <slot|email>     Take an account out of routing
-  codex-swap remove <slot|email> --yes
-  codex-swap theme [system|dark|light]
-  codex-swap run [-- codex arguments] Start or resume an interactive Codex session
-
-Every command also works as coswap, for example coswap list. Add --debug to any
-command to log details to stderr as well as to the log file.
-
-Set up the official Codex CLI first. If two accounts share an email, use the
-slot shown by list. Managed selection applies to Codex routed through the pool.
-"""
+from .model import SelectionError
 
 GENERIC_ERROR = "Codex Swap could not complete that operation. Check the local Codex setup."
 
 
 class UsageError(Exception):
-    pass
+    """A command-line mistake. ``usage`` is the parser's usage line, printed above the message."""
+
+    def __init__(self, message: str, usage: str = "", prog: str = "") -> None:
+        super().__init__(message)
+        self.usage = usage
+        self.prog = prog
+
+
+class _Exit(Exception):
+    """argparse finished on its own (--help, --version) with this status."""
+
+    def __init__(self, status: int) -> None:
+        super().__init__(status)
+        self.status = status
+
+
+class Parser(argparse.ArgumentParser):
+    """argparse that reports instead of exiting, so main() keeps exit codes 0/1/130 and JSON mode."""
+
+    def error(self, message: str) -> NoReturn:
+        raise UsageError(message, self.format_usage(), self.prog)
+
+    def exit(self, status: int = 0, message: str | None = None) -> NoReturn:
+        if message:
+            print(message, file=sys.stderr, end="")
+        raise _Exit(status)
 
 
 def _version() -> str:
@@ -49,55 +63,382 @@ def _version() -> str:
         return "0+unknown"
 
 
-def _usage(text: str) -> UsageError:
-    return UsageError("Usage: codex-swap " + text)
+def prog_name() -> str:
+    """The command the user typed (`coswap` or `codex-swap`), else `coswap`."""
+    name = os.path.basename(sys.argv[0] or "")
+    for ext in (".exe", ".pyw", ".py"):
+        if name.lower().endswith(ext):
+            name = name[: -len(ext)]
+            break
+    return name if name in ("coswap", "codex-swap") else "coswap"
 
 
-def _public_row(row: Row | None) -> dict[str, Any] | None:
-    if row is None:
-        return None
-    return {"slot": row.slot, "email": row.email, "workspace": row.workspace, "health": row.health, "enabled": row.enabled}
+# Root guard (Claude Swap's _guard_root and _is_running_in_container)
 
 
-def _public_quota(quota: Quota | None) -> dict[str, Any] | None:
-    """The same shape the TypeScript CLI printed: camelCase, absent fields omitted."""
-    if quota is None:
-        return None
-    data: dict[str, Any] = {"observedAt": quota.observed_at}
-    for name, window in (("fiveHour", quota.five_hour), ("weekly", quota.weekly)):
-        if window is not None:
-            data[name] = {"usedPercent": window.used_percent, **({"resetAtMs": window.reset_at_ms} if window.reset_at_ms is not None else {})}
-    if quota.unavailable:
-        data["unavailable"] = True
-    return data
+def running_in_container() -> bool:
+    if os.environ.get("CONTAINER") or os.environ.get("container"):
+        return True
+    if sys.platform == "win32":
+        return False
+    if Path("/.dockerenv").exists():
+        return True
+    for probe, words in ((Path("/proc/1/cgroup"), ("docker", "lxc", "containerd", "kubepods")),
+                         (Path("/proc/self/mountinfo"), ("docker", "overlay"))):
+        try:
+            if probe.exists() and any(word in probe.read_text() for word in words):
+                return True
+        except OSError:
+            pass
+    return False
 
 
-def _status(backend: Backend, as_json: bool, include_rows: bool) -> None:
-    snapshot: Snapshot = backend.snapshot()
-    if as_json:
-        print(json.dumps(versioned({
-            "mode": snapshot.mode, "selected": _public_row(snapshot.selected), "lastRouted": _public_row(snapshot.last_routed),
-            "reason": snapshot.reason,
-            "accounts": [{**(_public_row(row) or {}), "quota": _public_quota(snapshot.quotas.get(key(row.ref)))} for row in snapshot.accounts],
-        }), indent=2, ensure_ascii=False))
-        return
-    print("Mode: " + ("Pinned" if snapshot.mode == "pinned" else "Automatic"))
-    print("Selected: " + (snapshot.selected.label if snapshot.selected else "—"))
-    print("Last routed: " + (snapshot.last_routed.label if snapshot.last_routed else "—"))
-    if snapshot.reason:
-        print(snapshot.reason)
-    if include_rows:
-        from .format import quota_text
-        now = time.time() * 1000
-        for row in snapshot.accounts:
-            print(f"{row.label} · {row.health} · {quota_text(snapshot.quotas.get(key(row.ref)), now)}")
-    if not snapshot.accounts:
-        print("No saved accounts. Run codex-swap add.")
+def guard_root() -> None:
+    """Refuse to run as root outside a container (POSIX only)."""
+    if sys.platform != "win32" and os.geteuid() == 0 and not running_in_container():
+        raise BackendError("Do not run this script as root (unless running in a container)")
 
 
-def _ui(backend: Backend, view: str) -> None:
+# The main parser
+
+
+_SUBCOMMAND_FLAGS = {
+    "help": "--help", "list": "--list", "ls": "--list", "status": "--status", "add": "--add-account",
+    "remove": "--remove-account", "rm": "--remove-account", "disable": "--disable-account",
+    "enable": "--enable-account", "purge": "--purge", "tui": "--tui", "watch": "--watch",
+}
+
+
+def translate_subcommand(argv: list[str]) -> list[str]:
+    """Rewrite a leading verb into its hidden flag; a bare `switch` rotates, `switch <target>` jumps."""
+    if not argv:
+        return argv
+    verb, rest = argv[0], argv[1:]
+    if verb == "switch":
+        if rest and not rest[0].startswith("-"):
+            return ["--switch-to", *rest]
+        return ["--switch", *rest]
+    flag = _SUBCOMMAND_FLAGS.get(verb)
+    return [flag, *rest] if flag is not None else argv
+
+
+DESCRIPTION = """Multi-Account Switcher for Codex
+
+Commands:
+  %(prog)s help                       show this help
+  %(prog)s list                       list managed accounts
+  %(prog)s status                     show current account
+  %(prog)s switch                     rotate to the next account
+  %(prog)s switch <num|email>         switch to a specific account
+  %(prog)s add                        add an account (browser sign-in)
+  %(prog)s add <num|email>            sign in again to a saved account
+  %(prog)s remove <num|email>         remove an account
+  %(prog)s disable <num|email>        hold an account out of auto-rotation
+  %(prog)s enable <num|email>         return a disabled account to rotation
+  %(prog)s threshold <num|email> <pct>  set one account's switch-away point
+  %(prog)s threshold <num|email> --unset  clear it (use the global default)
+  %(prog)s threshold                  list the global default and overrides
+  %(prog)s priority <num|email> <tier>  set priority (higher first; default 0)
+  %(prog)s priority                   list account priorities
+  %(prog)s run [-- ...]               start or resume Codex through the router
+  %(prog)s alias <num|email> <name>   set a short alias for an account
+  %(prog)s alias <num|email> --unset  remove an account's alias
+  %(prog)s alias                      list all aliases
+  %(prog)s swap <a> <b>               exchange two accounts' slot numbers
+  %(prog)s move <a> <slot>            assign an account to a slot (swaps with its account)
+  %(prog)s auto [status|on]           open auto-switch view, print it, or return to automatic
+  %(prog)s config [set KEY VALUE]     show or change settings (settings.json)
+  %(prog)s theme [dark|light|auto]    choose the color theme
+  %(prog)s tui                        interactive dashboard (also: bare %(prog)s)
+  %(prog)s watch                      dashboard, opened on the live watch page
+  %(prog)s purge                      remove all codex-swap data
+
+Aliases: ls=list  rm=remove"""
+
+EPILOG = """Flags combine with subcommands:
+  %(prog)s switch --strategy best           # pick the account with most quota left
+  %(prog)s switch --strategy next-available # rotate, skipping rate-limited accounts
+  %(prog)s switch user@example.com
+  %(prog)s list --json
+  %(prog)s add --slot 3                      # add to a specific slot
+  %(prog)s add --alias dev                   # add and give it a short alias
+  %(prog)s remove 2 --yes                    # remove without the confirmation prompt
+  %(prog)s run -- resume --all               # forward args after '--' to codex
+  %(prog)s config set autoswitch.threshold 80
+
+Add --debug to any command (before a run command's --) to log details to stderr as well."""
+
+
+def _main_parser() -> Parser:
+    parser = Parser(prog=prog_name(), usage="%(prog)s <command> [args] [options]", description=DESCRIPTION,
+                    epilog=EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--version", action="version", version=f"codex-swap {_version()}")
+    parser.add_argument("--json", action="store_true",
+                        help="Emit machine-readable JSON to stdout (use with 'list', 'status', or 'switch')")
+    parser.add_argument("--strategy", choices=["best", "next-available"], metavar="{best,next-available}",
+                        help="With bare 'switch': pick the target by remaining 5h/7d quota. 'best' jumps to the "
+                             "account with the most headroom; 'next-available' rotates to the next account, "
+                             "skipping any at their limit")
+    parser.add_argument("--slot", type=int, metavar="NUM", help="Specify slot number when adding account (use with 'add')")
+    parser.add_argument("--alias", metavar="NAME", help="Set a short display alias for the account (use with 'add')")
+    parser.add_argument("--force", action="store_true",
+                        help="With 'switch <num|email>': pin the account again even when it is already pinned, "
+                             "clearing its rate-limit markers")
+    parser.add_argument("--yes", action="store_true",
+                        help="Skip the confirmation prompt (use with 'add --slot', 'remove' or 'purge')")
+    group = parser.add_mutually_exclusive_group(required=False)
+    group.add_argument("--add-account", metavar="NUM|EMAIL", nargs="?", const="", help=argparse.SUPPRESS)
+    for flag in ("--remove-account", "--disable-account", "--enable-account", "--switch-to"):
+        group.add_argument(flag, metavar="NUM|EMAIL", help=argparse.SUPPRESS)
+    for flag in ("--list", "--switch", "--status", "--purge", "--tui", "--watch"):
+        group.add_argument(flag, action="store_true", help=argparse.SUPPRESS)
+    return parser
+
+
+def _guards(parser: Parser, args: argparse.Namespace) -> None:
+    """Claude Swap's modifier checks, in its order."""
+    if not (args.add_account is not None or args.list or args.switch or args.status or args.purge or args.tui
+            or args.watch or args.remove_account is not None or args.disable_account is not None
+            or args.enable_account is not None or args.switch_to is not None):
+        parser.error(f"no command given — try '{prog_name()} help'")
+    for subcommand, value in (("remove", args.remove_account), ("disable", args.disable_account),
+                              ("enable", args.enable_account), ("switch", args.switch_to)):
+        if value is not None and not value.strip():
+            parser.error(f"'{subcommand}' requires a non-empty NUM|EMAIL")
+    if args.json and not (args.list or args.status or args.switch or args.switch_to):
+        parser.error("--json can only be used with 'list', 'status', or 'switch'")
+    if args.strategy is not None and not args.switch:
+        parser.error("--strategy can only be used with bare 'switch'")
+    if args.slot is not None and args.add_account is None:
+        parser.error("--slot can only be used with 'add'")
+    if args.alias is not None and args.add_account is None:
+        parser.error("--alias can only be used with 'add'")
+    if args.force and not args.switch_to:
+        parser.error("--force can only be used with 'switch <num|email>'")
+    if args.yes and not (args.add_account is not None or args.remove_account or args.purge):
+        parser.error("--yes can only be used with 'add', 'remove' or 'purge'")
+
+
+# Verb parsers
+
+
+def _account_parser(verb: str, description: str, epilog: str) -> Parser:
+    return Parser(prog=f"{prog_name()} {verb}", description=description, epilog=epilog,
+                  formatter_class=argparse.RawDescriptionHelpFormatter)
+
+
+def _alias_command(argv: list[str], backend: Any) -> None:
+    from . import switcher
+    parser = _account_parser("alias", "Set, remove, or list a short display alias for an account. Once set, the "
+                             "alias can be used anywhere an account number or email is accepted (switch, remove, "
+                             "enable, disable, swap, move, threshold, priority).", """
+Examples:
+  coswap alias 2 dev
+  coswap alias user@example.com dev
+  coswap alias 2 --unset
+  coswap alias                         # list all aliases
+""")
+    parser.add_argument("account", nargs="?", metavar="NUM|EMAIL",
+                        help="Account to alias (number or email). Omit to list aliases.")
+    parser.add_argument("alias_name", nargs="?", metavar="NAME",
+                        help="Alias to set (letters, digits, ., -, _; not purely numeric).")
+    parser.add_argument("--unset", action="store_true", help="Remove the account's alias")
+    args = parser.parse_args(argv)
+    if args.unset and args.alias_name:
+        parser.error("--unset does not take a NAME argument")
+    if args.unset and args.account is None:
+        parser.error("NUM|EMAIL is required with --unset")
+    if args.account is not None and not args.unset and not args.alias_name:
+        parser.error("NAME is required (or pass --unset to remove the alias)")
+    guard_root()
+    if args.account is None:
+        switcher.print_aliases(backend)
+    else:
+        switcher.set_alias(backend, args.account, None if args.unset else args.alias_name)
+
+
+def _threshold_command(argv: list[str], backend: Any) -> None:
+    from . import switcher
+    parser = _account_parser("threshold", "Set, remove, or list a per-account switch-away threshold. The per-account "
+                             "value replaces autoswitch.threshold for that account only, so one shared account can "
+                             "reserve headroom without capping the whole fleet.", f"""
+Examples:
+  coswap threshold 2 85
+  coswap threshold user@example.com 99.9
+  coswap threshold 2 --unset           # back to the global default
+  coswap threshold                     # list the global default and overrides
+
+Valid range: {ACCOUNT_THRESHOLD_MIN:g}-{ACCOUNT_THRESHOLD_MAX:g} (percent used).
+""")
+    parser.add_argument("account", nargs="?", metavar="NUM|EMAIL", help="Account to set (number, email, or alias). Omit to list.")
+    parser.add_argument("threshold", nargs="?", metavar="PCT",
+                        help=f"Percent used at which to switch away ({ACCOUNT_THRESHOLD_MIN:g}-{ACCOUNT_THRESHOLD_MAX:g}).")
+    parser.add_argument("--unset", action="store_true", help="Remove the account's override")
+    args = parser.parse_args(argv)
+    if args.unset and args.threshold:
+        parser.error("--unset does not take a PCT argument")
+    if args.unset and args.account is None:
+        parser.error("NUM|EMAIL is required with --unset")
+    if args.account is not None and not args.unset and args.threshold is None:
+        parser.error("PCT is required (or pass --unset to remove the override)")
+    guard_root()
+    if args.account is None:
+        switcher.print_thresholds(backend)
+    else:
+        switcher.set_threshold(backend, args.account, None if args.unset else args.threshold)
+
+
+def _priority_command(argv: list[str], backend: Any) -> None:
+    from . import switcher
+    parser = Parser(prog=f"{prog_name()} priority",
+                    description="Set or list account priority tiers for the optional priority-consume-first "
+                                "strategy. Higher numbers are used first; accounts in the same tier are ordered by "
+                                "soonest weekly reset.")
+    parser.add_argument("account", nargs="?", metavar="NUM|EMAIL|ALIAS")
+    parser.add_argument("priority", nargs="?", metavar="TIER",
+                        help=f"Integer from 0 to {ACCOUNT_PRIORITY_MAX} (default 0)")
+    parser.add_argument("--unset", action="store_true", help="Return to priority 0")
+    args = parser.parse_args(argv)
+    if args.unset and args.priority is not None:
+        parser.error("--unset does not take a TIER argument")
+    if args.unset and args.account is None:
+        parser.error("NUM|EMAIL|ALIAS is required with --unset")
+    if args.account is not None and args.priority is None and not args.unset:
+        parser.error("TIER is required (or pass --unset)")
+    guard_root()
+    if args.account is None:
+        switcher.print_priorities(backend)
+    else:
+        switcher.set_priority(backend, args.account, None if args.unset else args.priority)
+
+
+def _swap_command(argv: list[str], backend: Any) -> None:
+    from . import switcher
+    parser = _account_parser("swap", "Exchange two accounts' slot numbers, so they trade places in `coswap list` and "
+                             "as numeric targets. Aliases, thresholds, priorities and usage history move with their "
+                             "account; the selection keeps its account.", """
+Examples:
+  coswap swap 1 2
+  coswap swap dev user@example.com
+""")
+    parser.add_argument("first", metavar="NUM|EMAIL|ALIAS", help="One account")
+    parser.add_argument("second", metavar="NUM|EMAIL|ALIAS", help="The other account")
+    args = parser.parse_args(argv)
+    guard_root()
+    switcher.swap_accounts(backend, args.first, args.second)
+
+
+def _move_command(argv: list[str], backend: Any) -> None:
+    from . import switcher
+    parser = _account_parser("move", "Assign an account to a slot number. Every slot from 1 to the number of saved "
+                             "accounts is taken, so the account trades places with the one in that slot. Aliases, "
+                             "thresholds, priorities and usage history move with the account.", """
+Examples:
+  coswap move user@example.com 1   move an account onto shortcut 1
+  coswap move dev 1                by alias
+  coswap move 2 1                  by number (swaps with slot 1)
+""")
+    parser.add_argument("account", metavar="NUM|EMAIL|ALIAS", help="Account to move")
+    parser.add_argument("slot", metavar="SLOT", help="Destination slot number")
+    args = parser.parse_args(argv)
+    guard_root()
+    switcher.move_account(backend, args.account, args.slot)
+
+
+def _config_command(argv: list[str]) -> dict | None:
+    """`config [list|get KEY|set KEY VALUE|unset KEY|path]` with strict validation (settings.py)."""
+    from . import settings
+    from .printer import dimmed, muted, warning
+    key_lines = "\n".join(f"  {spec.dotted:<34}{spec.help} (default {settings.format_setting_value(spec.default)})"
+                          for spec in settings.SETTING_SPECS.values())
+    parser = Parser(prog=f"{prog_name()} config",
+                    description="Read and edit codex-swap settings (settings.json in the data directory).",
+                    formatter_class=argparse.RawDescriptionHelpFormatter, epilog=f"""
+Keys:
+{key_lines}
+
+Examples:
+  coswap config                              # list effective settings
+  coswap config get autoswitch.threshold
+  coswap config set autoswitch.threshold 80
+  coswap config set autoswitch.weeklyThreshold 97  # own line for the 7d window
+  coswap config unset autoswitch.threshold   # back to the default
+  coswap config path                         # where settings.json lives
+""")
+    parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON to stdout (with list or get)")
+    sub = parser.add_subparsers(dest="action", metavar="{list,get,set,unset,path}", parser_class=Parser)
+    p_list = sub.add_parser("list", help="Show all effective settings (the default)")
+    p_get = sub.add_parser("get", help="Print one setting's effective value")
+    p_get.add_argument("key", metavar="KEY", help="Dotted key, e.g. autoswitch.threshold")
+    for item in (p_list, p_get):
+        # SUPPRESS: the subparser's False default would otherwise clobber a pre-verb --json.
+        item.add_argument("--json", action="store_true", default=argparse.SUPPRESS,
+                          help="Emit machine-readable JSON to stdout")
+    p_set = sub.add_parser("set", help="Validate and persist one setting")
+    p_set.add_argument("key", metavar="KEY")
+    p_set.add_argument("value", metavar="VALUE")
+    p_unset = sub.add_parser("unset", help="Remove one setting (revert to the default)")
+    p_unset.add_argument("key", metavar="KEY")
+    sub.add_parser("path", help="Print the settings.json location")
+    args = parser.parse_args(argv)
+    json_mode = bool(getattr(args, "json", False))
+    action = args.action or "list"
+    if json_mode and action not in ("list", "get"):
+        parser.error("--json can only be used with list or get")
+    guard_root()
+    if action == "path":
+        print(settings.settings_path())
+    elif action == "list":
+        rows = settings.effective_settings()
+        ignored = settings.unrecognized_keys()
+        if json_mode:
+            return {"schemaVersion": 1, "path": str(settings.settings_path()),
+                    "settings": [{"key": spec.dotted, "value": value, "isSet": is_set} for spec, value, is_set in rows],
+                    "unrecognized": [{"key": item.dotted, "suggestion": item.suggestion} for item in ignored]}
+        key_w = max(len(spec.dotted) for spec, _, _ in rows)
+        val_w = max(len(settings.format_setting_value(v)) for _, v, _ in rows)
+        for spec, value, is_set in rows:
+            line = f"{spec.dotted:<{key_w}}  {settings.format_setting_value(value):<{val_w}}"
+            print(line if is_set else f"{line}  {dimmed('(default)')}")
+        for item in ignored:
+            warning(f"Warning: settings.json: {item.describe()}", file=sys.stderr)
+    elif action == "get":
+        spec = settings.setting_spec(args.key)
+        value, is_set = next((v, s) for sp, v, s in settings.effective_settings() if sp is spec)
+        if json_mode:
+            return {"schemaVersion": 1, "key": spec.dotted, "value": value, "isSet": is_set}
+        print(settings.format_setting_value(value))
+    elif action == "set":
+        value = settings.set_setting(args.key, args.value)
+        print(f"{args.key} = {settings.format_setting_value(value)}")
+    elif action == "unset":
+        if settings.unset_setting(args.key):
+            print(f"{args.key} unset (default: {settings.format_setting_value(settings.setting_spec(args.key).default)})")
+        else:
+            print(muted(f"{args.key} is not set; nothing to do"), file=sys.stderr)
+    return None
+
+
+THEME_NAMES = {"dark": "dark", "light": "light", "auto": "auto", "system": "auto"}
+
+
+def _theme_command(argv: list[str], backend: Any) -> None:
+    """`theme [dark|light|auto]`: a shortcut for `config set ui.theme` (``system`` is auto)."""
+    if not argv:
+        return _ui(backend, "theme")
+    if len(argv) != 1 or argv[0].lower() not in THEME_NAMES:
+        raise UsageError("theme takes one of: dark, light, auto (system is auto)",
+                         f"usage: {prog_name()} theme [dark|light|auto]\n", f"{prog_name()} theme")
+    guard_root()
+    from . import settings
+    value = settings.set_setting("ui.theme", THEME_NAMES[argv[0].lower()])
+    print(f"ui.theme = {settings.format_setting_value(value)}")
+
+
+def _ui(backend: Any, view: str) -> None:
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
-        raise BackendError("The dashboard needs an interactive terminal. Use codex-swap list --json for scripts.")
+        raise BackendError(f"The dashboard needs an interactive terminal. Use {prog_name()} list --json for scripts.")
+    guard_root()
     from .tui import run_dashboard
     notice = ""
     while True:
@@ -114,68 +455,83 @@ def _ui(backend: Backend, view: str) -> None:
         view = "home"
 
 
-def run(argv: list[str], backend: Backend) -> int | None:
+def _auto_command(argv: list[str], backend: Any) -> None:
+    """`auto [status|on]`, Codex Swap's own until the auto-switch engine arrives."""
+    from . import switcher
+    if not argv:
+        return _ui(backend, "auto")
+    if len(argv) != 1 or argv[0] not in ("status", "on"):
+        raise UsageError("auto takes status or on", f"usage: {prog_name()} auto [status|on]\n", f"{prog_name()} auto")
+    guard_root()
+    if argv[0] == "status":
+        return switcher.auto_status(backend)
+    backend.change("auto", None)
+    print("Automatic selection is on.")
+
+
+def _close_log() -> None:
+    import logging
+    logger = logging.getLogger("codex-swap")
+    for handler in list(logger.handlers):
+        handler.close()
+        logger.removeHandler(handler)
+
+
+def run(argv: list[str], backend: Any) -> int | None:
     """Run one command. Returns an exit code when the command has its own (Codex's, for run)."""
-    command, args = (argv[0], argv[1:]) if argv else (None, [])
-    if command is None:
-        return _ui(backend, "home")
-    if command in ("help", "--help", "-h"):
-        print(HELP, end="")
-        return
-    if command in ("--version", "-V"):
-        print("codex-swap " + _version())
-        return
-    if command == "run":
-        if args and args[0] != "--":
-            raise _usage("run [-- codex arguments]")
+    from . import switcher
+    verb = argv[0] if argv else None
+    if verb == "run":
+        rest = argv[1:]
+        if rest and rest[0] != "--":
+            raise UsageError("run takes Codex arguments after --", f"usage: {prog_name()} run [-- codex arguments]\n",
+                             f"{prog_name()} run")
+        guard_root()
         from .launcher import launch
-        return launch(args[1:])
-    if command in ("list", "status"):
-        if len(args) > 1 or (args and args[0] != "--json"):
-            raise _usage(command + " [--json]")
-        return _status(backend, bool(args), command == "list")
-    if command == "watch":
-        if args:
-            raise _usage("watch")
-        return _ui(backend, "watch")
-    if command == "auto":
-        if not args:
-            return _ui(backend, "auto")
-        if len(args) != 1 or args[0] not in ("status", "on"):
-            raise _usage("auto [status|on]")
-        if args[0] == "status":
-            return _status(backend, False, False)
-        backend.change("auto", None)
-        print("Automatic selection is on.")
-        return
-    if command == "theme":
-        if not args:
-            return _ui(backend, "theme")
-        theme = next((t for t in THEMES if t.lower() == args[0].lower()), None)
-        if theme is None or len(args) != 1:
-            raise _usage("theme [system|dark|light]")
-        backend.set_theme(theme)
-        print("Theme saved: " + theme)
-        return
-    if command == "add":
-        if len(args) > 1 or (args and args[0].startswith("-")):
-            raise _usage("add [slot|email]")
-        target = select_row(backend.snapshot().accounts, args[0]).ref if args else None
-        print(backend.add(target))
-        return
-    if command in ("switch", "enable", "disable", "remove"):
-        if command == "switch" and not args:
-            return _ui(backend, "switch")
-        valid = (len(args) == 2 and args[1] == "--yes") if command == "remove" else len(args) == 1
-        if not args or not valid:
-            raise _usage(command + " <slot|email>" + (" --yes" if command == "remove" else ""))
-        target = select_row(backend.snapshot().accounts, args[0])
-        operation: Operation = command  # type: ignore[assignment]
-        backend.change(operation, target.ref)
-        verb = {"switch": "Pinned", "enable": "Enabled", "disable": "Disabled", "remove": "Removed"}[command]
-        print(f"{verb} {target.label}.")
-        return
-    raise UsageError("Unknown command. Run codex-swap --help.")
+        return launch(rest[1:])
+    commands = {"auto": _auto_command, "alias": _alias_command, "threshold": _threshold_command,
+                "priority": _priority_command, "swap": _swap_command, "move": _move_command, "theme": _theme_command}
+    if verb in commands:
+        return commands[verb](argv[1:], backend)
+    if verb == "config":
+        payload = _config_command(argv[1:])
+        if payload is not None:
+            print(json.dumps(payload, indent=2, ensure_ascii=False))
+        return None
+    # Bare coswap in an interactive terminal opens the dashboard; scripts get the usage error.
+    if not argv and sys.stdout.isatty() and sys.stdin.isatty():
+        argv = ["tui"]
+
+    parser = _main_parser()
+    args = parser.parse_args(translate_subcommand(argv))
+    _guards(parser, args)
+    guard_root()
+    payload: dict | None = None
+    if args.add_account is not None:
+        switcher.add_account(backend, args.add_account or None, slot=args.slot, alias=args.alias, assume_yes=args.yes)
+    elif args.remove_account:
+        switcher.remove_account(backend, args.remove_account, assume_yes=args.yes)
+    elif args.disable_account is not None:
+        switcher.set_disabled(backend, args.disable_account, True)
+    elif args.enable_account is not None:
+        switcher.set_disabled(backend, args.enable_account, False)
+    elif args.list:
+        payload = switcher.list_accounts(backend, as_json=args.json)
+    elif args.switch:
+        payload = switcher.switch(backend, strategy=args.strategy, as_json=args.json)
+    elif args.switch_to:
+        payload = switcher.switch_to(backend, args.switch_to, force=args.force, as_json=args.json)
+    elif args.status:
+        payload = switcher.status(backend, as_json=args.json)
+    elif args.purge:
+        switcher.purge(args.yes, close_log=_close_log)
+    elif args.tui:
+        _ui(backend, "home")
+    elif args.watch:
+        _ui(backend, "watch")
+    if args.json and payload is not None:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    return None
 
 
 def split_debug(argv: list[str]) -> tuple[list[str], bool]:
@@ -185,39 +541,58 @@ def split_debug(argv: list[str]) -> tuple[list[str], bool]:
     return head + argv[cut:], len(head) != cut
 
 
-def _json_mode(argv: list[str]) -> bool:
-    return bool(argv) and argv[0] in ("list", "status") and "--json" in argv[1:]
+def json_mode(argv: list[str]) -> bool:
+    """Whether stdout must stay one JSON document: `list`, `status` or `switch` with --json, and
+    `config` with --json (it allows that with list and get only)."""
+    if not argv or "--json" not in argv[1:]:
+        return False
+    return argv[0] in ("list", "ls", "status", "switch", "config")
 
 
-def _print_error(json_mode: bool, error_type: str, message: str) -> None:
+def _print_error(json_output: bool, error_type: str, message: str, usage: str = "", prog: str = "") -> None:
     """In JSON mode stdout stays pure JSON: the error envelope goes there instead of a stderr line."""
-    if json_mode:
+    if json_output:
         print(json.dumps(error_envelope(error_type, message), indent=2, ensure_ascii=False))
+    elif error_type == "UsageError":
+        print(f"{usage}{prog or prog_name()}: error: {message}", file=sys.stderr)
     else:
-        print(message, file=sys.stderr)
+        printer.error(f"Error: {message}")
 
 
-def main(argv: list[str] | None = None, backend: Backend | None = None) -> int:
+def main(argv: list[str] | None = None, backend: Any = None) -> int:
     """Exit status: the command's own (Codex's, for run), else 0, 1 for an error, 130 for Ctrl-C."""
     argv, debug = split_debug(sys.argv[1:] if argv is None else argv)
+    printer.reset()
+    printer.force_utf8_output()
     logger = setup_logging(debug)
-    json_mode = _json_mode(argv)
+    as_json = json_mode(argv)
     logger.debug("command: %s", argv[0] if argv else "dashboard")
     try:
+        try:
+            from . import settings
+            if not as_json:
+                printer.set_theme(settings.load_ui_settings().theme)
+        except Exception:  # noqa: BLE001 - the palette is cosmetic
+            pass
         if backend is None:
             from .local import LocalBackend
             backend = LocalBackend()
         code = run(argv, backend)
         return 0 if code is None else code
-    except (UsageError, BackendError, SelectionError) as error:
+    except _Exit as done:
+        return done.status
+    except UsageError as error:
+        logger.debug("command refused: UsageError")
+        _print_error(as_json, "UsageError", str(error), error.usage, error.prog)
+    except (BackendError, SelectionError) as error:
         logger.debug("command refused: %s", type(error).__name__)
-        _print_error(json_mode, type(error).__name__, str(error))
+        _print_error(as_json, type(error).__name__, str(error))
     except KeyboardInterrupt:
         # stderr in JSON mode, so stdout stays parseable.
-        print("\nOperation cancelled.", file=sys.stderr if json_mode else sys.stdout)
+        print("\n" + printer.dimmed("Operation cancelled"), file=sys.stderr if as_json else sys.stdout)
         return 130
     except Exception as error:  # noqa: BLE001 - upstream and system errors can carry raw data
         # Only the type: messages from system and network errors can carry paths or response text.
         logger.warning("Unexpected error: %s", type(error).__name__)
-        _print_error(json_mode, "Error", GENERIC_ERROR)
+        _print_error(as_json, "Error", GENERIC_ERROR)
     return 1

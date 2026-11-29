@@ -28,6 +28,8 @@ finish browser sign-in.
 ```sh
 coswap list
 coswap switch 2
+coswap switch --strategy best
+coswap alias 2 work
 coswap auto on
 coswap run
 coswap run -- resume --all
@@ -54,7 +56,8 @@ also need the official Codex CLI's own ChatGPT login; see the
 
 Use `uv tool uninstall codex-swap-tui` to remove the commands. The shared Codex
 home and account pool are independent of the package. Codex Swap's own
-settings, usage cache and log live in its data root; see
+settings, aliases, usage cache and log live in its data root (`coswap purge`
+removes them); see
 [Settings, cache and log](docs/USAGE.md#settings-cache-and-log).
 
 Codex Swap is an independent MIT-licensed project. See the [license](LICENSE)

@@ -30,9 +30,12 @@ logins as credentials.
 ## Switch, watch, and resume
 
 ```text
-coswap list                       Show saved accounts and cached quota
-coswap status                     Show mode, selection, and last routing
+coswap list                       Show every account with its usage and plan
+coswap status                     Show the active account, mode and last routing
+coswap switch                     Rotate to the next usable account
 coswap switch 2                   Pin the workspace currently in slot 2
+coswap switch dev                 Pin an account by its alias
+coswap switch --strategy best     Pin the account with the most quota left
 coswap auto on                    Return to automatic selection
 coswap watch                      Open the usage watcher
 coswap run                        Start a managed Codex conversation
@@ -75,10 +78,20 @@ local clock time of the reset. Bars turn amber from 70% and red from 90%.
 - An account that needs sign-in, has a disabled workspace or is cooling down
   shows that instead of bars, followed by its last reading.
 
-`coswap list` prints the same states as **Not reported**,
-**Quota unavailable** and **(stale)**. A reset time should be interpreted as
-reported by the workspace. Use a slot from the most recent `list` output if an
-email corresponds to two workspaces.
+`coswap list` prints each account as `2: dev (you@example.com) [Business]
+(active) · Plus`: the alias, the workspace tag (by default only where two
+accounts share an email; `config set ui.orgTag on|off|auto`), `(active)` for
+the selected account, `(disabled)`, and the plan the last reading named. Below
+it come the windows the workspace reported, such as
+`├ 5h:  42%   resets 21:50         in 2h 13m`, with `(ahead)` on a weekly
+window used well ahead of the week and `· 12m ago` on a reading older than
+three minutes. An account Codex Swap cannot read says why instead (for example
+`re-login needed — sign in again: coswap add 3`) with its last reading, and
+`usage unavailable (http-429)` names the last failure. `list` and `status`
+read usage the way the dashboard does: from the shared usage cache, fetching
+only the readings that are due. `list` also warns when two entries hold the
+same login or report identical usage, and names running `coswap run`
+sessions. A reset time should be interpreted as reported by the workspace.
 
 ### Dashboard keys
 
@@ -102,31 +115,55 @@ highlighted account stays highlighted when a refresh reorders the list.
 
 | Command | Behavior |
 | --- | --- |
-| `coswap` | Open the main menu. |
-| `list [--json]` | List accounts and cached quota. JSON includes `schemaVersion` and the same selected account and runtime information as `status --json`. |
-| `status [--json]` | Show selection, mode, and last routed account. JSON includes `schemaVersion`. |
-| `switch [slot\|email]` | Open the picker or pin a saved entry directly. |
+| `coswap`, `tui` | Open the main menu (bare `coswap` only in a terminal). |
+| `list [--json]`, `ls` | List every account with its usage, plan and states; see above. |
+| `status [--json]` | Show the active (selected) account with its usage, the mode and the last routed account. |
+| `switch [--strategy best\|next-available] [--json]` | Rotate to the next usable account (skipping disabled entries and any that need sign-in), or with `best` move to the account with strictly more quota left, or with `next-available` rotate past accounts at their limit. |
+| `switch <num\|email\|alias> [--force] [--json]` | Pin that saved entry. Switching to the account already pinned changes nothing; `--force` pins it again and clears its rate-limit markers. The account must be Ready. |
 | `watch` | Open Watch accounts over the main menu; Escape returns to the menu. |
 | `auto [status\|on]` | Open Auto-switch view, print the current status, or clear the pin. |
-| `add [slot\|email]` | Add an account, or sign in again to a specific saved entry. Requires a terminal. |
-| `enable <slot\|email>` | Return a saved entry to the routing pool. |
-| `disable <slot\|email>` | Exclude the saved entry from routing. Releases its pin if selected. |
-| `remove <slot\|email> --yes` | Remove the saved entry locally. The dashboard provides an interactive confirmation instead. |
-| `theme [system\|dark\|light]` | Open the Theme menu or save a theme from the CLI. System follows the terminal's light or dark background. |
+| `add [num\|email] [--slot N] [--alias NAME] [--yes]` | Add an account with browser sign-in, or sign in again to a saved entry. `--slot N` then moves it to slot N; if another account is there, it asks `Overwrite slot N? [y/N]` and removes that account on yes (`--yes` skips the question). `--alias` names it. Requires a terminal. |
+| `remove <num\|email\|alias> [--yes]`, `rm` | Remove the saved entry after `Are you sure …? [y/N]`. Without a terminal, `--yes` is required. Its alias and settings go with it. |
+| `enable <num\|email\|alias>`, `disable …` | Return a saved entry to routing, or hold it out (releasing its pin). |
+| `alias [<num\|email> <name> \| <num\|email> --unset]` | Set, clear or list short aliases. An alias works anywhere a slot or email does. |
+| `threshold [<num\|email> <pct> \| <num\|email> --unset]` | Set, clear or list an account's own switch-away line (50–99.9), which replaces `autoswitch.threshold` for that account. |
+| `priority [<num\|email> <tier> \| <num\|email> --unset]` | Set, clear or list priority tiers (0–1000) for the `priority-consume-first` strategy. |
+| `swap <a> <b>` | Exchange two accounts' slots in the shared pool. The selection, aliases and usage history keep their accounts. |
+| `move <a> <slot>` | Put an account in a slot, trading places with the account there. |
+| `config [list\|get KEY\|set KEY VALUE\|unset KEY\|path] [--json]` | Show or change settings in `settings.json`, with strict validation. `--json` works with `list` and `get`. |
+| `theme [dark\|light\|auto]` | Open the Theme menu, or save `ui.theme` (`system` means auto). |
+| `purge [--yes]` | Remove Codex Swap's own data directory (settings, aliases, usage cache, sessions, log) and the old preferences file after a confirmation. The shared account pool and the Codex home are never touched. Refused while a `coswap run` session is live. |
 | `run [-- <codex arguments>]` | Launch a local interactive Codex session, resume, or fork through the managed router. Exits with Codex's exit code. |
-| `help`, `--version` | Show CLI help or print the installed version. |
+| `help`, `--help`, `--version` | Show CLI help (each verb also has `--help`) or print the installed version. |
 | `--debug` | Added to any command, before a `run` command's `--`: log details to stderr as well as to the log file. |
 
-All commands in the first column start with `coswap` or `codex-swap`. Use
-`list --json` or `status --json` for scripts and an interactive terminal
-for the menus, sign-in, and managed Codex.
+All commands in the first column start with `coswap` or `codex-swap`. A slot
+is a position in the shared pool, so it can change after `swap`, `move`,
+`remove` or a removal elsewhere; an email shared by two workspaces needs the
+slot (at a terminal, `switch` and `remove` ask which one). Use `list --json`,
+`status --json` or `switch --json` for scripts and an interactive terminal
+for the menus, sign-in, and managed Codex. Codex Swap refuses to run as root
+outside a container.
 
 JSON output starts with `"schemaVersion": 1`, which changes only when a
-payload shape changes incompatibly. In JSON mode an error is printed to
-stdout as `{"schemaVersion": 1, "error": {"type": ..., "message": ...}}` and
-the command exits with status 1. Every command exits with 0 on success, 1 on
-an error and 130 when interrupted with Ctrl-C (`run` exits with Codex's own
-status).
+payload shape changes incompatibly; new fields are added, and an optional one
+is absent rather than null. `list --json` keeps its earlier fields (`mode`,
+`selected`, `lastRouted`, each account's `slot`, `workspace`, `health`,
+`enabled` and `quota`) and adds Claude Swap's: `activeAccountNumber`, and per
+account `number`, `active`, `alias`, `disabled`, `threshold`, `plan`,
+`usageStatus` (`ok`, `unavailable`, `token_expired`, `relogin_required`,
+`disabled` or `no_credentials`), `usage` (`fiveHour` and `sevenDay` with
+`pct`, `resetsAt`, `countdown` and `clock`, and weekly pace fields), its age,
+and beside a null `usage` the last reading (`lastGoodUsage`) and the failure
+(`usageError`, `usageRetryAt`), plus `duplicateAccountWarnings` and
+`lockstepUsageWarnings` when there are any. `status --json` adds `active` and
+`totalManagedAccounts`. `switch --json` prints `switched`, `from`, `to`,
+`strategy`, `reason`, `message` and `warnings`. In JSON mode an error is
+printed to stdout as
+`{"schemaVersion": 1, "error": {"type": ..., "message": ...}}` and the command
+exits with status 1. Every command exits with 0 on success, 1 on an error
+(including a usage error) and 130 when interrupted with Ctrl-C (`run` exits
+with Codex's own status).
 
 `run` accepts only a new session, `resume`, or `fork`; other Codex commands
 belong to the official `codex` command. It also refuses `-c` options that would
@@ -145,6 +182,7 @@ account pool.
 | File | Contents |
 | --- | --- |
 | `settings.json` | Your settings, such as the theme. |
+| `accounts.json` | Each account's alias, switch-away threshold and priority, keyed by the account and workspace (not the slot), so they follow the account through a swap or move. |
 | `cache/usage.json` | The usage readings every Codex Swap window shares, without any login token. |
 | `sessions/` | One small file per running `coswap run`, removed when it ends. |
 | `codex-swap.log` | Failed usage requests and other notes, rotated at 1 MB with three older copies. |
@@ -157,6 +195,11 @@ not read again.
 Add `--debug` to a command, for example `coswap --debug list`, to log more
 detail and see it on stderr too. The log never contains login tokens.
 
+`coswap purge` deletes this directory (and the old preferences file) after a
+confirmation. Colors in `list` and the other commands follow `ui.theme`
+(`auto` uses the dark colors there) and turn off with `NO_COLOR` or when the
+output is not a terminal.
+
 ## Troubleshooting
 
 | Symptom | What to check |
@@ -166,6 +209,8 @@ detail and see it on stderr too. The log never contains login tokens.
 | Codex shows its "Sign in with ChatGPT" screen under `run` | Codex's own login has expired and could not be renewed. Sign in on that screen, or run `codex login`; your saved accounts are not affected. |
 | A saved account shows Needs sign-in | Sign in again from Add account, using the existing entry and its selected workspace. |
 | A switch says the workspace changed | Reopen the picker or rerun `list` and select the current entry. |
+| `remove` or `purge` says it asks for confirmation | Run it in a terminal, or add `--yes` in a script. |
+| `switch <email>` says the email is ambiguous | The email has two workspaces; use the slot number from `list`, or an alias (`coswap alias 2 work`). |
 | Auto-switch view stays pinned | Select **Use automatic selection** or run `coswap auto on`. |
 | The System theme picks the wrong colors | The background is detected once at startup. Detection is skipped under tmux, GNU screen, Windows, and the Linux console, which use Dark. Choose Dark or Light with Ctrl+T or `coswap theme dark`. |
 | Codex reports that no saved account is available | Every eligible account is disabled, needs sign-in, or is at its usage limit. Check Watch and Auto-switch view, or switch to an account that is ready. |
@@ -175,5 +220,6 @@ detail and see it on stderr too. The log never contains login tokens.
 
 `uv tool uninstall codex-swap-tui` removes both commands. Account state and
 session history belong to Codex and its account manager, so retain those
-directories when removing the app. Codex Swap's own settings, usage cache and
-log stay in its data root until you delete that directory.
+directories when removing the app. Codex Swap's own settings, aliases, usage cache
+and log stay in its data root until you delete that directory or run
+`coswap purge` first.
