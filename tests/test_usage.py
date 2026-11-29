@@ -235,10 +235,13 @@ def test_staggered_launches_and_a_cancel_during_the_stagger(fake) -> None:
     for a in accounts:
         usage.responses[a["accountId"]] = (200, usage_body(a["accountId"], primary={"used_percent": 1}))
     launches = Launches()
+    begun = time.monotonic()
     results = fetch_outcomes(accounts, threading.Event(), base=base, stagger=0.15, opener=launches)  # type: ignore[arg-type]
     assert all(outcome.quota for outcome in results.values())
     starts = sorted(launches.at)
-    assert len(starts) == 3 and all(later - earlier >= 0.14 for earlier, later in zip(starts, starts[1:]))
+    # Like Claude Swap's, the n-th launch waits for its slot, n × stagger after the pass began (not
+    # after the previous launch, which a slow runner can start late). 20 ms covers Windows' clock.
+    assert len(starts) == 3 and all(at - begun >= n * 0.15 - 0.02 for n, at in enumerate(starts))
     usage.requests.clear()
     cancel = threading.Event()
     usage.on_request = cancel.set  # Cancelled while the first request is being answered.
