@@ -8,7 +8,7 @@ import time
 from collections.abc import Callable
 from typing import Any, Mapping
 
-from . import settings
+from . import model, settings
 from .backend import BackendError, Snapshot, Theme
 from .model import AccountRef, Operation, Quota, SelectionError, key, mutate, place_windows, ref, rows, selected_index
 from .pool import store
@@ -96,10 +96,23 @@ class LocalBackend:
         return found
 
     def change(self, action: Operation, target: AccountRef | None) -> None:
+        self._edit(lambda pool: mutate(pool, action, target, _now_ms()))
+
+    def swap(self, first: AccountRef, second: AccountRef) -> None:
+        """Exchange two saved entries' slots, re-matching both inside the transaction."""
+        self._edit(lambda pool: model.swap(pool, first, second))
+
+    def move(self, target: AccountRef, slot: int) -> None:
+        """Move one saved entry to `slot` (1-based), re-matching it inside the transaction."""
+        self._edit(lambda pool: model.move(pool, target, slot))
+
+    @staticmethod
+    def _edit(edit: Callable[[dict[str, Any]], dict[str, Any]]) -> None:
+        """Apply a pure pool edit in one transaction, with every failure as a BackendError."""
         if _read() is None:
             raise BackendError("There are no saved accounts. Use Add account first.")
         try:
-            store.transaction(lambda pool: mutate(pool, action, target, _now_ms()))
+            store.transaction(edit)
         except SelectionError as error:
             raise BackendError(str(error)) from error
         except store.PoolUnreadable as error:

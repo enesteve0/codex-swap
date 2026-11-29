@@ -444,9 +444,207 @@ Object.assign(ops, {
   },
 });
 
-let input = "";
-for await (const chunk of process.stdin) input += chunk;
-const request = JSON.parse(input);
+// Pool reorders (src/codex_swap/model.py swap/move): the real codex-multi-auth router
+// (startRuntimeRotationProxy) on the fixture pool, in front of a fake chatgpt.com upstream on
+// 127.0.0.1. Python drives it one command per stdin line (tests/oracle.py session) and writes the
+// pool itself between commands; each command answers with one JSON line. Nothing here selects,
+// saves or reconciles for the router: the only additions are observers. Every save the router
+// makes is recorded (the manager's own snapshot, the disk state it merged with under the lock,
+// and what it wrote), so a test can prove a pre-write manager saved after Python's write, and so
+// is every change to its session affinity. `nativeOpenai` selects the app router's mode.
+Object.assign(ops, {
+  async router_session({nativeOpenai}, io) {
+    const http = await import("node:http");
+    const {AccountManager} = await lib("accounts.js");
+    const ids = await lib("storage/record-identity.js");
+    const proxyFetch = await lib("request/proxy-fetch.js");
+    const {startRuntimeRotationProxy} = await lib("runtime-rotation-proxy.js");
+    const {CURRENT_CODEX_MODEL} = await lib("request/helpers/model-map.js");
+    const {SessionAffinityStore} = await lib("session-affinity.js");
+    const key = "oracle-client-key";
+    const selection = (storage) => storage ? {
+      order: storage.accounts.map((account) => ids.resolveAccountRecordId(account)),
+      pinnedAccountIndex: storage.pinnedAccountIndex ?? null,
+      activeIndex: storage.activeIndex ?? null,
+      activeIndexByFamily: storage.activeIndexByFamily ?? null,
+      affinityGeneration: storage.affinityGeneration ?? null,
+    } : null;
+
+    // Observers on the save path. Each wrapper calls the original unchanged.
+    const saves = [];
+    const managers = new WeakMap();
+    const armed = new Set();
+    let saving = 0;
+    let managerCount = 0;
+    const managerId = (manager) => {
+      if (!managers.has(manager)) managers.set(manager, ++managerCount);
+      return managers.get(manager);
+    };
+    const {persistSnapshot, saveToDisk, saveToDiskDebounced} = AccountManager.prototype;
+    // `saved` is what reached persist; `persisted` turns true once the whole save succeeded.
+    AccountManager.prototype.persistSnapshot = async function (current, proposed, persist, ...rest) {
+      const entry = {seq: saves.length + 1, manager: managerId(this), disk: selection(current), proposed: selection(proposed),
+        saved: null, persisted: false};
+      saves.push(entry);
+      const result = await persistSnapshot.call(this, current, proposed, (value) => {
+        entry.saved = selection(value);
+        return persist(value);
+      }, ...rest);
+      entry.persisted = true;
+      return result;
+    };
+    AccountManager.prototype.saveToDisk = async function (...args) {
+      saving += 1;
+      try {
+        return await saveToDisk.apply(this, args);
+      } finally {
+        saving -= 1;
+      }
+    };
+    AccountManager.prototype.saveToDiskDebounced = function (...args) {
+      armed.add(this);
+      managerId(this);
+      return saveToDiskDebounced.apply(this, args);
+    };
+    // Session affinity remembers an account index per session; record each change to it.
+    const affinity = [];
+    const {remember, clearAll} = SessionAffinityStore.prototype;
+    SessionAffinityStore.prototype.remember = function (sessionKey, accountIndex, ...rest) {
+      affinity.push({op: "remember", session: sessionKey, index: accountIndex});
+      return remember.call(this, sessionKey, accountIndex, ...rest);
+    };
+    SessionAffinityStore.prototype.clearAll = function (...args) {
+      affinity.push({op: "clear"});
+      return clearAll.apply(this, args);
+    };
+    // Waits until a save after the first `after` saves has finished (when given), then until no
+    // save is armed or running. Gives up after 15 s and says so; the caller's checks then fail.
+    const settle = async (after) => {
+      const deadline = Date.now() + 15_000;
+      const busy = () => saving > 0 || [...armed].some((manager) => manager.saveDebounceTimer || manager.pendingSave);
+      while ((after !== undefined && !saves.slice(after).some((entry) => entry.persisted)) || busy()) {
+        if (Date.now() > deadline) return false;
+        await sleep(25);
+      }
+      return true;
+    };
+
+    // The fake upstream: a Responses request whose input names a held request waits for its
+    // release; "ok" completes the turn, "break" ends the stream after the first event.
+    const upstreamLog = [];
+    const holds = new Map();
+    const deferred = () => {
+      let resolve;
+      const promise = new Promise((done) => { resolve = done; });
+      return {promise, resolve};
+    };
+    const event = (payload) => `data: ${JSON.stringify(payload)}\n\n`;
+    const upstream = http.createServer(async (req, res) => {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      const entry = {path: new URL(req.url, "http://upstream").pathname,
+        token: (req.headers.authorization ?? "").replace(/^Bearer\s+/i, ""), input: null};
+      try { entry.input = JSON.parse(body).input ?? null; } catch { /* not JSON */ }
+      upstreamLog.push(entry);
+      if (entry.path.endsWith("/codex/responses")) {
+        const hold = holds.get(entry.input);
+        let reply = "ok";
+        if (hold) {
+          hold.received.resolve(entry);
+          reply = await hold.released.promise;
+        }
+        res.writeHead(200, {"content-type": "text/event-stream"});
+        const created = event({type: "response.created", response: {id: `resp_${entry.input}`, status: "in_progress"}});
+        if (reply === "break") {
+          res.write(created, () => res.socket.destroy());
+          return;
+        }
+        res.end(created + event({type: "response.completed", response: {id: `resp_${entry.input}`, status: "completed"}}));
+      } else if (entry.path.endsWith("/models")) {
+        res.writeHead(200, {"content-type": "application/json"});
+        res.end(JSON.stringify({models: [{slug: CURRENT_CODEX_MODEL}]}));  // the catalog native mode checks
+      } else {
+        res.writeHead(404, {"content-type": "application/json"});
+        res.end(JSON.stringify({error: {message: "not served by the oracle"}}));
+      }
+    });
+    await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+    const base = `http://127.0.0.1:${upstream.address().port}/backend-api`;
+    // Every request upstream's code makes goes to the fake upstream or fails: nothing reaches OpenAI.
+    proxyFetch.setProxyFetchImpl(async (input, init) => {
+      const url = typeof input === "string" ? input : String(input?.url ?? input);
+      if (!url.startsWith(`${base}/`)) throw Error(`oracle refused a request to ${url}`);
+      return fetch(input, init);
+    });
+    // `nativeOpenai` is the app router's mode (scripts/codex-app-router.js); the default is scripts/codex.js's.
+    const proxy = await startRuntimeRotationProxy({clientApiKey: key, upstreamBaseUrl: base, host: "127.0.0.1", port: 0,
+      nativeOpenai: nativeOpenai === true});
+
+    const inflight = new Map();
+    const send = (id, kind, session) => {
+      const headers = {authorization: `Bearer ${key}`, "content-type": "application/json",
+        ...(session ? {session_id: session} : {})};
+      const sent = kind === "models"
+        ? fetch(`${proxy.baseUrl}/v1/models`, {headers})
+        : fetch(`${proxy.baseUrl}/v1/responses`, {method: "POST", headers,
+          body: JSON.stringify({model: CURRENT_CODEX_MODEL, input: id, stream: true})});
+      const result = sent
+        .then(async (response) => ({status: response.status, body: await response.text().catch((error) => `broken: ${error.message}`)}))
+        .catch((error) => ({status: null, body: `failed: ${error.message}`}));
+      inflight.set(id, result);
+      return result;
+    };
+    // Every answer carries how many saves the router had made by then, and the affinity log.
+    const emit = (payload) => io.emit({...payload, saveCount: saves.length, affinity});
+    try {
+      emit({event: "ready"});
+      for (let command = await io.next(); command && command.cmd !== "close"; command = await io.next()) {
+        if (command.cmd === "request" && command.hold) {
+          const hold = {received: deferred(), released: deferred()};
+          holds.set(command.id, hold);
+          // A request the router answers without reaching the upstream is reported, not awaited forever.
+          const reached = await Promise.race([hold.received.promise,
+            send(command.id, command.kind, command.session).then((result) => ({unreached: result}))]);
+          if (reached.unreached) throw Error(`the held request never reached the upstream: ${JSON.stringify(reached.unreached)}`);
+          emit({event: "held", id: command.id, token: reached.token});
+        } else if (command.cmd === "request") {
+          const before = upstreamLog.length;
+          const result = await send(command.id, command.kind, command.session);
+          emit({event: "done", id: command.id, ...result, upstream: upstreamLog.slice(before)});
+        } else if (command.cmd === "release") {
+          holds.get(command.id).released.resolve(command.reply ?? "ok");
+          emit({event: "done", id: command.id, ...(await inflight.get(command.id))});
+        } else if (command.cmd === "settle") {
+          const settled = await settle(command.after);
+          emit({event: "settled", settled, saves});
+        } else {
+          throw Error(`Unknown router command: ${command.cmd}`);
+        }
+      }
+    } finally {
+      await proxy.close();
+      await new Promise((resolve) => upstream.close(resolve));
+    }
+    return {saves, upstream: upstreamLog, affinity};
+  },
+});
+
+// The first stdin line is the request. Session ops (router_session) read later lines as
+// commands and answer each with a JSON line of their own; the result is always the last line.
+const {createInterface} = await import("node:readline");
+const lines = createInterface({input: process.stdin, crlfDelay: Infinity})[Symbol.asyncIterator]();
+const first = await lines.next();
+const request = JSON.parse(first.done ? "" : first.value);
 const op = ops[request.op];
 if (!op) throw Error(`Unknown oracle op: ${request.op}`);
-process.stdout.write(JSON.stringify(await op(request)) + "\n");
+const io = {
+  next: async () => {
+    const line = await lines.next();
+    return line.done ? null : JSON.parse(line.value);
+  },
+  emit: (payload) => process.stdout.write(JSON.stringify(payload) + "\n"),
+};
+const result = await op(request, io);
+await lines.return();
+process.stdin.destroy();
+process.stdout.write(JSON.stringify(result) + "\n");

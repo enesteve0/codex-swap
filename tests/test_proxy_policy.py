@@ -148,12 +148,15 @@ def test_selection_starts_at_the_cursor_and_skips_tried_and_blocked_accounts() -
     rows = [saved(accountId=f"ws-{n}", recordId=f"r{n}", workspaces=None) for n in range(4)]
     rows[2]["enabled"] = False
     pool = {"accounts": rows, "activeIndex": 0, "activeIndexByFamily": {"gpt-5.2": 1}}
-    skips: dict[int, str] = {}
+    skips: dict[str, str] = {}
     assert policy.choose(pool, "gpt-5.2", "m", set(), skips, NOW)[0] == 1
     assert policy.choose(pool, "codex", "m", set(), skips, NOW)[0] == 0  # falls back to activeIndex
     tried = {'["r1", "ws-1"]'}
     assert policy.choose(pool, "gpt-5.2", "m", tried, skips, NOW)[0] == 3
-    assert skips == {2: "disabled"}
+    assert skips == {'["r2", "ws-2"]': "disabled"}  # by account, not by slot
+    assert policy.skips_by_slot({"accounts": rows[::-1]}, skips) == {1: "disabled"}
+    assert policy.skips_by_slot({"accounts": rows[:2]}, skips) == {}
+    assert policy.skips_by_slot(None, skips) == {}
     assert policy.eligible_count(pool, "gpt-5.2", "m", NOW) == 3
     assert policy.choose({**pool, "pinnedAccountIndex": 2}, "gpt-5.2", "m", set(), skips, NOW) is None
 

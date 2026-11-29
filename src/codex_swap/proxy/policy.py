@@ -158,21 +158,30 @@ def eligible_count(pool: Pool | None, family: str, model: str | None, now: int) 
     return sum(skip_reason(account, family, model, now, pinned=pinned) is None for _, account in _order(pool, family))
 
 
-def choose(pool: Pool | None, family: str, model: str | None, tried: set[str], skips: dict[int, str],
+def choose(pool: Pool | None, family: str, model: str | None, tried: set[str], skips: dict[str, str],
            now: int) -> tuple[int, Account] | None:
     """The first eligible account in order that this request has not tried yet.
 
-    Records why each passed-over account was skipped; a tried account keeps the verdict of
-    its attempt."""
+    Records why each passed-over account was skipped, by account key (model.key), so a pool
+    reorder during the request cannot move a reason to another account; a tried account keeps
+    the verdict of its attempt."""
     pinned = pinned_index(pool) is not None
     for index, account in _order(pool, family):
-        if key(ref(account)) in tried:
+        account_key = key(ref(account))
+        if account_key in tried:
             continue
         reason = skip_reason(account, family, model, now, pinned=pinned)
         if reason is None:
             return index, account
-        skips[index] = reason
+        skips[account_key] = reason
     return None
+
+
+def skips_by_slot(pool: Pool | None, skips: Mapping[str, str]) -> dict[int, str]:
+    """The request's skip reasons at each account's index in `pool`, as error bodies report them.
+    An account no longer in the pool drops out."""
+    found = ((index, skips.get(key(ref(account)))) for index, account in enumerate(pool["accounts"] if pool else []))
+    return {index: reason for index, reason in found if reason is not None}
 
 
 def recovery_at(account: Mapping[str, Any], family: str, model: str | None, now: int) -> float | None:

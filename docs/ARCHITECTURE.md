@@ -52,14 +52,66 @@ current workspace. Record identities use codex-multi-auth's derivation, so a
 reference survives that router assigning a stored `recordId`. An edit matches
 the reference inside the transaction before saving. A pin follows its account
 when another row is removed, and disabling or removing the pinned entry clears
-the pin. Edits advance the affinity generation so running routers apply the new
-selection.
+the pin. Edits that change the selection advance the affinity generation so
+running routers apply it. Edits that only move rows leave the generation alone
+(see [Pool reorders](#pool-reorders)).
 
 Sign-in runs in the plain terminal after the dashboard exits, then the
 dashboard comes back with the result as a notification. A new entry gets the record identity the
 router would derive; selection, pin, and generation are left unchanged. Display
 and script output contain only account labels, health, selection, and quota
 projections.
+
+### Pool reorders
+
+`model.swap` exchanges two entries' slots and `model.move` moves one entry to
+a slot, shifting the entries between. Inserting a new entry at a slot is the
+login write's append followed by a move. Each write goes through the pool
+transaction and re-matches every target by its reference first. The rows move
+whole, with their record identity and rate-limit markers. The pin, the active
+index and every family cursor are remapped so they name the same entries as
+before.
+
+A reorder never advances `affinityGeneration`. Neither does removing an entry
+above the pinned one. The pin keeps its account there and only its index
+shifts. Removing the pinned entry, an entry below it, or any entry without a
+pin still advances it.
+
+The reason is a codex-multi-auth router that was already running. Its account
+manager from before the write can still save afterwards: a request that
+started earlier finishes, or a debounced save fires. Every save merges by
+identity under the pool lock, so the pin and cursors survive, except in one
+case. When the generation has advanced, that save first reads the new pin
+from disk (`applyManualSelection`) as an index into its own, older account
+list:
+- a swap or move hands the pin to the account that used to sit at the new index;
+- a removal above the pin hands it to the entry above;
+- an insert before a pin on the last row drops it.
+
+Session affinity, which that router keeps by index, needs no bump either: the
+router clears it whenever the account list changes. One race remains, and it
+does not depend on the generation. If the router serves another request
+before an older request finishes, the older request re-remembers its session
+against its account's pre-reorder slot. In automatic mode that session's next
+request then goes to whichever account holds that slot now.
+
+Codex Swap's own router re-reads the pool on every request and never reads the
+generation. Within one request it follows each account by identity: the
+cursor move after an account serves out of turn, every marker, and the skip
+reasons a 429 reports, which are placed at each account's slot in the latest
+read.
+
+`tests/test_reorder.py` checks this against codex-multi-auth's real router, in
+the provider mode `codex-multi-auth codex` uses and in the app router's native
+mode. One request is held at a fake upstream while the reorder is written. It
+finishes before the router's next request, as when one Codex session streams
+a long turn while the user reorders. The router's save log shows that its
+pre-write manager saved after the write. Without the bump, the pin and cursors
+keep their accounts. With the bump, which the control tests add, the pin moves
+or disappears. If the router serves another request first, it rebuilds its
+manager and redirects the held request's saves to the new one. In a pinned
+pool no stale save happens at all then; in automatic mode the held request
+still saves its cursor through the old manager, by identity.
 
 ## Usage data
 
