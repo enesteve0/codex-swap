@@ -8,6 +8,8 @@ from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
 from .backend import THEMES, Backend, BackendError, Snapshot
+from .json_output import error_envelope, versioned
+from .logging_config import setup_logging
 from .model import Operation, Quota, Row, SelectionError, key, select_row
 
 HELP = """Codex Swap
@@ -26,7 +28,8 @@ Usage
   codex-swap theme [system|dark|light]
   codex-swap run [-- codex arguments] Start or resume an interactive Codex session
 
-Every command also works as coswap, for example coswap list.
+Every command also works as coswap, for example coswap list. Add --debug to any
+command to log details to stderr as well as to the log file.
 
 Set up the official Codex CLI first. If two accounts share an email, use the
 slot shown by list. Managed selection applies to Codex routed through the pool.
@@ -72,11 +75,11 @@ def _public_quota(quota: Quota | None) -> dict[str, Any] | None:
 def _status(backend: Backend, as_json: bool, include_rows: bool) -> None:
     snapshot: Snapshot = backend.snapshot()
     if as_json:
-        print(json.dumps({
+        print(json.dumps(versioned({
             "mode": snapshot.mode, "selected": _public_row(snapshot.selected), "lastRouted": _public_row(snapshot.last_routed),
             "reason": snapshot.reason,
             "accounts": [{**(_public_row(row) or {}), "quota": _public_quota(snapshot.quotas.get(key(row.ref)))} for row in snapshot.accounts],
-        }, indent=2, ensure_ascii=False))
+        }), indent=2, ensure_ascii=False))
         return
     print("Mode: " + ("Pinned" if snapshot.mode == "pinned" else "Automatic"))
     print("Selected: " + (snapshot.selected.label if snapshot.selected else "—"))
@@ -175,17 +178,46 @@ def run(argv: list[str], backend: Backend) -> int | None:
     raise UsageError("Unknown command. Run codex-swap --help.")
 
 
+def split_debug(argv: list[str]) -> tuple[list[str], bool]:
+    """Remove the global --debug flag. Everything after `--` belongs to Codex and is kept as is."""
+    cut = argv.index("--") if "--" in argv else len(argv)
+    head = [arg for arg in argv[:cut] if arg != "--debug"]
+    return head + argv[cut:], len(head) != cut
+
+
+def _json_mode(argv: list[str]) -> bool:
+    return bool(argv) and argv[0] in ("list", "status") and "--json" in argv[1:]
+
+
+def _print_error(json_mode: bool, error_type: str, message: str) -> None:
+    """In JSON mode stdout stays pure JSON: the error envelope goes there instead of a stderr line."""
+    if json_mode:
+        print(json.dumps(error_envelope(error_type, message), indent=2, ensure_ascii=False))
+    else:
+        print(message, file=sys.stderr)
+
+
 def main(argv: list[str] | None = None, backend: Backend | None = None) -> int:
-    if backend is None:
-        from .local import LocalBackend
-        backend = LocalBackend()
+    """Exit status: the command's own (Codex's, for run), else 0, 1 for an error, 130 for Ctrl-C."""
+    argv, debug = split_debug(sys.argv[1:] if argv is None else argv)
+    logger = setup_logging(debug)
+    json_mode = _json_mode(argv)
+    logger.debug("command: %s", argv[0] if argv else "dashboard")
     try:
-        code = run(sys.argv[1:] if argv is None else argv, backend)
+        if backend is None:
+            from .local import LocalBackend
+            backend = LocalBackend()
+        code = run(argv, backend)
         return 0 if code is None else code
     except (UsageError, BackendError, SelectionError) as error:
-        print(str(error), file=sys.stderr)
+        logger.debug("command refused: %s", type(error).__name__)
+        _print_error(json_mode, type(error).__name__, str(error))
     except KeyboardInterrupt:
+        # stderr in JSON mode, so stdout stays parseable.
+        print("\nOperation cancelled.", file=sys.stderr if json_mode else sys.stdout)
         return 130
-    except Exception:  # noqa: BLE001 - upstream and system errors can carry raw data
-        print(GENERIC_ERROR, file=sys.stderr)
+    except Exception as error:  # noqa: BLE001 - upstream and system errors can carry raw data
+        # Only the type: messages from system and network errors can carry paths or response text.
+        logger.warning("Unexpected error: %s", type(error).__name__)
+        _print_error(json_mode, "Error", GENERIC_ERROR)
     return 1

@@ -53,7 +53,9 @@ also need the official Codex CLI's own ChatGPT login; see the
   built to stay compatible with codex-multi-auth.
 
 Use `uv tool uninstall codex-swap-tui` to remove the commands. The shared Codex
-home and account pool are independent of the package.
+home and account pool are independent of the package. Codex Swap's own
+settings, usage cache and log live in its data root; see
+[Settings, cache and log](docs/USAGE.md#settings-cache-and-log).
 
 Codex Swap is an independent MIT-licensed project. See the [license](LICENSE)
 and [notices](NOTICE.md).

@@ -1,12 +1,14 @@
-"""Test safety: never touch real account storage or preferences.
+"""Test safety: never touch real account storage, settings or caches.
 
 An audit hook refuses any write, rename, removal or directory change under the real Codex
-home, codex-multi-auth directory, or Codex Swap config directory, resolved before any test
-can change the environment. Every test also runs with HOME, CODEX_HOME and
-CODEX_MULTI_AUTH_DIR pointed at a fresh temporary home.
+home, codex-multi-auth directory, Codex Swap data root (every platform's layout) or the old
+config directory, resolved before any test can change the environment. Every test also runs
+with HOME, CODEX_HOME, CODEX_MULTI_AUTH_DIR, XDG_CONFIG_HOME and XDG_DATA_HOME pointed at a
+fresh temporary home, and leaves no log handler behind.
 """
 from __future__ import annotations
 
+import logging
 import os
 import sys
 from pathlib import Path
@@ -16,7 +18,9 @@ import pytest
 
 def _protected_roots() -> list[Path]:
     home = Path(os.path.expanduser("~"))
-    roots = [home / ".codex", home / ".config" / "codex-swap"]
+    # The data root on every platform's layout (data_paths.py), and the old preferences directory.
+    roots = [home / ".codex", home / ".config" / "codex-swap", home / ".codex-swap",
+             home / ".local" / "share" / "codex-swap"]
     for variable in ("CODEX_HOME", "CODEX_MULTI_AUTH_DIR"):
         if os.environ.get(variable):
             roots.append(Path(os.environ[variable]))
@@ -24,14 +28,18 @@ def _protected_roots() -> list[Path]:
         roots.append(Path(os.environ["XDG_CONFIG_HOME"]) / "codex-swap")
     if os.environ.get("APPDATA"):
         roots.append(Path(os.environ["APPDATA"]) / "codex-swap")
+    if os.environ.get("XDG_DATA_HOME"):
+        roots.append(Path(os.path.expanduser(os.environ["XDG_DATA_HOME"])) / "codex-swap")
     return [Path(os.path.realpath(root)) for root in roots]
 
 
 PROTECTED = _protected_roots()
+REAL_HOME = Path(os.path.realpath(os.path.expanduser("~")))
 _WRITE_MODES = set("wax+")
 _PATH_EVENTS = {"os.rename": (0, 1), "os.replace": (0, 1), "os.remove": (0,), "os.unlink": (0,),
                 "os.rmdir": (0,), "os.mkdir": (0,), "os.chmod": (0,), "shutil.rmtree": (0,),
-                "shutil.move": (0, 1), "shutil.copyfile": (1,), "os.truncate": (0,)}
+                "shutil.move": (0, 1), "shutil.copyfile": (1,), "os.truncate": (0,), "os.link": (0, 1),
+                "os.symlink": (1,)}
 
 
 def _is_protected(target: object) -> bool:
@@ -67,8 +75,20 @@ def temp_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     for variable, value in {
         "HOME": home, "USERPROFILE": home, "CODEX_HOME": home / ".codex",
         "CODEX_MULTI_AUTH_DIR": home / ".codex" / "multi-auth", "XDG_CONFIG_HOME": home / ".config",
-        "APPDATA": home / "AppData",
+        "APPDATA": home / "AppData", "XDG_DATA_HOME": home / ".local" / "share",
     }.items():
         monkeypatch.setenv(variable, str(value))
     monkeypatch.delenv("CODEX_SQLITE_HOME", raising=False)
     return home
+
+
+@pytest.fixture(autouse=True)
+def no_leftover_log_handlers() -> object:
+    """main() attaches a file handler to the "codex-swap" logger; close it so no test keeps
+    another test's temporary log file open."""
+    yield
+    logger = logging.getLogger("codex-swap")
+    for handler in list(logger.handlers):
+        handler.close()
+        logger.removeHandler(handler)
+    logger.setLevel(logging.NOTSET)

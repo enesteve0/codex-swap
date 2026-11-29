@@ -79,8 +79,12 @@ Mirrors Claude Swap's conventions:
 | `pool/record_id.py` | `record:`+sha256 with JS number formatting | `record-identity.js` |
 | `runtime_state.py` | read-only quota-cache.json, reset-credits.json, runtime-observability.json, the app-bind and app-helper status files, and inference-activity/ for cached quota and "Last routed" | replaces the `status --json` call |
 | `auth/oauth.py`, `auth/claims.py`, `auth/login.py` | PKCE, callback on ::1+127.0.0.1:1455, manual paste, exchange, workspaces + `/wham/accounts/check`, add vs. re-sign-in writes that preserve selection | `auth/*`, `login-oauth.js`, `account-pool-write.js` |
-| `usage.py` | `wham/usage` GET with identity check, ≤3 concurrent, 5 s timeout | `fetchQuotas` |
-| `prefs.py` | theme file (same XDG/APPDATA path) | `backend.ts` |
+| `usage.py` | `wham/usage` GET with identity check, ≤3 concurrent, 5 s timeout, classified failures | `fetchQuotas`, Claude Swap `oauth._classify_usage_error` |
+| `settings.py` (replaced `prefs.py`) | `settings.json` in the data root; migrates the old theme file once | Claude Swap `settings.py` |
+| `data_paths.py`, `fsutil.py`, `locking.py` | data root, atomic 0600 writes, file lock | Claude Swap `paths.py`, `fsutil.py`, `locking.py` |
+| `usage_store.py`, `poll_policy.py`, `pace.py` | shared usage cache, cadence, weekly pace | Claude Swap `usage_store.py`, `poll_policy.py`, `pace.py` |
+| `logging_config.py`, `json_output.py` | rotating log and `--debug`; `schemaVersion` and the error envelope | Claude Swap `logging_config.py`, `json_output.py` |
+| `sessions.py` | registry of running `run` sessions | new (Claude Swap tracks its session-mode profiles in `session.py`) |
 | `tui/` | Textual app: 8-action menu, pickers, confirm, theme preview, watcher worker | `src/dashboard.tsx` |
 
 ## Phase 0: go/no-go gate + compatibility harness (before features)
@@ -289,6 +293,55 @@ the release wait for one real `coswap run` turn, which needs Codex's own login t
   for Python.
 - Switch CI to Python.
 - Ship a private GitHub release (PyPI is a separate decision).
+
+## Claude Swap parity (in progress)
+
+Codex Swap is being brought to Claude Swap 1.2.0's behaviour phase by phase,
+using the closest Codex equivalent where Claude Swap relies on Claude-only
+internals.
+
+### P1 status (2026-11-29): foundation
+
+Ported from Claude Swap: the data root (`~/.codex-swap/`, or
+`$XDG_DATA_HOME/codex-swap` on Linux), `settings.json` with strict writes,
+clamping on load and unknown-key reports, the rotating log and `--debug`, the
+`--json` envelope with `schemaVersion` 1 and the error object, the usage store
+with its poll policy, and weekly pace. The dashboard ticks every three
+seconds; the store decides whether any request goes out. `run` records
+running sessions in `sessions/`. The old `preferences.json` theme is copied
+into `ui.theme` once.
+
+Deliberate differences:
+- The usage cache is a new file, so it starts at `schemaVersion` 1 (Claude
+  Swap's is 2), and rows are keyed by account identity rather than slot
+  number with an identity check.
+- The dashboard's `f` fetches readings older than the 180 s serve TTL even
+  before their plan (the store's `respect_plans=False` mode). Claude Swap's
+  explicit refresh is no faster than a normal pass, and Codex Swap's earlier
+  `f` fetched every account at once.
+- `list` and `status` still show codex-multi-auth's cached quota; they start
+  reading the usage store in P2.
+- A switch does not yet pull the newly selected account's poll plan forward
+  (Claude Swap's `_replan_new_active`); that comes with the switcher work in
+  P2 and P3.
+
+### Not applicable to Codex
+
+These Claude Swap features depend on Claude-only internals and are left out:
+
+- setup-token and API-key accounts, and `autoswitch.includeApiKeyAccounts`;
+- the macOS Keychain, `unclaimed` and the migration prompts;
+- the `$$` spend row and per-model probes (`usage.headerProbe`,
+  `usage.fableProbe`), with their scoped-window pauses;
+- per-model `autoswitch.model`, unless `/wham/usage` starts reporting
+  per-model windows (it does not today);
+- `--token-status`;
+- re-login expiry notes (Codex exposes no refresh-token expiry);
+- `run`'s history and MCP sharing and `run.shareHistory` (Codex sessions
+  already share one `CODEX_HOME`);
+- the usage store's dead refresh-token quarantine and refused-credential
+  stamps (Codex Swap never refreshes a token to read usage), and the
+  organization-policy 403 classification.
 
 ## Risks, ranked, with mitigation
 1. **Pool interop** (lock, schema, pending-auth, recordId). Mitigated by

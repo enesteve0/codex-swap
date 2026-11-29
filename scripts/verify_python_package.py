@@ -53,11 +53,12 @@ def main() -> None:
         (home / ".codex" / "multi-auth").mkdir(parents=True)
         env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "CODEX_HOME": str(home / ".codex"),
                "CODEX_MULTI_AUTH_DIR": str(home / ".codex" / "multi-auth"), "XDG_CONFIG_HOME": str(home / ".config"),
-               "APPDATA": str(home / "AppData")}
+               "XDG_DATA_HOME": str(home / ".local" / "share"), "APPDATA": str(home / "AppData")}
         assert run(str(command), "--version", env=env, cwd=home).strip() == f"codex-swap {version}"
         alias = venv / ("Scripts/coswap.exe" if os.name == "nt" else "bin/coswap")
         assert run(str(alias), "--version", env=env, cwd=home).strip() == f"codex-swap {version}"
-        assert json.loads(run(str(command), "list", "--json", env=env, cwd=home))["accounts"] == []
+        listed = json.loads(run(str(command), "list", "--json", env=env, cwd=home))
+        assert listed["schemaVersion"] == 1 and listed["accounts"] == []
     print(f"Wheel and sdist allowlists, private install and empty-home commands verified ({version}).")
 
 

@@ -1,0 +1,501 @@
+"""The shared usage cache every surface reads: last good readings plus fetch and backoff state.
+
+Ported from Claude Swap's usage_store.py and its collector (switcher._collect_usage_entries)
+(realiti4/claude-swap, MIT). The file is ``<data root>/cache/usage.json``; rows are keyed by
+``model.key(ref)`` (record identity and workspace), so a reorder or a token refresh keeps an
+account's history and a removed slot's number never serves another account's reading. It holds
+readings and fetch state only: no token, header or response body.
+
+A failed request updates the error and backoff fields and never touches the last good reading
+(stale-on-error). States derived from the credential ("needs sign-in", "disabled", …) are
+re-derived on every pass and never written.
+
+Locking protocol, never holding the lock across network I/O:
+(a) lock, re-read, decide and claim the accounts to fetch (``claimUntil``), unlock;
+(b) fetch with no lock held;
+(c) lock, re-read, merge the outcomes fenced by their claims, write, unlock.
+The bounded claim lets concurrent collectors skip an account another process is fetching; a
+crashed claimer's claim ages out.
+
+Not ported (no Codex equivalent): the dead refresh-token quarantine and refused-credential stamps
+(Codex Swap never refreshes a token to read usage), header-probe rejections, and readings adopted
+from another machine (``import-usage``, a later phase).
+"""
+from __future__ import annotations
+
+import json
+import logging
+import math
+import random
+import threading
+import time
+import uuid
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any
+
+from . import data_paths
+from .fsutil import atomic_write_json, read_text_with_retry
+from .locking import FileLock
+from .model import Quota, Window, key, ref
+from .poll_policy import (EDGE_BACKOFF_S, EXHAUSTED_INTERVAL_S, JITTER_FRAC, RECENT_429_WINDOW_S, RESET_SLACK_S,
+                          SERVE_TTL_S, plan_after_fetch, relevant_windows)
+from .usage import FetchOutcome, fetch_outcomes, request_blocker
+
+SCHEMA_VERSION = 1
+
+# Freshness is the reader's judgment per purpose. SERVE_TTL_S (fresher: serve without fetching)
+# doubles as the per-account rate governor; STALE_OK_S is how long a reading is trusted for a
+# switch decision.
+STALE_OK_S = 300.0
+# Covers the stagger, the bounded requests and queueing, so another surface cannot reclaim an
+# account whose request is still in flight.
+CLAIM_TTL_S = 90.0
+# Deliberate staleness (failure backoff, a scheduler-chosen cadence) extends decision trust past
+# STALE_OK_S, never past this.
+TRUST_MAX_AGE_S = 3600.0
+# A 429 throttles polling without moving the account's real windows, and use only rises within a
+# window, so a reading kept through a 429 is a lower bound until its earliest window reset; this
+# bounds that trust when no reset is known.
+RATE_LIMIT_TRUST_MAX_AGE_S = 7200.0
+# Failure backoff without a Retry-After: 30 s × 2^(n-1), capped.
+BACKOFF_BASE_S = 30.0
+BACKOFF_CAP_S = 600.0
+BACKOFF_MAX_SHIFT = 32
+# A long Retry-After is honored with this margin (a retry exactly on the deadline was measured to
+# re-block for another hour), bounded by RETRY_AFTER_FLOOR_CAP_S.
+RETRY_AFTER_MARGIN_S = 900.0
+RETRY_AFTER_FLOOR_CAP_S = 4500.0
+# Delay between successive request launches in one pass, so accounts never burst the endpoint
+# from one address in the same instant.
+FETCH_STAGGER_S = 0.25
+
+_logger = logging.getLogger("codex-swap")
+
+
+def _num(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return float(value)
+
+
+# Readings as stored
+
+
+def _window_to_json(window: Window) -> dict[str, Any]:
+    data: dict[str, Any] = {"usedPercent": window.used_percent}
+    if window.reset_at_ms is not None:
+        data["resetAtMs"] = window.reset_at_ms
+    if window.length_seconds is not None:
+        data["lengthSeconds"] = window.length_seconds
+    return data
+
+
+def _window_from_json(data: object) -> Window | None:
+    if not isinstance(data, dict):
+        return None
+    used = _num(data.get("usedPercent"))
+    if used is None:
+        return None
+    length = _num(data.get("lengthSeconds"))
+    return Window(used, _num(data.get("resetAtMs")), length if length and length > 0 else None)
+
+
+def reading_to_json(quota: Quota) -> dict[str, Any]:
+    data: dict[str, Any] = {}
+    if quota.five_hour is not None:
+        data["fiveHour"] = _window_to_json(quota.five_hour)
+    if quota.weekly is not None:
+        data["weekly"] = _window_to_json(quota.weekly)
+    if quota.plan_type:
+        data["planType"] = quota.plan_type
+    return data
+
+
+def reading_from_json(data: object, fetched_at: float) -> Quota | None:
+    if not isinstance(data, dict):
+        return None
+    plan = data.get("planType")
+    return Quota(observed_at=fetched_at * 1000, five_hour=_window_from_json(data.get("fiveHour")),
+                 weekly=_window_from_json(data.get("weekly")), plan_type=plan if isinstance(plan, str) and plan else None)
+
+
+# The read model
+
+
+@dataclass(frozen=True)
+class UsageEntry:
+    """One account's usage state at read time. ``sentinel`` is the collector's live overlay (why no
+    request may be made; never stored); ``age_s`` and ``trust_extended`` are computed per read."""
+
+    sentinel: str | None = None
+    last_good: Quota | None = None
+    fetched_at: float | None = None
+    age_s: float | None = None
+    last_attempt_at: float | None = None
+    consecutive_failures: int = 0
+    last_error: str | None = None
+    backoff_until: float | None = None
+    next_poll_at: float | None = None
+    poll_interval_s: float | None = None
+    # When the endpoint last answered 429. Kept across later successes: the planner floors the
+    # cadence until RECENT_429_WINDOW_S has passed.
+    last_429_at: float | None = None
+    trust_extended: bool = False
+    claim_until: float | None = None
+
+    @property
+    def plan_type(self) -> str | None:
+        return self.last_good.plan_type if self.last_good is not None else None
+
+    def fresh(self, now: float, ttl: float = SERVE_TTL_S) -> bool:
+        return self.fetched_at is not None and now - self.fetched_at <= ttl
+
+    def in_backoff(self, now: float) -> bool:
+        return self.backoff_until is not None and now < self.backoff_until
+
+    def recent_429(self, now: float) -> bool:
+        """Whether the post-429 cadence still applies. Measured from when the 429's backoff lifts
+        (not the 429 itself), so the first success after an hour-long block still counts it."""
+        if self.last_429_at is None:
+            return False
+        anchor = self.last_429_at
+        if self.last_error == "http-429" and self.backoff_until is not None and self.backoff_until > anchor:
+            anchor = self.backoff_until
+        return now < anchor + RECENT_429_WINDOW_S
+
+    def claimed(self, now: float) -> bool:
+        return self.claim_until is not None and now < self.claim_until
+
+    def decision_value(self) -> Quota | str | None:
+        """What a switch decision runs on: the sentinel, else the last good reading while it is
+        recent enough to trust (STALE_OK_S, or ``trust_extended``), else None (unknown)."""
+        if self.sentinel is not None:
+            return self.sentinel
+        if self.last_good is not None and self.age_s is not None and (self.age_s <= STALE_OK_S or self.trust_extended):
+            return self.last_good
+        return None
+
+    def display_quota(self, now: float) -> Quota | None:
+        """What a card shows: the last good reading, marked stale (``unavailable``) while the account
+        cannot be read or its last request failed; ``unavailable`` alone when there is no reading."""
+        failing = self.sentinel is not None or self.consecutive_failures > 0
+        if self.last_good is not None:
+            return replace(self.last_good, unavailable=True) if failing else self.last_good
+        if failing:
+            return Quota(observed_at=(self.last_attempt_at or now) * 1000, unavailable=True)
+        return None
+
+
+def with_sentinel(entry: UsageEntry, sentinel: str | None) -> UsageEntry:
+    return entry if sentinel is None else replace(entry, sentinel=sentinel)
+
+
+def _plan_oversleeps_interval(next_poll_at: float | None, poll_interval_s: float | None, now: float) -> bool:
+    """Whether a deadline is further away than the bounded planner can produce."""
+    if next_poll_at is None:
+        return False
+    interval = max(poll_interval_s or EXHAUSTED_INTERVAL_S, EXHAUSTED_INTERVAL_S)
+    return next_poll_at > now + interval * (1.0 + JITTER_FRAC) + RESET_SLACK_S
+
+
+def plan_oversleeps_interval(entry: UsageEntry, now: float) -> bool:
+    return _plan_oversleeps_interval(entry.next_poll_at, entry.poll_interval_s, now)
+
+
+def due_candidate(candidates: list[str], entries: Mapping[str, UsageEntry], now: float) -> str | None:
+    """The due candidate least recently attempted or measured (the auto engine's one alternate per
+    tick), or None. Due: past its plan, not in backoff and not readable only as a sentinel."""
+    due: list[tuple[float, str]] = []
+    for account_key in candidates:
+        entry = entries.get(account_key)
+        if entry is None:
+            due.append((0.0, account_key))
+            continue
+        if entry.sentinel is not None or entry.in_backoff(now):
+            continue
+        if entry.next_poll_at is not None and now < entry.next_poll_at and not plan_oversleeps_interval(entry, now):
+            continue
+        due.append((max(entry.fetched_at or 0.0, entry.last_attempt_at or 0.0), account_key))
+    return min(due)[1] if due else None
+
+
+def _earliest_reset(last_good: Quota | None) -> float | None:
+    resets = [reset for _, _, reset in relevant_windows(last_good) if reset is not None]
+    return min(resets) if resets else None
+
+
+def _rate_limited_trust_ok(last_good: Quota | None, age_s: float | None, now: float) -> bool:
+    """Whether a reading kept through a 429 is still trusted: until its earliest window reset and
+    at most RATE_LIMIT_TRUST_MAX_AGE_S after it was taken."""
+    if age_s is None:
+        return False
+    ceiling = now + (RATE_LIMIT_TRUST_MAX_AGE_S - age_s)
+    soonest = _earliest_reset(last_good)
+    return now < (min(soonest, ceiling) if soonest is not None else ceiling)
+
+
+def failure_backoff_s(consecutive_failures: int, retry_after_s: float | None, *, rate_limited: bool = True) -> float:
+    """Seconds to wait after a failed request (Claude Swap's _failure_backoff_s, unchanged).
+
+    Without Retry-After: 30 s × 2^(n-1) up to 600 s. ``Retry-After: 0`` on a 429 is the saturated
+    budget: wait at least EDGE_BACKOFF_S. A longer ask than the cap on a 429 gets
+    RETRY_AFTER_MARGIN_S on top. Every ask is bounded by the trust its own arm relies on
+    (RETRY_AFTER_FLOOR_CAP_S for a 429, TRUST_MAX_AGE_S otherwise), and the wait is never shorter
+    than the curve.
+    """
+    computed = min(BACKOFF_BASE_S * (2 ** min(max(0, consecutive_failures - 1), BACKOFF_MAX_SHIFT)), BACKOFF_CAP_S)
+    if retry_after_s is None:
+        return computed
+    if retry_after_s == 0:
+        return computed if not rate_limited else min(max(computed, EDGE_BACKOFF_S), BACKOFF_CAP_S)
+    asked = retry_after_s
+    if retry_after_s > BACKOFF_CAP_S and rate_limited:
+        asked = retry_after_s + RETRY_AFTER_MARGIN_S
+    asked = min(asked, RETRY_AFTER_FLOOR_CAP_S if rate_limited else TRUST_MAX_AGE_S)
+    return max(asked, computed)
+
+
+def _row_eligible(row: Mapping[str, Any], now: float, respect_plans: bool, repair_overslept: bool = False) -> bool:
+    """Whether a stored row may be fetched now, evaluated under the lock.
+
+    ``respect_plans`` (on-demand surfaces): stale (older than SERVE_TTL_S) and due (past its plan,
+    or no plan yet, or an impossible plan with ``repair_overslept``). Otherwise (the engine, and an
+    explicit refresh): due or stale. Backoff and a live claim always win.
+    """
+    backoff_until = _num(row.get("backoffUntil"))
+    if backoff_until is not None and now < backoff_until:
+        return False
+    claim_until = _num(row.get("claimUntil"))
+    if claim_until is not None and now < claim_until:
+        return False
+    fetched_at = _num(row.get("fetchedAt"))
+    stale = fetched_at is None or now - fetched_at > SERVE_TTL_S
+    next_poll_at = _num(row.get("nextPollAt"))
+    poll_due = next_poll_at is not None and now >= next_poll_at
+    overslept = repair_overslept and _plan_oversleeps_interval(next_poll_at, _num(row.get("pollIntervalS")), now)
+    if respect_plans:
+        return stale and (poll_due or next_poll_at is None or overslept)
+    if repair_overslept:
+        return poll_due or (stale and (next_poll_at is None or overslept))
+    return poll_due or stale
+
+
+class UsageStore:
+    """``cache/usage.json``. Every write is read-modify-write under ``cache/.usage.lock``; reads take
+    no lock (writes are atomic replaces)."""
+
+    def __init__(self, path: Path | None = None, clock: Callable[[], float] = time.time,
+                 lock_timeout: float = 10.0) -> None:
+        self.path = path or data_paths.usage_cache_path()
+        self._lock_path = self.path.parent / ".usage.lock"
+        self.clock = clock
+        self.lock_timeout = lock_timeout
+
+    def _lock(self) -> FileLock:
+        return FileLock(self._lock_path, timeout=self.lock_timeout)
+
+    def _read_rows(self) -> dict[str, dict]:
+        try:
+            raw = json.loads(read_text_with_retry(self.path))
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(raw, dict) or raw.get("schemaVersion") != SCHEMA_VERSION:
+            return {}  # A future schema: start empty rather than misread it.
+        rows = raw.get("accounts")
+        return {k: v for k, v in rows.items() if isinstance(v, dict)} if isinstance(rows, dict) else {}
+
+    def _write_rows(self, rows: dict[str, dict]) -> None:
+        atomic_write_json(self.path, {"schemaVersion": SCHEMA_VERSION, "accounts": rows})
+
+    def entries(self, keys: Iterable[str]) -> dict[str, UsageEntry]:
+        """The stored state of each account (an empty entry when nothing is stored)."""
+        now = self.clock()
+        rows = self._read_rows()
+        result: dict[str, UsageEntry] = {}
+        for account_key in keys:
+            row = rows.get(account_key)
+            if row is None:
+                result[account_key] = UsageEntry()
+                continue
+            fetched_at = _num(row.get("fetchedAt"))
+            last_good = reading_from_json(row.get("lastGood"), fetched_at) if fetched_at is not None else None
+            age_s = now - fetched_at if fetched_at is not None else None
+            failures = row.get("consecutiveFailures")
+            failures = failures if isinstance(failures, int) and not isinstance(failures, bool) and failures > 0 else 0
+            next_poll_at = _num(row.get("nextPollAt"))
+            claim_until = _num(row.get("claimUntil"))
+            last_error = row.get("lastError") if isinstance(row.get("lastError"), str) else None
+            if last_error == "http-429":
+                within_ceiling = _rate_limited_trust_ok(last_good, age_s, now)
+            else:
+                within_ceiling = age_s is not None and age_s <= TRUST_MAX_AGE_S
+            # Staleness the server or the scheduler chose keeps decisions on the last reading. A
+            # live claim does too: another collector's result is in flight.
+            trust_extended = within_ceiling and (
+                failures > 0 or (next_poll_at is not None and now < next_poll_at)
+                or (claim_until is not None and now < claim_until))
+            result[account_key] = UsageEntry(
+                last_good=last_good, fetched_at=fetched_at, age_s=age_s, last_attempt_at=_num(row.get("lastAttemptAt")),
+                consecutive_failures=failures, last_error=last_error, backoff_until=_num(row.get("backoffUntil")),
+                next_poll_at=next_poll_at, poll_interval_s=_num(row.get("pollIntervalS")),
+                last_429_at=_num(row.get("last429At")), trust_extended=trust_extended, claim_until=claim_until)
+        return result
+
+    def _mutate(self, keys: Iterable[str], mutator: Callable[[str, dict], None]) -> None:
+        with self._lock():
+            rows = self._read_rows()
+            for account_key in keys:
+                mutator(account_key, rows.setdefault(account_key, {}))
+            self._write_rows(rows)
+
+    def reserve(self, keys: Iterable[str], *, respect_plans: bool, repair_overslept: bool = False) -> dict[str, str]:
+        """Win the right to fetch: re-check eligibility and stamp a bounded claim in one locked pass.
+        Returns account key → claim id. Writes nothing when nothing is eligible."""
+        keys = list(keys)
+        if not keys:
+            return {}
+        now = self.clock()
+        won: dict[str, str] = {}
+        with self._lock():
+            rows = self._read_rows()
+            for account_key in keys:
+                row = rows.get(account_key)
+                if row is not None and not _row_eligible(row, now, respect_plans, repair_overslept):
+                    continue
+                row = rows.setdefault(account_key, {})
+                claim_id = uuid.uuid4().hex
+                row.update(lastAttemptAt=now, claimId=claim_id, claimUntil=now + CLAIM_TTL_S)
+                won[account_key] = claim_id
+            if won:
+                self._write_rows(rows)
+        return won
+
+    def record(self, outcomes: Mapping[str, FetchOutcome], claims: Mapping[str, str],
+               plans: Mapping[str, tuple[float, float]] | None = None) -> set[str]:
+        """Merge outcomes fenced by the claims that produced them; a late writer whose claim was
+        replaced is ignored. A reading resets the failure fields and stores its plan in the same
+        write; a failure never touches the last reading; a skipped request only releases its claim.
+        Returns the accepted keys."""
+        if not outcomes:
+            return set()
+        now = self.clock()
+        accepted: set[str] = set()
+        with self._lock():
+            rows = self._read_rows()
+            for account_key, outcome in outcomes.items():
+                row = rows.get(account_key)
+                if row is None or claims.get(account_key) is None or row.get("claimId") != claims[account_key]:
+                    continue
+                accepted.add(account_key)
+                row["claimId"] = None
+                row["claimUntil"] = 0.0
+                if outcome.skipped is not None:
+                    continue
+                row["lastAttemptAt"] = now
+                if outcome.quota is not None:
+                    row["lastGood"] = reading_to_json(outcome.quota)
+                    row["fetchedAt"] = now
+                    plan = (plans or {}).get(account_key)
+                    if plan is not None:
+                        row["nextPollAt"], row["pollIntervalS"] = plan
+                    row["consecutiveFailures"] = 0
+                    row["lastError"] = None
+                    row["backoffUntil"] = None
+                else:
+                    failures = int(_num(row.get("consecutiveFailures")) or 0) + 1
+                    row["consecutiveFailures"] = failures
+                    row["lastError"] = outcome.error
+                    rate_limited = outcome.error == "http-429"
+                    if rate_limited:
+                        row["last429At"] = now
+                    row["backoffUntil"] = now + failure_backoff_s(failures, outcome.retry_after_s,
+                                                                  rate_limited=rate_limited)
+            if accepted:
+                self._write_rows(rows)
+        return accepted
+
+    def set_poll_plan(self, plans: Mapping[str, tuple[float | None, float | None]]) -> None:
+        """Store a scheduler's ``(nextPollAt, pollIntervalS)`` per account."""
+        if not plans:
+            return
+
+        def apply(account_key: str, row: dict) -> None:
+            row["nextPollAt"], row["pollIntervalS"] = plans[account_key]
+
+        self._mutate(plans.keys(), apply)
+
+
+def _log_failure(slot: int, outcome: FetchOutcome) -> None:
+    """One warning per failed request: the slot and the error kind, never the email or a token."""
+    cause = outcome.error or ""
+    if outcome.retry_after_s is not None:
+        cause += f", retry-after {outcome.retry_after_s:.0f}s"
+    if outcome.error == "http-429":
+        cause += " (usage-endpoint budget reached; backing off)"
+    _logger.warning("Usage fetch failed for account #%d: %s", slot, cause)
+
+
+def collect_usage(store: UsageStore, accounts: Sequence[Mapping[str, Any]], cancel: threading.Event, *,
+                  force: bool = False, active_key: str | None = None, threshold: float = 90.0,
+                  weekly_threshold: float | None = None, fetch: Callable[..., dict[str, FetchOutcome]] | None = None,
+                  on_fetch: Callable[[], None] | None = None, stagger: float = FETCH_STAGGER_S,
+                  rng: Callable[[], float] = random.random) -> dict[str, UsageEntry]:
+    """One collection pass over the pool's accounts: serve what is fresh, fetch only what is due.
+
+    Accounts whose credential allows no request are never claimed or written; they read as their
+    sentinel over the stored reading. Without ``force`` (every surface's normal pass) an account is
+    fetched only when its reading is older than SERVE_TTL_S and its plan is due; with ``force``
+    (the dashboard's ``f``) a reading older than SERVE_TTL_S is fetched even before its plan.
+    Backoff, 429 holds and another process's claim always win. ``on_fetch`` runs once, just
+    before the first request of the pass. A cancelled pass releases the claims it did not use.
+    """
+    slots = {key(ref(account)): (slot, account) for slot, account in enumerate(accounts, start=1)}
+    now_ms = store.clock() * 1000
+    sentinels = {account_key: reason for account_key, (_, account) in slots.items()
+                 if (reason := request_blocker(account, now_ms)) is not None}
+    requested = [account_key for account_key in slots if account_key not in sentinels]
+    claims: dict[str, str] = {}
+    if requested and not cancel.is_set():
+        claims = store.reserve(requested, respect_plans=not force, repair_overslept=not force)
+    if claims:
+        if on_fetch is not None:
+            on_fetch()
+        before = store.entries(claims)
+        try:
+            found = (fetch or fetch_outcomes)([slots[account_key][1] for account_key in claims], cancel, stagger=stagger)
+        except BaseException:
+            store.record({account_key: FetchOutcome(skipped="failed") for account_key in claims}, claims)
+            raise
+        outcomes = {account_key: found.get(account_key) or FetchOutcome(skipped="cancelled") for account_key in claims}
+        now = store.clock()
+        plans = {}
+        for account_key, outcome in outcomes.items():
+            prior = before[account_key]
+            if outcome.quota is not None:
+                plans[account_key] = plan_after_fetch(
+                    prev_interval_s=prior.poll_interval_s, prev_quota=prior.last_good, new_quota=outcome.quota,
+                    is_active=account_key == active_key, threshold=threshold, weekly_threshold=weekly_threshold,
+                    recent_429=prior.recent_429(now), now=now, rng=rng)
+                _logger.debug("Usage read for account #%d; next in %.0fs", slots[account_key][0],
+                              plans[account_key][0] - now)
+            elif outcome.error is not None:
+                _log_failure(slots[account_key][0], outcome)
+        store.record(outcomes, claims, plans)
+    entries = store.entries(slots)
+    return {account_key: with_sentinel(entries[account_key], sentinels.get(account_key)) for account_key in slots}
+
+
+def merge_quota(live: Quota | None, cached: Quota | None) -> Quota | None:
+    """The newer of a live reading and codex-multi-auth's cached quota (live on a tie). A live miss
+    with no windows keeps the cached reading, marked stale. The cached quota can be newer:
+    codex-multi-auth refreshes it while it routes."""
+    if live is not None and live.unavailable and not live.five_hour and not live.weekly and cached is not None:
+        return replace(cached, unavailable=True)
+    if live is None:
+        return cached
+    if (cached is not None and not cached.unavailable and (cached.five_hour or cached.weekly)
+            and cached.observed_at > live.observed_at):
+        return cached
+    return live

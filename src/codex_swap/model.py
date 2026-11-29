@@ -5,7 +5,7 @@ import copy
 import json
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal, Mapping
 
 from .pool.record_id import resolve_record_id
@@ -44,6 +44,9 @@ class Row:
 class Window:
     used_percent: float
     reset_at_ms: float | None = None
+    # The window's length as the workspace reported it, for pace (seconds). Not part of equality:
+    # two readings of the same use and reset are the same reading.
+    length_seconds: float | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -52,6 +55,8 @@ class Quota:
     five_hour: Window | None = None
     weekly: Window | None = None
     unavailable: bool = False
+    # The subscription plan the usage response named ("plus", "pro", "team", …), when it named one.
+    plan_type: str | None = None
 
 
 _CONTROLS = re.compile("[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
@@ -144,7 +149,8 @@ def place_windows(readings: list[Mapping[str, Any] | None]) -> dict[str, Window]
         else:
             slot = "five_hour" if minutes <= 360 else "weekly" if minutes >= 8640 else None
         if slot and slot not in placed:
-            placed[slot] = Window(float(used), reading.get("reset_at_ms"))
+            length = minutes * 60 if isinstance(minutes, (int, float)) and math.isfinite(minutes) and minutes > 0 else None
+            placed[slot] = Window(float(used), reading.get("reset_at_ms"), length)
     return placed
 
 

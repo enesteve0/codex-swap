@@ -5,6 +5,7 @@ import asyncio
 import re
 import threading
 import time
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from typing import AsyncIterator
@@ -36,15 +37,18 @@ class FixtureBackend:
         self.live = live or {}
         self.saved_theme: Theme = theme
         self.actions: list[tuple[str, object]] = []
-        self.cancels: list[threading.Event] = []
+        self.cancels: list[threading.Event] = []  # One per usage pass.
+        self.forced: list[bool] = []
         self.snapshot_reads = 0
 
     def snapshot(self) -> Snapshot:
         self.snapshot_reads += 1
         return self.state
 
-    def quotas(self, cancel: threading.Event) -> dict[str, Quota]:
+    def usage(self, cancel: threading.Event, *, force: bool = False,
+              on_fetch: Callable[[], None] | None = None) -> dict[str, Quota]:
         self.cancels.append(cancel)
+        self.forced.append(force)
         return dict(self.live)
 
     def change(self, action: Operation, target: AccountRef | None) -> None:
@@ -83,6 +87,11 @@ def highlighted(app: CodexSwapApp) -> str:
         return item.row.label
     assert isinstance(item, MenuItem)
     return str(item.query_one(Static).content)
+
+
+def rows_shown(app: CodexSwapApp) -> list[tuple[str, str]]:
+    """(slot, workspace) of each account card on screen, top to bottom, matched as whole card headers."""
+    return re.findall(r"^\s*(\d+)  same@example\.test  \[(\w+)\](?:   .*)?$", screen(app), re.M)
 
 
 def slots(app: CodexSwapApp) -> list[str]:
@@ -124,8 +133,8 @@ async def press(pilot: Pilot, *keys: str) -> None:
         await settle(pilot)
 
 
-async def wait_until(pilot: Pilot, condition: object) -> None:
-    for _ in range(100):
+async def wait_until(pilot: Pilot, condition: object, tries: int = 100) -> None:
+    for _ in range(tries):
         await pilot.pause(0.02)
         if callable(condition) and condition():
             return
@@ -394,14 +403,14 @@ async def test_ctrl_t_cycles_system_dark_light_and_saves_on_every_screen() -> No
     async with dashboard(backend) as (app, pilot):
         assert app.theme == "codex-swap-dark"  # System with no detected background
         await press(pilot, "ctrl+t")
-        assert app.theme == "codex-swap-dark"
+        # Each toast is checked as it appears: toasts expire, and a slow run can outlast the first.
+        assert app.theme == "codex-swap-dark" and messages(app)[-1] == "Theme: dark"
         await press(pilot, "w", "ctrl+t")  # Nothing has focus on Watch.
-        assert (app.view, app.theme) == ("watch", "codex-swap-light")
+        assert (app.view, app.theme) == ("watch", "codex-swap-light") and messages(app)[-1] == "Theme: light"
         await press(pilot, "escape", *["down"] * 5, "enter", "enter", "ctrl+t")
-        assert (app.view, app.theme) == ("confirm", "codex-swap-dark")
+        assert (app.view, app.theme) == ("confirm", "codex-swap-dark") and messages(app)[-1] == "Theme: system"
         await press(pilot, "escape")
         assert backend.actions == [("theme", "Dark"), ("theme", "Light"), ("theme", "System")]
-        assert messages(app)[-3:] == ["Theme: dark", "Theme: light", "Theme: system"]
 
 
 async def test_system_follows_the_detected_background_and_falls_back_to_dark() -> None:
@@ -460,11 +469,13 @@ async def test_watch_shows_checking_while_usage_loads_and_one_notice_when_it_fai
     backend = FixtureBackend()
     release = threading.Event()
 
-    def quotas(cancel: threading.Event) -> dict[str, Quota]:
+    def usage(cancel: threading.Event, *, force: bool = False, on_fetch: Callable[[], None] | None = None) -> dict:
+        assert on_fetch is not None
+        on_fetch()  # The store won a claim: a request is going out.
         release.wait(5)
         raise OSError("network down")
 
-    backend.quotas = quotas  # type: ignore[method-assign]
+    backend.usage = usage  # type: ignore[method-assign]
     app = CodexSwapApp(backend, "watch")
     async with app.run_test(size=(100, 32)) as pilot:
         # The first poll and the initial read race; wait for the accounts as well as the check.
@@ -479,18 +490,38 @@ async def test_watch_shows_checking_while_usage_loads_and_one_notice_when_it_fai
         assert "network down" not in str(toasts(app))
 
 
+async def test_watch_says_checking_only_when_a_request_goes_out() -> None:
+    backend = FixtureBackend()
+    release = threading.Event()
+    passes: list[int] = []
+
+    def usage(cancel: threading.Event, *, force: bool = False, on_fetch: Callable[[], None] | None = None) -> dict:
+        passes.append(1)
+        release.wait(5)  # A slow pass that only reads the store: on_fetch is never called.
+        return {}
+
+    backend.usage = usage  # type: ignore[method-assign]
+    app = CodexSwapApp(backend, "watch")
+    async with app.run_test(size=(100, 32)) as pilot:
+        await wait_until(pilot, lambda: bool(passes) and re.search(r"^\s*watching 2 accounts\s*$", screen(app), re.M))
+        assert re.search(r"^\s*watching 2 accounts\s*$", screen(app), re.M)  # Still no "checking usage…".
+        release.set()
+        await settle(pilot)
+        assert re.search(r"^\s*watching 2 accounts · updated just now\s*$", screen(app), re.M)
+
+
 @pytest.mark.parametrize("leave", ["auto", "ctrl+c", "sign-in"])
 async def test_live_usage_is_cancelled_by_the_auto_view_by_quitting_and_before_sign_in(leave: str) -> None:
     backend = FixtureBackend()
     returned = threading.Event()
 
-    def quotas(cancel: threading.Event) -> dict[str, Quota]:
+    def usage(cancel: threading.Event, *, force: bool = False, on_fetch: Callable[[], None] | None = None) -> dict:
         backend.cancels.append(cancel)
         cancel.wait(5)
         returned.set()
         return {}
 
-    backend.quotas = quotas  # type: ignore[method-assign]
+    backend.usage = usage  # type: ignore[method-assign]
     app = CodexSwapApp(backend, "watch")
     async with app.run_test(size=(100, 32)) as pilot:
         await wait_until(pilot, lambda: bool(backend.cancels))
@@ -522,8 +553,7 @@ async def test_the_switch_list_scrolls_to_the_cursor_and_redraws_on_resize() -> 
 
 async def test_live_usage_polls_on_dashboard_switch_and_watch_and_auto_reads_only_the_snapshot(
         monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("codex_swap.tui.app.USAGE_SECONDS", 0.05)
-    monkeypatch.setattr("codex_swap.tui.app.AUTO_SECONDS", 0.05)
+    monkeypatch.setattr("codex_swap.tui.app.TICK_SECONDS", 0.05)
     backend = FixtureBackend()
     async with dashboard(backend) as (app, pilot):
         for keys, view in (((), "home"), (("s",), "switch"), (("escape", "w"), "watch"), (("escape", "g"), "auto")):
@@ -540,6 +570,74 @@ async def test_live_usage_polls_on_dashboard_switch_and_watch_and_auto_reads_onl
     reads, checks = backend.snapshot_reads, len(backend.cancels)
     await asyncio.sleep(0.3)
     assert (backend.snapshot_reads, len(backend.cancels)) == (reads, checks)
+
+
+def test_the_tick_is_claude_swaps_three_seconds() -> None:
+    from codex_swap.tui import app as tui_app
+    assert tui_app.TICK_SECONDS == 3.0
+
+
+async def test_ticks_ask_the_store_and_only_the_refresh_key_forces(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("codex_swap.tui.app.TICK_SECONDS", 0.05)
+    backend = FixtureBackend()
+    async with dashboard(backend, "watch") as (app, pilot):
+        posted: list[str] = []
+        notify = app.notify
+        app.notify = lambda message, **options: (posted.append(message), notify(message, **options))[1]  # type: ignore[method-assign]
+        await wait_until(pilot, lambda: len(backend.forced) >= 3, tries=500)
+        assert not any(backend.forced)
+        await pilot.press("f")
+        assert "Refreshing usage…" in posted  # A two-second toast: checked as posted, not on screen.
+        await wait_until(pilot, lambda: True in backend.forced and len(backend.forced) > backend.forced.index(True) + 2,
+                         tries=500)
+        assert backend.forced.count(True) == 1  # Only that pass; the ticks after it do not force.
+
+
+async def test_the_refresh_key_during_a_pass_forces_the_next_one() -> None:
+    backend = FixtureBackend()
+    release = threading.Event()
+    calls: list[bool] = []
+
+    def usage(cancel: threading.Event, *, force: bool = False, on_fetch: Callable[[], None] | None = None) -> dict:
+        calls.append(force)
+        if len(calls) == 1:
+            release.wait(5)
+        return {}
+
+    backend.usage = usage  # type: ignore[method-assign]
+    app = CodexSwapApp(backend, "watch")
+    async with app.run_test(size=(100, 32)) as pilot:
+        await wait_until(pilot, lambda: calls == [False])
+        await pilot.press("f")
+        await pilot.pause()
+        assert calls == [False]  # Never two passes at once.
+        release.set()
+        await wait_until(pilot, lambda: not app._querying)
+        app._observe()  # The next tick (the real timer may start it first).
+        await wait_until(pilot, lambda: len(calls) >= 2)
+        assert calls[:2] == [False, True]
+
+
+async def test_the_snapshot_keeps_refreshing_while_a_slow_pass_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("codex_swap.tui.app.TICK_SECONDS", 0.05)
+    backend = FixtureBackend()
+    release = threading.Event()
+
+    def usage(cancel: threading.Event, *, force: bool = False, on_fetch: Callable[[], None] | None = None) -> dict:
+        backend.cancels.append(cancel)
+        release.wait(5)
+        return {}
+
+    backend.usage = usage  # type: ignore[method-assign]
+    app = CodexSwapApp(backend, "watch")
+    async with app.run_test(size=(100, 32)) as pilot:
+        await wait_until(pilot, lambda: bool(backend.cancels))
+        reads = backend.snapshot_reads
+        backend.state = SWAPPED  # Another process reorders the pool meanwhile.
+        await wait_until(pilot, lambda: backend.snapshot_reads >= reads + 3, tries=500)
+        await wait_until(pilot, lambda: rows_shown(app) == [("1", "Business"), ("2", "Personal")], tries=500)
+        assert len(backend.cancels) == 1
+        release.set()
 
 
 async def test_an_initial_notice_and_an_unreadable_pool_are_shown() -> None:

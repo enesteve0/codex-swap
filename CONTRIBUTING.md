@@ -20,7 +20,9 @@ uv run coswap
 
 The last command opens the dashboard with the account pool for your current
 environment. For development with account edits, point `CODEX_HOME` and
-`CODEX_MULTI_AUTH_DIR` at temporary directories with fixture entries. The test
+`CODEX_MULTI_AUTH_DIR` at temporary directories with fixture entries, and
+`HOME` (or `XDG_DATA_HOME` on Linux) too, so Codex Swap's own settings, usage
+cache and log stay out of your real data root. The test
 fixtures show how to set this up. Use synthetic account labels, tokens, and
 conversations in committed files and bug reports.
 
@@ -34,17 +36,18 @@ uv run python scripts/verify_python_package.py
 | Area | Verification |
 | --- | --- |
 | Shared pool | `tests/test_paths.py`, `test_record_id.py`, `test_schema.py`, `test_lock.py` and `test_store.py` check path resolution, normalization, serialization, the cross-process lock, and transactions against the codex-multi-auth oracle, including concurrent Python and Node writers. |
-| Account identity and edits | `tests/test_model.py` and `test_cli.py` exercise duplicate-email workspaces, stale references, pinning, enabling, disabling, and removal. |
-| Terminal interactions | `tests/test_tui.py`, `test_widgets.py`, `test_appearance.py` and `test_format.py` exercise the screens, keyboard navigation, the remove confirmation, cancellation, themes and the background probe, usage bars and cards, and Watch. |
-| Usage and runtime state | `tests/test_usage.py` and `test_runtime_state.py` cover live usage against a local fake and cached state against the oracle's `status --json`. |
+| Account identity and edits | `tests/test_model.py` and `test_cli.py` exercise duplicate-email workspaces, stale references, pinning, enabling, disabling, and removal. `test_cli.py` also covers `--debug`, the JSON `schemaVersion` and error envelope, and the exit statuses. |
+| Terminal interactions | `tests/test_tui.py`, `test_widgets.py`, `test_appearance.py` and `test_format.py` exercise the screens, keyboard navigation, the remove confirmation, cancellation, themes and the background probe, usage bars and cards, Watch, and the three-second tick. |
+| Usage and runtime state | `tests/test_usage.py` and `test_runtime_state.py` cover usage requests and their failure kinds against a local fake, and cached state against the oracle's `status --json`. `test_usage_store.py`, `test_poll_policy.py` and `test_pace.py` cover the shared usage cache (serving, backoff, 429 holds, trust, claims), its cadence, and weekly pace. |
+| Codex Swap's own files | `tests/test_data_paths.py`, `test_settings.py` and `test_sessions.py` cover the data root on each platform, settings validation, clamping, unknown keys and the theme migration, and the session registry with both platforms' liveness checks. |
 | Sign-in and refresh | `tests/test_auth_*.py` and `test_refresh*.py` use fake OAuth endpoints and the oracle for pool writes, the refresh lease, and pending credentials. |
-| Launcher and router | `tests/test_launcher.py`, `test_proxy*.py` and `test_e2e.py` cover the argument guard, resume lookup, signals, routing, failure policy, and streaming against fake upstreams. |
+| Launcher and router | `tests/test_launcher.py`, `test_proxy*.py` and `test_e2e.py` cover the argument guard, resume lookup, signals, the session entry on every exit path, routing, failure policy, and streaming against fake upstreams. |
 | Installable package | `scripts/verify_python_package.py` builds the wheel and sdist, checks both against allowlists, installs into a private environment, and runs both commands. |
 
 The oracle tests skip when Node or `compat/node_modules` is missing; CI always
-runs them. A test hook refuses writes to the real Codex home, and every oracle
-process runs in a temporary home with codex-multi-auth's side effects switched
-off.
+runs them. A test hook refuses writes to the real Codex home and to the real
+Codex Swap data root, and every oracle process runs in a temporary home with
+codex-multi-auth's side effects switched off.
 
 CI runs the tests and the package check on macOS, Linux, and Windows with
 Python 3.12 and 3.14. For terminal handoff, routing, or compatibility changes,

@@ -7,6 +7,7 @@ implementation (`LocalBackend`, added alongside) reads and writes the shared poo
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
@@ -39,8 +40,16 @@ class Backend(Protocol):
     def snapshot(self) -> Snapshot:
         """Read the pool and cached runtime state. Raises BackendError when the pool is unreadable."""
 
-    def quotas(self, cancel: threading.Event) -> dict[str, Quota]:
-        """Read-only live usage for every entry (no model request). Stops early once `cancel` is set."""
+    def usage(self, cancel: threading.Event, *, force: bool = False,
+              on_fetch: Callable[[], None] | None = None) -> dict[str, Quota]:
+        """Usage for every entry from the shared usage store, merged with the cached quota.
+
+        The store decides what is fetched (read-only GETs, never a model request): a reading
+        younger than three minutes, or not yet due by its schedule, is served as stored. `force`
+        (the dashboard's refresh key) also fetches a reading past three minutes before its
+        schedule; backoff and 429 holds still apply. `on_fetch` runs once just before a request
+        goes out. Stops early once `cancel` is set.
+        """
 
     def change(self, action: Operation, target: AccountRef | None) -> None:
         """Apply one edit inside the pool transaction, re-matching `target` first."""
