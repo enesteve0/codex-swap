@@ -198,7 +198,8 @@ class Router:
                         model: str | None) -> web.StreamResponse:
         """Try eligible accounts until one is accepted; never after a response has started."""
         assert self.session
-        await self._blocking(self._sync_native_login)
+        # Unlike upstream, never copy Codex's own login into the pool: Codex Swap never writes
+        # auth.json, so the two stay independent logins instead of sharing a single-use refresh token.
         url = URL(self.upstream_base + path + (f"?{request.rel_url.raw_query_string}"
                                                if request.rel_url.raw_query_string else ""), encoded=True)
         # Upstream keys a Responses request by its model's family, every other route by "codex".
@@ -376,12 +377,6 @@ class Router:
             return False
         digest = lambda text: hashlib.sha256(text.encode("utf-8")).digest()  # noqa: E731
         return hmac.compare_digest(digest(bearer), digest(token))
-
-    def _sync_native_login(self) -> None:
-        try:
-            refresh.sync_native_login(pool_path=self.pool_path, codex_home=self.codex_home)
-        except Exception:  # Best effort: the pool as saved still routes.
-            pass
 
     def _edit_now(self, target: AccountRef, edit: Callable[[store.Pool, dict], object]) -> None:
         """Apply `edit(pool, row)` to the saved row matching `target` exactly, in its own

@@ -297,7 +297,7 @@ def test_a_switch_applies_between_turns_and_a_quota_rejection_falls_back(proxy, 
     assert (families["gpt-5.2"], families["codex"], saved["activeIndex"]) == (1, 0, 0)
     assert saved["accounts"][1]["lastSwitchReason"] == "rotation"
     assert saved["affinityGeneration"] == generation
-    assert refreshes["sync"] == 3
+    assert refreshes["sync"] == 0, "the router never copies Codex's own login into the pool"
 
 
 def test_the_next_request_skips_a_rate_limited_account_without_asking_upstream(proxy, upstream, two):
@@ -690,3 +690,29 @@ def test_stop_is_idempotent_and_closes_the_port(upstream, pool_path, monkeypatch
 def test_credentials_only_go_to_https_or_a_loopback_test_server():
     with pytest.raises(ValueError):
         start_proxy(upstream_base="http://chatgpt.com/backend-api")
+
+
+def test_codex_own_newer_login_is_never_copied_into_the_pool(upstream, pool_path, temp_home):
+    """Codex's login and a pool row for the same workspace stay independent token families.
+
+    The tokens are shaped so upstream's native-login sync would adopt Codex's newer login
+    (same account id and email, later iat), which is exactly what the router must not do.
+    """
+    now = time.time()
+    claims = lambda issued, expires: {"iat": issued, "exp": expires, "email": "fixture-a@example.test",  # noqa: E731
+                                      "https://api.openai.com/auth": {"chatgpt_account_id": "fixture-a"}}
+    pooled = jwt(claims(now - 3_600, now + 3_600))
+    write_pool(pool_path, [account("a", accessToken=pooled), account("b")])
+    newer = jwt(claims(now, now + 86_400 * 9))
+    (temp_home / ".codex" / "auth.json").write_text(json.dumps(
+        {"auth_mode": "chatgpt", "tokens": {"access_token": newer, "refresh_token": "refresh-native-newer",
+                                            "account_id": "fixture-a"}}), encoding="utf-8")
+    assert refresh._native_match(read_pool(pool_path), refresh._native_tokens(  # sync WOULD adopt it
+        (temp_home / ".codex" / "auth.json").read_text())) is not None
+    handle = start_proxy(upstream_base=upstream.base_url, pool_path=pool_path, codex_home=str(temp_home / ".codex"))
+    try:
+        assert turn(handle, "turn").status == 200
+    finally:
+        handle.stop()
+    after = read_pool(pool_path)["accounts"][0]
+    assert (after["accessToken"], after["refreshToken"]) == (pooled, "refresh-fixture-a")

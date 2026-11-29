@@ -262,6 +262,14 @@ Deliberate differences, following PRODUCT.md:
   30 times).
 - `/models` returns the selected account's catalog without merging accounts; voice calls are
   forwarded without upstream's translation, so voice is not supported through the router.
+- The router never copies Codex's own login (`~/.codex/auth.json`) into the pool, unlike
+  upstream's native-login sync. Codex Swap never writes auth.json either, so Codex's login and
+  a pool entry for the same workspace stay independent instead of sharing a single-use refresh
+  token. (`refresh.sync_native_login` remains ported and tested, unused by the router.)
+- Managed launches use Codex's native mode, so conversations stay under the `openai` provider
+  and Codex's own ChatGPT login must be valid. Codex refuses overrides of its built-in provider,
+  and API-key mode forces an onboarding that writes auth.json, so there is no login-free native
+  launch. Nothing else in Codex Swap uses Codex's own login.
 - The launcher refuses `-c` overrides of the router settings, forwards SIGTERM/SIGHUP to Codex,
   and resolves Codex from CODEX_SWAP_REAL_CODEX_BIN or PATH only.
 
