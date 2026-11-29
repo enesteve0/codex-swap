@@ -10,12 +10,19 @@ dependencies = [
   "textual>=8.2.8,<9",
   # The OS trust store for HTTPS (Windows' bundled store can be stale).
   "truststore>=0.10.4",
+  # The loopback router behind `codex-swap run`: SSE pass-through and streaming upstream client.
+  "aiohttp>=3.14.5,<4",
+  # Codex compresses request bodies; the router decodes br and zstd (stdlib zstd from 3.14).
+  "Brotli>=1.1",
+  "backports.zstd>=1.0; python_version < '3.14'",
   # Process liveness for the shared pool lock; os.kill(pid, 0) terminates processes on Windows.
   "psutil>=7; sys_platform == 'win32'",
 ]
 
 [project.scripts]
 codex-swap = "codex_swap.cli:main"
+# Short alias, like Claude Swap's cswap (which is taken by claude-swap).
+coswap = "codex_swap.cli:main"
 
 [build-system]
 requires = ["hatchling>=1.27"]

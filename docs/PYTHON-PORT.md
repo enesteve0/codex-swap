@@ -63,8 +63,8 @@ request, so no model request reached OpenAI.
 ## Package layout (src/codex_swap/)
 Mirrors Claude Swap's conventions:
 - hatchling build, `requires-python>=3.12`, uv with a committed lock
-- distribution name `codex-swap-tui` (`codex-swap` is taken on PyPI), command
-  `codex-swap`
+- distribution name `codex-swap-tui` (`codex-swap` is taken on PyPI), commands
+  `codex-swap` and the short alias `coswap` (Claude Swap's `cswap` is taken)
 - Phase 1 dependencies: `textual>=8.2.8,<9`, `truststore`, and `psutil` (Windows
   only)
 

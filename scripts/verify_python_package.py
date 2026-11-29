@@ -47,7 +47,7 @@ def main() -> None:
         python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
         run("uv", "pip", "install", "--quiet", "--python", str(python), str(wheel))
         # The dashboard imports these lazily, so check them directly: the wheel must pull them in.
-        run(str(python), "-c", "import textual, truststore, codex_swap.tui")
+        run(str(python), "-c", "import textual, truststore, aiohttp, brotli, codex_swap.tui")
         command = venv / ("Scripts/codex-swap.exe" if os.name == "nt" else "bin/codex-swap")
         home = Path(temp) / "home"
         (home / ".codex" / "multi-auth").mkdir(parents=True)
@@ -55,6 +55,8 @@ def main() -> None:
                "CODEX_MULTI_AUTH_DIR": str(home / ".codex" / "multi-auth"), "XDG_CONFIG_HOME": str(home / ".config"),
                "APPDATA": str(home / "AppData")}
         assert run(str(command), "--version", env=env, cwd=home).strip() == f"codex-swap {version}"
+        alias = venv / ("Scripts/coswap.exe" if os.name == "nt" else "bin/coswap")
+        assert run(str(alias), "--version", env=env, cwd=home).strip() == f"codex-swap {version}"
         assert json.loads(run(str(command), "list", "--json", env=env, cwd=home))["accounts"] == []
     print(f"Wheel and sdist allowlists, private install and empty-home commands verified ({version}).")
 

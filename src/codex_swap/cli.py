@@ -26,6 +26,8 @@ Usage
   codex-swap theme [system|dark|light]
   codex-swap run [-- codex arguments] Start or resume an interactive Codex session
 
+Every command also works as coswap, for example coswap list.
+
 Set up the official Codex CLI first. If two accounts share an email, use the
 slot shown by list. Managed selection applies to Codex routed through the pool.
 """
