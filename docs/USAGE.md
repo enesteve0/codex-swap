@@ -52,17 +52,46 @@ moves to the next eligible account before any reply reaches Codex. Once a
 reply has started, an interruption is shown as a failure and never replayed
 on another account. In pinned mode the selected account is the only one used.
 
-Watch opens with cached readings and makes a read-only refresh while the
-screen is open. Each window shows whole-percent usage and the time until the
-reported reset, for example `5h 42% used · resets in 2h 13m (21:50)`. A
-window can be **Not reported** even while another window has data.
-**Quota unavailable** means no usable reading is available. **Stale**
-indicates a cached reading older than five minutes or one kept after a failed
-refresh. A reset time should be interpreted as reported by the workspace.
+The dashboard opens with cached readings. While the main menu, Switch
+account or Watch accounts is open, it refreshes usage with read-only requests
+every minute; Auto-switch view re-reads the selection every five seconds.
+The main menu shows the selected account as a card and the others as one-line
+rows (`5h 92% · 7d 63%`, `?` for a window without a reading). Watch shows
+every account as a card with a bar per window, for example
+`5h ━━━━━━━━━━━━━━━━━━━━━━╸───────  76%  resets 2h 47m · 20:39`: whole-percent
+usage, the time until the reported reset and, when the row has room, the
+local clock time of the reset. Bars turn amber from 70% and red from 90%.
 
-Use a slot from the most recent `list` output if an email corresponds to
-two workspaces. Press Escape to close a picker or leave Watch. Quitting the
-dashboard stops its polling.
+- **usage unknown** on a bar: that window was not reported, or its reset has
+  passed, even if the other window has data.
+- **usage unavailable**: no usable reading for the account.
+- A dimmed bar is stale: older than five minutes or kept after a failed
+  refresh. The card header shows the reading's age, such as `· 12m ago`.
+- An account that needs sign-in, has a disabled workspace or is cooling down
+  shows that instead of bars, followed by its last reading.
+
+`coswap list` prints the same states as **Not reported**,
+**Quota unavailable** and **(stale)**. A reset time should be interpreted as
+reported by the workspace. Use a slot from the most recent `list` output if an
+email corresponds to two workspaces.
+
+### Dashboard keys
+
+| Key | Where | Action |
+| --- | --- | --- |
+| ↑ ↓, Enter | Menus and lists | Move and choose. |
+| Escape, ← | Submenus | Go back one level. |
+| `q` | Main menu | Quit. Quitting stops the dashboard's polling. |
+| `q`, Escape | Other screens and submenus | Go back. |
+| `s`, `w`, `g` | Main menu | Open Switch account, Watch accounts or Auto-switch view. |
+| `f` | Main menu, Watch | Refresh usage now. |
+| `s` | Watch | Show a cursor on the selected account. Enter pins the highlighted account and stays on Watch; Escape hides the cursor again. |
+| `y`, `n` | Remove confirmation | Remove, or cancel. Cancel has focus first. |
+| Ctrl+T | Any screen | Cycle the theme: System, Dark, Light. Each step is saved. |
+| Ctrl+C | Any screen | Quit. |
+
+Results such as `Pinned #2 …` and errors appear as short notifications. A
+highlighted account stays highlighted when a refresh reorders the list.
 
 ## Command reference
 
@@ -72,13 +101,13 @@ dashboard stops its polling.
 | `list [--json]` | List accounts and cached quota. JSON includes the same selected account and runtime information as `status --json`. |
 | `status [--json]` | Show selection, mode, and last routed account. |
 | `switch [slot\|email]` | Open the picker or pin a saved entry directly. |
-| `watch` | Start the interactive usage watcher. |
+| `watch` | Open Watch accounts over the main menu; Escape returns to the menu. |
 | `auto [status\|on]` | Open Auto-switch view, print the current status, or clear the pin. |
 | `add [slot\|email]` | Add an account, or sign in again to a specific saved entry. Requires a terminal. |
 | `enable <slot\|email>` | Return a saved entry to the routing pool. |
 | `disable <slot\|email>` | Exclude the saved entry from routing. Releases its pin if selected. |
 | `remove <slot\|email> --yes` | Remove the saved entry locally. The dashboard provides an interactive confirmation instead. |
-| `theme [system\|dark\|light]` | Open the theme picker or save a theme from the CLI. |
+| `theme [system\|dark\|light]` | Open the Theme menu or save a theme from the CLI. System follows the terminal's light or dark background. |
 | `run [-- <codex arguments>]` | Launch a local interactive Codex session, resume, or fork through the managed router. Exits with Codex's exit code. |
 | `help`, `--version` | Show CLI help or print the installed version. |
 
@@ -103,6 +132,7 @@ full path; otherwise `codex` is found on `PATH`.
 | A saved account shows Needs sign-in | Sign in again from Add account, using the existing entry and its selected workspace. |
 | A switch says the workspace changed | Reopen the picker or rerun `list` and select the current entry. |
 | Auto-switch view stays pinned | Select **Use automatic selection** or run `coswap auto on`. |
+| The System theme picks the wrong colors | The background is detected once at startup. Detection is skipped under tmux, GNU screen, Windows, and the Linux console, which use Dark. Choose Dark or Light with Ctrl+T or `coswap theme dark`. |
 | Codex reports that no saved account is available | Every eligible account is disabled, needs sign-in, or is at its usage limit. Check Watch and Auto-switch view, or switch to an account that is ready. |
 | Resume cannot find a conversation | Open `coswap run -- resume --all` and check that the CLI is using the Codex home that owns the thread. For a thread using a different provider, use the official CLI for that provider. |
 | The command is missing after installing | Open a new terminal and check that uv's tool directory is on `PATH` (`uv tool update-shell` adds it). |

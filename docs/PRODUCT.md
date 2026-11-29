@@ -19,18 +19,31 @@ synchronized warmups are handled separately.
 ## Main menu
 
 The order is part of the familiar flow. Keep navigation usable with arrow
-keys, Enter, Escape, and the main menu's `q` shortcut.
+keys, Enter and Escape. As in Claude Swap, `q` quits only from the main menu;
+on every other screen and in submenus it goes back like Escape. The dashboard
+shows the accounts panel above the menu (the selected account as a full card
+with usage bars, the others as one-line rows) and a Pinned or Automatic badge
+with the selected and last routed slots. Hotkeys: `s` Switch, `w` Watch, `g`
+Auto-switch view, `f` refresh usage now, and `Ctrl+T` to cycle the theme from
+any screen. Results and errors appear as short notifications.
 
 | Action | Expected behavior |
 | --- | --- |
 | Switch account | List saved entries by slot, email, and workspace. Pin the exact selected entry for the next request in a managed session. Surface an unavailable entry clearly. |
-| Watch accounts | Show five-hour and weekly usage, reported reset times, and account health. Mark unavailable readings, missing individual windows, and stale cached readings separately. Use read-only quota requests. |
+| Watch accounts | Show five-hour and weekly usage, reported reset times, and account health for every account. Mark unavailable readings, missing individual windows, and stale cached readings separately. Use read-only quota requests. Opens as a monitor without a cursor; `s` arms selection, Enter pins the highlighted account and stays on Watch, and Escape disarms before leaving. |
 | Auto-switch view | Show automatic or pinned mode, the selected entry, the last routed entry when known, and relevant availability information. Offer a path back to automatic mode. |
 | Add account | Start browser sign-in for a new account or a selected saved entry. Return to the dashboard after sign-in finishes or is cancelled. |
 | Disable / enable account | Take the selected saved entry out of routing or return it to the pool while preserving its login. Clearing the pin on a disabled entry restores automatic selection. |
-| Remove account | Ask for confirmation using the exact label and workspace. Remove the saved entry from the pool, preserve local history, and clear its pin if selected. |
-| Theme | Preview System, Dark, or Light as the highlight moves. Enter saves the choice. Escape restores the previously saved theme. |
+| Remove account | Ask for confirmation using the exact label and workspace, with Cancel focused first. Remove the saved entry from the pool, preserve local history, and clear its pin if selected. |
+| Theme | Choose System, Dark, or Light; the saved choice is marked. Enter applies and saves it at once, without a preview. `Ctrl+T` cycles System, Dark and Light from any screen and saves each step. System follows the terminal's light or dark background, detected once when the dashboard starts, and falls back to Dark. |
 | Quit | Exit the dashboard and stop its quota polling. Open Codex sessions remain independent of the dashboard. |
+
+While the main menu, Switch account or Watch accounts is shown, the dashboard
+refreshes usage with read-only quota requests every minute so the account
+cards stay current; Auto-switch view re-reads the selection every five
+seconds. Polling stops when the dashboard quits or hands over to browser
+sign-in. A highlighted account stays highlighted when a refresh reorders the
+list.
 
 Treat a saved entry's account identity and selected workspace as its target.
 An email may identify more than one workspace, and a slot is a display
@@ -67,8 +80,8 @@ operable, and:
    An empty pool provides a direct path to Add account.
 2. A switch or removal involving duplicate emails affects only the chosen
    workspace. Cancelling a destructive action leaves the pool unchanged.
-3. Watching usage makes no model request and presents stale or missing quota
-   data accurately.
+3. Watching usage, on Watch or the main menu, makes no model request and
+   presents stale or missing quota data accurately.
 4. An account can change between turns in one managed conversation. An
    eligible fallback can handle a confirmed quota rejection without creating
    a new conversation. A partial response is never replayed across accounts.

@@ -1,6 +1,7 @@
 """Dashboard behavior through Textual's pilot (ports the TypeScript dashboard tests, plus Python-only checks)."""
 from __future__ import annotations
 
+import asyncio
 import re
 import threading
 import time
@@ -9,16 +10,21 @@ from dataclasses import replace
 from typing import AsyncIterator
 
 import pytest
+from rich.text import Text
 from textual.pilot import Pilot
+from textual.widgets import ListView, Static
 
 from codex_swap.backend import BackendError, LoginRequest, Snapshot, Theme
 from codex_swap.model import AccountRef, Operation, Quota, Row, Window, key
 from codex_swap.tui import CodexSwapApp
+from codex_swap.tui.app import UNREADABLE, USAGE_FAILED
+from codex_swap.tui.widgets import AccountItem, AccountList, MenuItem
 
 ROWS = [Row(ref=AccountRef(f"record-{i}", workspace), slot=i + 1, email="same@example.test", workspace=workspace,
             health="Ready", enabled=True) for i, workspace in enumerate(["Personal", "Business"])]
 STATE = Snapshot(accounts=ROWS, selected=ROWS[0], last_routed=None, mode="pinned")
 EMPTY = Snapshot(accounts=[], selected=None, last_routed=None, mode="automatic")
+SWAPPED = replace(STATE, accounts=[replace(ROWS[1], slot=1), replace(ROWS[0], slot=2)])
 
 
 class FixtureBackend:
@@ -54,8 +60,33 @@ class FixtureBackend:
 
 
 def screen(app: CodexSwapApp) -> str:
-    """The text currently on screen, line by line, as the user sees it."""
-    return "\n".join(strip.text.rstrip() for strip in app.screen._compositor.render_strips())
+    """The text on screen, line by line. List rows' left-border glyph (drawn in the background color
+    unless highlighted) is blanked so rows read as the user sees them."""
+    return "\n".join(strip.text.replace("█", " ").rstrip() for strip in app.screen._compositor.render_strips())
+
+
+def toasts(app: CodexSwapApp) -> list[tuple[str, str]]:
+    return [(notification.message, notification.severity) for notification in app._notifications]
+
+
+def messages(app: CodexSwapApp) -> list[str]:
+    return [message for message, _ in toasts(app)]
+
+
+def highlighted(app: CodexSwapApp) -> str:
+    """The highlighted row of the focused list: a menu label, or the account label of a card."""
+    listview = app.focused
+    assert isinstance(listview, ListView), f"no list has focus ({listview!r})"
+    item = listview.highlighted_child
+    if isinstance(item, AccountItem):
+        return item.row.label
+    assert isinstance(item, MenuItem)
+    return str(item.query_one(Static).content)
+
+
+def slots(app: CodexSwapApp) -> list[str]:
+    """Slot numbers of the accounts visible on screen, top to bottom."""
+    return re.findall(r"(\d+)  same@example\.test", screen(app))
 
 
 async def settle(pilot: Pilot) -> None:
@@ -70,9 +101,10 @@ async def settle(pilot: Pilot) -> None:
 
 
 @asynccontextmanager
-async def dashboard(backend: FixtureBackend, view: str = "home", notice: str = "") -> AsyncIterator[tuple[CodexSwapApp, Pilot]]:
+async def dashboard(backend: FixtureBackend, view: str = "home", notice: str = "",
+                    size: tuple[int, int] = (100, 32)) -> AsyncIterator[tuple[CodexSwapApp, Pilot]]:
     app = CodexSwapApp(backend, view, notice)  # type: ignore[arg-type]
-    async with app.run_test(size=(100, 32)) as pilot:
+    async with app.run_test(size=size) as pilot:
         await settle(pilot)
         yield app, pilot
 
@@ -83,29 +115,48 @@ async def press(pilot: Pilot, *keys: str) -> None:
         await settle(pilot)
 
 
+async def wait_until(pilot: Pilot, condition: object) -> None:
+    for _ in range(100):
+        await pilot.pause(0.02)
+        if callable(condition) and condition():
+            return
+    raise AssertionError("condition never held")
+
+
 # Ported from the TypeScript dashboard tests
 
-async def test_main_menu_exposes_all_eight_actions() -> None:
+async def test_main_menu_exposes_all_eight_actions_under_the_accounts_panel() -> None:
     async with dashboard(FixtureBackend()) as (app, _):
         text = screen(app)
-        for title in ["Switch account", "Watch accounts", "Auto-switch view", "Add account",
-                      "Disable / enable account", "Remove account", "Theme", "Quit"]:
+        for title in ["Switch account…", "Watch accounts", "Auto-switch view", "Add account…",
+                      "Disable / enable account…", "Remove account…", "Theme…", "Quit"]:
             assert title in text
-        assert re.search(r"Codex Swap\n2 saved accounts · Pinned\nSelected #1 same@example\.test · Personal\n"
-                         r"Last routed —\n> Switch account", text)
-        assert "↑ ↓ move · Enter select · q quit" in text
+        assert "PINNED   selected #1 · last routed — · 2 accounts" in text
+        assert re.search(r" 1  same@example\.test  \[Personal\]   ● active\n\s+usage unavailable\n", text)
+        assert " 2  same@example.test  [Business]   usage unknown" in text
+        assert re.search(r"\n\s+menu\n", text)
+        assert highlighted(app) == "Switch account…"
+        assert re.search(r"s Switch accounts\s+w Watch\s+q Quit\s+\^t Theme", text)
 
 
-async def test_remove_identifies_the_workspace_and_escape_writes_nothing() -> None:
+async def test_remove_confirms_the_exact_workspace_with_cancel_focused_and_cancelling_writes_nothing() -> None:
     backend = FixtureBackend()
     async with dashboard(backend, "remove") as (app, pilot):
+        assert "menu › remove account" in screen(app)
         await press(pilot, "down", "enter")
+        assert app.view == "confirm"
         assert "Remove #2 same@example.test · Business?" in screen(app)
-        assert "> Cancel" in screen(app)
-        await press(pilot, "escape")
+        assert "Its chats stay in Codex." in screen(app)
+        assert app.focused is not None and app.focused.id == "cancel"
+        await press(pilot, "enter")  # A bare Enter presses Cancel.
+        assert (app.view, backend.actions) == ("remove", [])
+        assert highlighted(app) == " 2  same@example.test  [Business]"
+        for cancel in ("escape", "n", "q"):
+            await press(pilot, "enter")
+            assert app.view == "confirm"
+            await press(pilot, cancel)
+            assert app.view == "remove"
         assert backend.actions == []
-        assert app.view == "remove"
-        assert "> #1 same@example.test · Personal · Ready" in screen(app)
 
 
 @pytest.mark.parametrize(("view", "action"), [("remove", "remove"), ("switch", "switch"), ("toggle", "disable")])
@@ -114,37 +165,41 @@ async def test_remove_switch_and_disable_target_the_exact_selected_entry(view: s
     async with dashboard(backend, view) as (_, pilot):
         await press(pilot, "down", "enter")
         if view == "remove":
-            await press(pilot, "down", "enter")
+            await press(pilot, "y")
         assert backend.actions == [(action, ROWS[1].ref)]
 
 
-async def test_theme_preview_cancels_without_saving() -> None:
-    backend = FixtureBackend()
+async def test_theme_submenu_marks_the_saved_choice_and_moving_does_not_preview() -> None:
+    backend = FixtureBackend(theme="Light")
     async with dashboard(backend, "theme") as (app, pilot):
-        assert app.theme == "ansi-dark"
-        await press(pilot, "down")
-        assert app.theme == "codex-swap-dark"
-        await press(pilot, "down")
         assert app.theme == "codex-swap-light"
+        text = screen(app)
+        assert "menu › theme" in text
+        assert re.search(r"\n\s+system\n\s+dark\n\s+● light\n\s+← back\n", text)
+        await press(pilot, "down", "down")
+        assert (app.theme, backend.actions) == ("codex-swap-light", [])
         await press(pilot, "escape")
-        assert backend.actions == []
-        assert app.theme == "ansi-dark"
-        assert app.view == "home"
+        assert (app.view, app.theme, backend.actions) == ("home", "codex-swap-light", [])
 
 
 async def test_automatic_mode_clears_a_pin() -> None:
     backend = FixtureBackend()
     async with dashboard(backend, "auto") as (app, pilot):
-        assert "> Use automatic selection" in screen(app)
+        assert highlighted(app) == "Use automatic selection"
+        assert "PINNED" in screen(app)
         await press(pilot, "enter")
         assert backend.actions == [("auto", None)]
-        assert "Automatic selection is on." in screen(app)
+        assert ("Automatic selection is on.", "information") in toasts(app)
+        assert app.view == "auto"
 
 
-async def test_watch_labels_missing_quota() -> None:
+async def test_watch_opens_in_monitor_mode_and_labels_missing_quota() -> None:
     async with dashboard(FixtureBackend(), "watch") as (app, _):
-        assert "Quota unavailable" in screen(app)
-        assert "↑ ↓ scroll · Esc back" in screen(app)
+        text = screen(app)
+        assert "watching 2 accounts · updated just now" in text
+        assert re.search(r"2  same@example\.test  \[Business\]\n\s+usage unavailable", text)
+        assert app.focused is None and app.screen.query_one(AccountList).index is None
+        assert re.search(r"s Switch\s+esc Back", text)
 
 
 async def test_add_new_account_returns_a_login_request_without_a_target() -> None:
@@ -156,6 +211,7 @@ async def test_add_new_account_returns_a_login_request_without_a_target() -> Non
 
 async def test_sign_in_again_targets_the_selected_identity() -> None:
     async with dashboard(FixtureBackend(), "add") as (app, pilot):
+        assert "menu › add account" in screen(app)
         assert "Sign in again · #2 same@example.test · Business" in screen(app)
         await pilot.press("down", "down", "enter")
         await pilot.pause()
@@ -166,16 +222,16 @@ async def test_escape_from_add_account_leaves_browser_sign_in_untouched() -> Non
     async with dashboard(FixtureBackend(), "add") as (app, pilot):
         await press(pilot, "escape")
         assert app.is_running
-        assert "> Switch account" in screen(app)
+        assert (app.view, highlighted(app)) == ("home", "Switch account…")
     assert app.return_value is None
 
 
 async def test_an_empty_pool_points_to_add_account() -> None:
     async with dashboard(FixtureBackend(EMPTY), "home") as (app, pilot):
         assert "No saved accounts. Choose Add account." in screen(app)
-        assert "> Add account" in screen(app)
+        assert highlighted(app) == "Add account…"
         await press(pilot, "enter")
-        assert "> Add new account" in screen(app)
+        assert highlighted(app) == "Add new account"
         await press(pilot, "escape", "enter")
         assert app.view == "switch"
         assert "No saved accounts. Choose Add account." in screen(app)
@@ -187,9 +243,11 @@ async def test_watch_marks_stale_readings_missing_windows_and_whole_percent() ->
                                       five_hour=Window(12.6, now + 2 * 3600_000 + 60_000))}
     async with dashboard(FixtureBackend(replace(STATE, quotas=cached)), "watch") as (app, _):
         text = screen(app)
-        assert re.search(r"  5h 13% used · resets in 2h \d+m \(\d\d:\d\d\) \(stale\)", text)
-        assert "  7d Not reported (stale)" in text
-        assert re.search(r"Business · Ready\n\s+Quota unavailable", text)
+        assert re.search(r"● active   · 10m ago\n\s+5h ━━━╸─{26}  13%  resets 2h[^·\n]* · \d\d:\d\d\n"
+                         r"\s+7d ─{30}  usage unknown\n", text)
+        quota = app.quota(ROWS[0])
+        assert quota is not None and now - quota.observed_at > 300_000  # dimmed as stale (see test_widgets)
+        assert re.search(r"2  same@example\.test  \[Business\]\n\s+usage unavailable", text)
 
 
 async def test_a_stale_selection_reloads_the_list_so_the_user_can_choose_again() -> None:
@@ -203,8 +261,9 @@ async def test_a_stale_selection_reloads_the_list_so_the_user_can_choose_again()
     backend.change = change  # type: ignore[method-assign]
     async with dashboard(backend, "switch") as (app, pilot):
         await press(pilot, "enter")
-        assert "The selected account or workspace has changed. Reopen the account list." in screen(app)
-        assert "> #1 same@example.test · Client · Ready" in screen(app)
+        assert ("The selected account or workspace has changed. Reopen the account list.", "error") in toasts(app)
+        assert "[Client]" in screen(app)
+        assert highlighted(app) == "#1 same@example.test · Client"
         assert app.view == "switch"
 
 
@@ -219,27 +278,28 @@ async def test_an_unexpected_failure_shows_a_generic_notice() -> None:
     backend.change = change  # type: ignore[method-assign]
     async with dashboard(backend, "toggle") as (app, pilot):
         await press(pilot, "enter")
-        assert "Could not save the account change." in screen(app)
-        assert "/private/path" not in screen(app)
+        assert ("Could not save the account change.", "error") in toasts(app)
+        assert app.view == "toggle"  # A failure stays in the submenu to choose again.
+        assert "/private/path" not in screen(app) + str(toasts(app))
 
 
-async def test_successful_edits_show_their_notices_and_switch_and_remove_return_home() -> None:
+async def test_successful_edits_show_their_notices_and_return_to_the_menu() -> None:
     backend = FixtureBackend(replace(STATE, accounts=[ROWS[0], replace(ROWS[1], enabled=False, health="Disabled")]))
     async with dashboard(backend, "toggle") as (app, pilot):
-        assert "> #1 same@example.test · Personal · Disable" in screen(app)
-        assert "  #2 same@example.test · Business · Enable" in screen(app)
+        assert highlighted(app) == " 1  same@example.test  [Personal]   → disable"
+        assert " 2  same@example.test  [Business]  (disabled)   → enable" in screen(app)
         await press(pilot, "enter")
-        assert "Account disabled." in screen(app)
-        await press(pilot, "down", "enter")
-        assert "Account enabled." in screen(app)
-        assert app.view == "toggle"
-        await press(pilot, "escape", "enter", "down", "enter")
+        assert messages(app)[-1] == "Account disabled."
+        assert (app.view, highlighted(app)) == ("home", "Switch account…")  # As in Claude Swap.
+        await press(pilot, *["down"] * 4, "enter", "down", "enter")
+        assert messages(app)[-1] == "Account enabled."
         assert app.view == "home"
-        assert "Pinned #2 same@example.test · Business." in screen(app)
-        await press(pilot, "down", "down", "down", "down", "down", "enter", "enter", "down", "enter")
+        await press(pilot, "enter", "down", "enter")
         assert app.view == "home"
-        assert app.index == 0
-        assert "Saved account removed. Its chats are still in Codex." in screen(app)
+        assert messages(app)[-1] == "Pinned #2 same@example.test · Business."
+        await press(pilot, *["down"] * 5, "enter", "enter", "y")
+        assert (app.view, highlighted(app)) == ("home", "Switch account…")
+        assert messages(app)[-1] == "Saved account removed. Its chats are still in Codex."
     assert backend.actions == [("disable", ROWS[0].ref), ("enable", ROWS[1].ref), ("switch", ROWS[1].ref),
                                ("remove", ROWS[0].ref)]
 
@@ -256,14 +316,15 @@ async def test_input_is_ignored_while_saving() -> None:
     async with dashboard(backend, "switch") as (app, pilot):
         await pilot.press("enter")
         await pilot.pause()
-        assert "Saving…" in screen(app)
+        assert "switch to which account? · saving…" in screen(app)
         await pilot.press("escape", "down", "enter")
         await pilot.pause()
         assert app.view == "switch"
         release.set()
         await settle(pilot)
         assert backend.actions == [("switch", ROWS[0].ref)]
-        assert "Pinned #1 same@example.test · Personal." in screen(app)
+        assert "Pinned #1 same@example.test · Personal." in messages(app)
+        assert app.view == "home"
 
 
 async def test_pickers_reread_the_snapshot_when_entered() -> None:
@@ -273,16 +334,22 @@ async def test_pickers_reread_the_snapshot_when_entered() -> None:
         reads = backend.snapshot_reads
         await press(pilot, "enter")
         assert backend.snapshot_reads == reads + 1
-        assert "> #2 same@example.test · Business · Ready" in screen(app)
-        assert "Personal · Ready" not in screen(app)
+        assert highlighted(app) == "#2 same@example.test · Business"
+        assert "Personal" not in screen(app)
 
 
-async def test_q_quits_only_on_home() -> None:
+async def test_q_quits_only_on_the_dashboard_root() -> None:
     async with dashboard(FixtureBackend(), "switch") as (app, pilot):
+        for opened in ("switch", "watch", "auto"):
+            if opened != "switch":
+                await press(pilot, opened[0] if opened == "watch" else "g")
+            assert app.view == opened
+            await press(pilot, "q")
+            assert app.is_running and app.view == "home"
+        await press(pilot, "down", "down", "down", "enter")
+        assert app.view == "add"
         await press(pilot, "q")
-        assert app.is_running
-        assert app.view == "switch"
-        await press(pilot, "escape")
+        assert app.is_running and app.view == "home"
         await pilot.press("q")
         await pilot.pause()
         assert not app.is_running
@@ -291,32 +358,48 @@ async def test_q_quits_only_on_home() -> None:
 
 async def test_quit_from_the_menu_returns_nothing() -> None:
     async with dashboard(FixtureBackend()) as (app, pilot):
-        await pilot.press("up", "enter")
+        await pilot.press("up", "enter")  # The menu wraps from the first entry to Quit.
         await pilot.pause()
         assert not app.is_running
     assert app.return_value is None
 
 
-async def test_theme_enter_saves_and_returns_home() -> None:
+async def test_theme_enter_applies_saves_and_returns_with_a_toast() -> None:
     backend = FixtureBackend(theme="Light")
     async with dashboard(backend) as (app, pilot):
         assert app.theme == "codex-swap-light"
         await press(pilot, "up", "up", "enter")
-        assert "> Light" in screen(app)
-        await press(pilot, "up", "enter")
+        assert (app.view, highlighted(app)) == ("theme", "  system")
+        await press(pilot, "down", "enter")
         assert backend.actions == [("theme", "Dark")]
-        assert app.view == "home"
+        assert (app.view, app.theme) == ("home", "codex-swap-dark")
+        assert ("Theme: dark", "information") in toasts(app)
+        await press(pilot, "up", "up", "enter")
+        assert "● dark" in screen(app)
+
+
+async def test_ctrl_t_cycles_system_dark_light_and_saves_on_every_screen() -> None:
+    backend = FixtureBackend()
+    async with dashboard(backend) as (app, pilot):
+        assert app.theme == "codex-swap-dark"  # System with no detected background
+        await press(pilot, "ctrl+t")
         assert app.theme == "codex-swap-dark"
-        assert "Theme saved." in screen(app)
+        await press(pilot, "w", "ctrl+t")  # Nothing has focus on Watch.
+        assert (app.view, app.theme) == ("watch", "codex-swap-light")
+        await press(pilot, "escape", *["down"] * 5, "enter", "enter", "ctrl+t")
+        assert (app.view, app.theme) == ("confirm", "codex-swap-dark")
+        await press(pilot, "escape")
+        assert backend.actions == [("theme", "Dark"), ("theme", "Light"), ("theme", "System")]
+        assert messages(app)[-3:] == ["Theme: dark", "Theme: light", "Theme: system"]
 
 
-async def test_system_theme_keeps_the_terminals_ansi_colors() -> None:
-    async with dashboard(FixtureBackend(), "theme") as (app, pilot):
-        await press(pilot, "down", "up")
-        assert app.theme == "ansi-dark"
-        colors = {segment.style.color for strip in app.screen._compositor.render_strips() for segment in strip
-                  if segment.style and segment.style.color}
-        assert colors and all(color.triplet is None for color in colors)
+async def test_system_follows_the_detected_background_and_falls_back_to_dark() -> None:
+    for background, expected in ((None, "codex-swap-dark"), ("dark", "codex-swap-dark"), ("light", "codex-swap-light")):
+        app = CodexSwapApp(FixtureBackend(), background=background)  # type: ignore[arg-type]
+        async with app.run_test(size=(100, 32)) as pilot:
+            await settle(pilot)
+            assert app.theme == expected
+            assert app.current_theme.background == ("#faf7f2" if expected.endswith("light") else "#141414")
 
 
 async def test_auto_view_shows_the_reason_and_entries_that_cannot_route() -> None:
@@ -325,11 +408,13 @@ async def test_auto_view_shows_the_reason_and_entries_that_cannot_route() -> Non
                                       reason="Routing to the account with the most quota left."))
     async with dashboard(backend, "auto") as (app, pilot):
         text = screen(app)
-        assert "Last routed #1 same@example.test · Personal" in text
+        assert "AUTOMATIC   selected #1 · last routed #1 · 2 accounts" in text
+        assert "● active   ↳ last routed" in text
         assert "Routing to the account with the most quota left." in text
-        assert "#2 same@example.test · Business · Needs sign-in" in text
-        assert "Personal · Ready" not in text
-        assert "> Automatic selection is on" in text
+        waiting = app.screen.query_one("#waiting", Static).content
+        assert isinstance(waiting, Text)
+        assert waiting.plain == "not ready\n 2  same@example.test  [Business]   re-login needed"
+        assert highlighted(app) == "Automatic selection is on"
         await press(pilot, "enter")
         assert backend.actions == []
 
@@ -338,28 +423,29 @@ async def test_watch_keeps_prior_readings_marked_stale_when_live_usage_is_unavai
     now = time.time() * 1000
     backend = FixtureBackend(live={key(ROWS[0].ref): Quota(observed_at=now, five_hour=Window(41.6), weekly=Window(7))})
     async with dashboard(backend, "watch") as (app, pilot):
-        assert "  5h 42% used\n  7d 7% used\n" in screen(app)
+        assert re.search(r"5h ━+╸?─+  42%\n\s+7d ━*╸?─+   7%\n", screen(app))
+        assert not app.quota(ROWS[0]).unavailable  # type: ignore[union-attr]
         backend.live = {key(ROWS[0].ref): Quota(observed_at=now, unavailable=True)}
-        await press(pilot, "escape", "down", "enter")
+        await press(pilot, "f")
+        kept = app.quota(ROWS[0])
+        assert kept is not None and kept.unavailable and kept.five_hour == Window(41.6)
+        assert re.search(r"5h ━+╸?─+  42%\n\s+7d ━*╸?─+   7%\n", screen(app))
         assert app.view == "watch"
-        assert "  5h 42% used (stale)\n  7d 7% used (stale)\n" in screen(app)
 
 
-async def test_watch_arrows_scroll_without_wrapping() -> None:
+async def test_watch_arrows_scroll_without_a_cursor_or_wrapping() -> None:
     rows = [replace(ROWS[0], ref=AccountRef(f"record-{i}", "Personal"), slot=i + 1) for i in range(12)]
     async with dashboard(FixtureBackend(replace(STATE, accounts=rows)), "watch") as (app, pilot):
-        # 32 rows fit eight entries of three lines each.
-        assert "#1 same@example.test" in screen(app) and "#9 same@example.test" not in screen(app)
+        listview = app.screen.query_one(AccountList)
+        assert slots(app)[0] == "1" and "12" not in slots(app)
         await press(pilot, "up")
-        assert "#1 same@example.test" in screen(app)
-        await press(pilot, "down")
-        assert "#1 same@example.test" not in screen(app) and "#9 same@example.test" in screen(app)
-        await press(pilot, *["down"] * 15)
-        assert "#4 same@example.test" not in screen(app) and "#12 same@example.test" in screen(app)
-        assert app.index == 11
+        assert slots(app)[0] == "1"
+        await press(pilot, *["down"] * 60)
+        assert slots(app)[-1] == "12" and "1" not in slots(app)
+        assert listview.index is None
 
 
-async def test_watch_shows_checking_while_usage_loads_and_a_notice_when_it_fails() -> None:
+async def test_watch_shows_checking_while_usage_loads_and_one_notice_when_it_fails() -> None:
     backend = FixtureBackend()
     release = threading.Event()
 
@@ -368,21 +454,21 @@ async def test_watch_shows_checking_while_usage_loads_and_a_notice_when_it_fails
         raise OSError("network down")
 
     backend.quotas = quotas  # type: ignore[method-assign]
-    async with dashboard(backend) as (app, pilot):
-        await pilot.press("down", "enter")
-        for _ in range(50):
-            await pilot.pause(0.02)
-            if "Checking usage…" in screen(app):
-                break
-        assert "Checking usage…" in screen(app)
+    app = CodexSwapApp(backend, "watch")
+    async with app.run_test(size=(100, 32)) as pilot:
+        await wait_until(pilot, lambda: "checking usage…" in screen(app))
+        assert "watching 2 accounts · checking usage…" in screen(app)
         release.set()
         await settle(pilot)
-        assert "Checking usage…" not in screen(app)
-        assert "Usage refresh unavailable. Cached readings are still shown." in screen(app)
+        assert "checking usage…" not in screen(app)
+        assert (USAGE_FAILED, "error") in toasts(app)
+        await press(pilot, "f")  # The same outage does not add a second notice.
+        assert messages(app).count(USAGE_FAILED) == 1
+        assert "network down" not in str(toasts(app))
 
 
-@pytest.mark.parametrize("leave", ["escape", "ctrl+c"])
-async def test_leaving_watch_or_quitting_stops_polling(leave: str) -> None:
+@pytest.mark.parametrize("leave", ["auto", "ctrl+c", "sign-in"])
+async def test_live_usage_is_cancelled_by_the_auto_view_by_quitting_and_before_sign_in(leave: str) -> None:
     backend = FixtureBackend()
     returned = threading.Event()
 
@@ -395,50 +481,137 @@ async def test_leaving_watch_or_quitting_stops_polling(leave: str) -> None:
     backend.quotas = quotas  # type: ignore[method-assign]
     app = CodexSwapApp(backend, "watch")
     async with app.run_test(size=(100, 32)) as pilot:
-        for _ in range(50):
-            await pilot.pause(0.02)
-            if backend.cancels:
-                break
-        assert backend.cancels and not backend.cancels[0].is_set()
-        await pilot.press(leave)
+        await wait_until(pilot, lambda: bool(backend.cancels))
+        await pilot.press("escape")  # Watch to the dashboard keeps the same refresh running.
+        await pilot.pause()
+        assert app.view == "home" and not backend.cancels[0].is_set()
+        if leave == "sign-in":
+            await pilot.press("down", "down", "down", "enter", "enter")  # Add account… › Add new account
+        else:
+            await pilot.press("g" if leave == "auto" else leave)
         await pilot.pause()
         assert backend.cancels[0].is_set()
         assert returned.wait(1)
-        assert app.is_running == (leave == "escape")
+        assert app.is_running == (leave == "auto")
     assert app._poll_timer is None
+    assert app.return_value == (LoginRequest(None) if leave == "sign-in" else None)
 
 
-async def test_pickers_page_to_the_terminal_height_and_redraw_on_resize() -> None:
+async def test_the_switch_list_scrolls_to_the_cursor_and_redraws_on_resize() -> None:
     rows = [replace(ROWS[0], ref=AccountRef(f"record-{i}", "Personal"), slot=i + 1) for i in range(12)]
-    app = CodexSwapApp(FixtureBackend(replace(STATE, accounts=rows)), "switch")
-    async with app.run_test(size=(100, 12)) as pilot:
-        await settle(pilot)
-        assert re.findall(r"#(\d+) same", screen(app)) == ["1", "2", "3"]
+    async with dashboard(FixtureBackend(replace(STATE, accounts=rows)), "switch", size=(100, 12)) as (app, pilot):
+        assert slots(app)[0] == "1" and "12" not in slots(app)
         await press(pilot, "down", "down", "down", "down")
-        assert re.findall(r"#(\d+) same", screen(app)) == ["5", "6", "7"]
-        assert "> #5 same@example.test" in screen(app)
-        await pilot.resize_terminal(100, 32)
+        assert highlighted(app).startswith("#5 ") and "5" in slots(app) and "1" not in slots(app)
+        await pilot.resize_terminal(100, 60)
         await settle(pilot)
-        assert re.findall(r"#(\d+) same", screen(app)) == [str(slot) for slot in range(1, 13)]
+        assert slots(app) == [str(slot) for slot in range(1, 13)]
 
 
-async def test_watch_and_auto_keep_polling_until_left(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("codex_swap.tui.app.WATCH_SECONDS", 0.05)
+async def test_live_usage_polls_on_dashboard_switch_and_watch_and_auto_reads_only_the_snapshot(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("codex_swap.tui.app.USAGE_SECONDS", 0.05)
     monkeypatch.setattr("codex_swap.tui.app.AUTO_SECONDS", 0.05)
-    for view in ("watch", "auto"):
-        backend = FixtureBackend()
-        async with dashboard(backend, view) as (app, pilot):
+    backend = FixtureBackend()
+    async with dashboard(backend) as (app, pilot):
+        for keys, view in (((), "home"), (("s",), "switch"), (("escape", "w"), "watch"), (("escape", "g"), "auto")):
+            await press(pilot, *keys)
+            assert app.view == view
+            reads, checks = backend.snapshot_reads, len(backend.cancels)
             await pilot.pause(0.4)
             await settle(pilot)
-            assert backend.snapshot_reads >= 4
-            assert len(backend.cancels) >= (3 if view == "watch" else 0)
-            await press(pilot, "escape")
-            reads, checks = backend.snapshot_reads, len(backend.cancels)
-            await pilot.pause(0.3)
-            assert (backend.snapshot_reads, len(backend.cancels)) == (reads, checks)
+            assert backend.snapshot_reads >= reads + 3
+            if view == "auto":
+                assert len(backend.cancels) == checks
+            else:
+                assert len(backend.cancels) >= checks + 3
+    reads, checks = backend.snapshot_reads, len(backend.cancels)
+    await asyncio.sleep(0.3)
+    assert (backend.snapshot_reads, len(backend.cancels)) == (reads, checks)
 
 
-async def test_a_failed_theme_save_stays_on_the_preview() -> None:
+async def test_an_initial_notice_and_an_unreadable_pool_are_shown() -> None:
+    async with dashboard(FixtureBackend(), notice="Signed in as same@example.test.") as (app, _):
+        assert ("Signed in as same@example.test.", "information") in toasts(app)
+    backend = FixtureBackend()
+
+    def snapshot() -> Snapshot:
+        raise OSError("unreadable")
+
+    backend.snapshot = snapshot  # type: ignore[method-assign]
+    async with dashboard(backend) as (app, pilot):
+        assert (UNREADABLE, "error") in toasts(app)
+        assert "No saved accounts. Choose Add account." in screen(app)
+        assert highlighted(app) == "Switch account…"
+        await press(pilot, "f")  # A repeated failure does not repeat the notice.
+        assert messages(app).count(UNREADABLE) == 1
+
+
+# Claude Swap-style navigation
+
+@pytest.mark.parametrize("view", ["watch", "switch"])
+async def test_the_highlight_follows_the_account_not_its_position(view: str) -> None:
+    backend = FixtureBackend()
+    async with dashboard(backend, view) as (app, pilot):
+        if view == "watch":
+            await press(pilot, "s")  # Arm selection: the cursor starts on the selected account.
+        assert highlighted(app) == ROWS[0].label
+        await press(pilot, "down")
+        assert highlighted(app) == ROWS[1].label
+        backend.state = SWAPPED  # Another process reorders the pool before Enter.
+        app.reload()
+        await settle(pilot)
+        assert highlighted(app) == "#1 same@example.test · Business"
+        await press(pilot, "enter")
+        assert backend.actions == [("switch", ROWS[1].ref)]
+        assert app.view == ("watch" if view == "watch" else "home")
+
+
+async def test_account_submenus_keep_the_cursor_on_the_account_across_refreshes() -> None:
+    backend = FixtureBackend()
+    async with dashboard(backend, "toggle") as (app, pilot):
+        await press(pilot, "down")
+        backend.state = SWAPPED
+        app.reload()
+        await settle(pilot)
+        assert highlighted(app) == " 1  same@example.test  [Business]   → disable"
+        await press(pilot, "enter")
+        assert backend.actions == [("disable", ROWS[1].ref)]
+
+
+async def test_watch_arms_selection_with_s_and_escape_disarms_before_leaving() -> None:
+    backend = FixtureBackend(replace(STATE, selected=ROWS[1]))
+    async with dashboard(backend, "watch") as (app, pilot):
+        listview = app.screen.query_one(AccountList)
+        await press(pilot, "enter")  # Inert while only watching.
+        assert backend.actions == [] and listview.index is None
+        await press(pilot, "s")
+        assert highlighted(app) == ROWS[1].label
+        assert "switch to which account? · enter confirm · esc cancel" in screen(app)
+        await press(pilot, "escape")
+        assert (app.view, listview.index, app.focused) == ("watch", None, None)
+        await press(pilot, "s", "up", "enter")
+        assert backend.actions == [("switch", ROWS[0].ref)]
+        assert (app.view, listview.index) == ("watch", None)  # Enter switches and keeps watching.
+        assert "Pinned #1 same@example.test · Personal." in messages(app)
+        await press(pilot, "s", "q")  # q disarms like Escape.
+        assert (app.view, listview.index) == ("watch", None)
+        await press(pilot, "escape")
+        assert app.view == "home"
+
+
+@pytest.mark.parametrize("view", ["switch", "watch", "auto"])
+async def test_screens_opened_from_the_command_line_sit_over_the_dashboard(view: str) -> None:
+    backend = FixtureBackend()
+    async with dashboard(backend, view) as (app, pilot):
+        assert app.view == view and len(app.screen_stack) == 2
+        # Auto-switch view reads only the snapshot, even for the dashboard underneath it.
+        assert len(backend.cancels) == (0 if view == "auto" else 1)
+        await press(pilot, "escape")
+        assert app.is_running and (app.view, highlighted(app)) == ("home", "Switch account…")
+
+
+async def test_a_failed_theme_save_keeps_the_theme_for_the_session_and_says_so() -> None:
     backend = FixtureBackend()
 
     def set_theme(theme: Theme) -> None:
@@ -446,24 +619,17 @@ async def test_a_failed_theme_save_stays_on_the_preview() -> None:
 
     backend.set_theme = set_theme  # type: ignore[method-assign]
     async with dashboard(backend, "theme") as (app, pilot):
-        await press(pilot, "down", "enter")
-        assert app.view == "theme"
-        assert app.theme == "codex-swap-dark"
-        assert "Could not save the theme." in screen(app)
-        await press(pilot, "escape")
-        assert app.theme == "ansi-dark"
+        await press(pilot, "down", "down", "enter")
+        assert (app.view, app.theme) == ("home", "codex-swap-light")
+        assert ("Could not save the theme.", "error") in toasts(app)
+        assert "read-only" not in str(toasts(app))
 
 
-async def test_an_initial_notice_and_an_unreadable_pool_are_shown() -> None:
-    async with dashboard(FixtureBackend(), notice="Signed in as same@example.test.") as (app, _):
-        assert "Signed in as same@example.test." in screen(app)
-    backend = FixtureBackend()
-
-    def snapshot() -> Snapshot:
-        raise OSError("unreadable")
-
-    backend.snapshot = snapshot  # type: ignore[method-assign]
-    async with dashboard(backend) as (app, _):
-        assert "Saved accounts could not be read. Check the Codex account store." in screen(app)
-        assert "No saved accounts. Choose Add account." in screen(app)
-        assert "> Switch account" in screen(app)
+async def test_a_large_pool_on_a_small_terminal_keeps_the_menu_reachable() -> None:
+    rows = [replace(ROWS[0], ref=AccountRef(f"record-{i}", "Personal"), slot=i + 1) for i in range(12)]
+    async with dashboard(FixtureBackend(replace(STATE, accounts=rows)), size=(100, 24)) as (app, pilot):
+        text = screen(app)
+        assert "● active" in text and re.search(r"… \d+ more · w watches every account", text)
+        assert "Switch account…" in text
+        await press(pilot, "up")
+        assert highlighted(app) == "Quit" and "Quit" in screen(app)

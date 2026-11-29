@@ -1,283 +1,627 @@
-"""The Textual dashboard: the eight-action menu, pickers, confirm, theme preview and watcher.
+"""The Textual dashboard: Claude Swap-style screens over the shared Codex account pool.
 
-A port of the TypeScript dashboard. All state lives on the app and one Static redraws from it, so
-labels, paging and notices match the TypeScript screen line for line. Backend calls block,
-so they run in Textual thread workers and hand results back with `call_from_thread`.
+The layout and keys follow Claude Swap's TUI (realiti4/claude-swap, MIT): an accounts panel over a
+nested menu, full-card Switch and Watch screens, the Auto-switch view, a remove confirmation and
+toasts for results. Backend calls block, so they run in Textual thread workers and hand results back
+with `call_from_thread`. Only the newest snapshot read is applied, one edit runs at a time (keys are
+ignored meanwhile), and every list highlight follows its account rather than its position.
 """
 from __future__ import annotations
 
+import asyncio
 import threading
 import time
 from dataclasses import replace
 from functools import partial
-from typing import Any, Callable, Literal
+from typing import Any, Callable, ClassVar, Literal
 
+from rich.text import Text
 from textual import events
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.content import Content
-from textual.theme import Theme as TextualTheme
+from textual.containers import Horizontal, Vertical
+from textual.reactive import reactive
+from textual.screen import ModalScreen, Screen
 from textual.timer import Timer
-from textual.widgets import Static
+from textual.widgets import Button, Footer, ListView, Static
 
 from ..backend import THEMES, Backend, BackendError, LoginRequest, Snapshot, Theme
-from ..format import STALE_MS, window_text
+from ..format import age_text
 from ..model import Operation, Quota, Row, key
+from .appearance import Background
+from .widgets import (DARK_THEME, EMPTY_HINT, LIGHT_THEME, LOADING_TEXT, AccountItem, AccountList, AccountsPanel,
+                      Choices, MenuItem, ModeRow, Palette, compact_row_text, row_name, shown_quota)
 
-View = Literal["home", "switch", "watch", "auto", "add", "toggle", "remove", "confirm", "theme"]
-VIEWS: tuple[View, ...] = ("home", "switch", "watch", "auto", "add", "toggle", "remove", "confirm", "theme")
-MENU: tuple[tuple[str, View | Literal["quit"]], ...] = (
-    ("Switch account", "switch"), ("Watch accounts", "watch"), ("Auto-switch view", "auto"),
-    ("Add account", "add"), ("Disable / enable account", "toggle"), ("Remove account", "remove"),
-    ("Theme", "theme"), ("Quit", "quit"),
+View = Literal["home", "switch", "watch", "auto", "add", "toggle", "remove", "theme"]
+VIEWS: tuple[View, ...] = ("home", "switch", "watch", "auto", "add", "toggle", "remove", "theme")
+MENU_VIEWS = ("home", "add", "toggle", "remove", "theme")
+ACCOUNT_MENUS = ("add", "toggle", "remove")
+Polling = Literal["usage", "snapshot"]
+
+# The eight actions; "…" marks the ones that ask more.
+ROOT_MENU: tuple[tuple[str, str], ...] = (
+    ("Switch account…", "switch"), ("Watch accounts", "watch"), ("Auto-switch view", "auto"),
+    ("Add account…", "add"), ("Disable / enable account…", "toggle"), ("Remove account…", "remove"),
+    ("Theme…", "theme"), ("Quit", "quit"),
 )
-TITLES = {view: label for label, view in MENU if view != "quit"}
 ADD_INDEX = 3
-ACCOUNT_VIEWS = ("switch", "toggle", "remove", "add")
-WATCH_SECONDS, AUTO_SECONDS = 60, 5
+CRUMBS = {"home": "menu", "add": "add account", "toggle": "disable / enable", "remove": "remove account",
+          "theme": "theme"}
+BACK = "← back"
+USAGE_SECONDS, AUTO_SECONDS = 60, 5
 CHANGE_NOTICES = {"auto": "Automatic selection is on.", "remove": "Saved account removed. Its chats are still in Codex.",
                   "enable": "Account enabled.", "disable": "Account disabled."}
-EMPTY_HINT = "No saved accounts. Choose Add account."
-# System keeps the terminal's own ANSI colors; Dark and Light use the TypeScript palette.
-THEME_NAMES: dict[Theme, str] = {"System": "ansi-dark", "Dark": "codex-swap-dark", "Light": "codex-swap-light"}
-CUSTOM_THEMES = (
-    TextualTheme(name="codex-swap-dark", primary="#7dd3fc", accent="#7dd3fc", foreground="#e2e8f0",
-                 background="#101820", dark=True),
-    TextualTheme(name="codex-swap-light", primary="#164c90", accent="#164c90", foreground="#162333",
-                 background="#f0f4f8", dark=False),
-)
+CHANGE_FAILED = "Could not save the account change."
+UNREADABLE = "Saved accounts could not be read. Check the Codex account store."
+USAGE_FAILED = "Usage refresh unavailable. Cached readings are still shown."
+THEME_FAILED = "Could not save the theme."
+SAVING = " · saving…"
+
+
+class CodexScreen(Screen):
+    """A dashboard screen: names the polling it wants and redraws when the app's state changes."""
+
+    POLL: ClassVar[Polling | None] = None
+    view: str = ""
+
+    @property
+    def codex(self) -> CodexSwapApp:
+        return self.app  # type: ignore[return-value]
+
+    def on_screen_resume(self) -> None:
+        if self.app.screen is self:
+            self.codex.set_polling(self.POLL)
+
+
+class DashboardScreen(CodexScreen):
+    """The accounts panel over the menu. The arrows drive the menu; submenus nest with breadcrumbs."""
+
+    POLL = "usage"
+    BINDINGS = [
+        Binding("s", "app.open('switch')", "Switch accounts"),
+        Binding("w", "app.open('watch')", "Watch"),
+        Binding("escape", "menu_back", "Back"),
+        # q goes back in a submenu and quits only at the root (check_action picks one).
+        Binding("left,q", "menu_back", "Back", show=False),
+        Binding("q", "quit_app", "Quit"),
+        Binding("g", "app.open('auto')", "Auto view", show=False),
+        Binding("f", "app.refresh_usage", "Refresh usage", show=False),
+        Binding("j", "cursor_down", show=False),
+        Binding("k", "cursor_up", show=False),
+    ]
+
+    def __init__(self, menu: str = "home") -> None:
+        super().__init__()
+        self._stack: list[str] = ["home"] if menu == "home" else ["home", menu]
+        self._shown: list[tuple[str, str, object]] = []
+        self._first_load_seen = False
+        self._lock = asyncio.Lock()
+
+    @property  # type: ignore[override]
+    def view(self) -> str:
+        return self._stack[-1]
+
+    def compose(self) -> ComposeResult:
+        yield ModeRow()
+        yield AccountsPanel(id="accounts-panel")
+        yield Static("", id="menu-title", markup=False)
+        yield Choices(id="menu")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.query_one("#menu", Choices).focus()
+        self.watch(self.app, "revision", self._redraw)
+
+    async def _redraw(self, _revision: int = 0) -> None:
+        app = self.codex
+        self.query_one(ModeRow).show(app.snapshot)
+        self.query_one(AccountsPanel).refresh(layout=True)
+        self._update_title()
+        await self._render_menu()
+        if not self._first_load_seen and not app.loading:
+            self._first_load_seen = True
+            # An empty pool starts on Add account, the only action that can help.
+            if app.snapshot is not None and not app.snapshot.accounts and self.view == "home":
+                self.query_one("#menu", Choices).index = ADD_INDEX
+
+    def _update_title(self) -> None:
+        crumbs = " › ".join(CRUMBS[view] for view in self._stack)
+        self.query_one("#menu-title", Static).update(crumbs + self.codex.saving_note)
+
+    def _entries(self) -> list[tuple[str, str, object]]:
+        app, view = self.codex, self.view
+        if view == "home":
+            return [(label, "menu", target) for label, target in ROOT_MENU]
+        rows = app.accounts
+        if view == "add":
+            entries: list[tuple[str, str, object]] = [("Add new account", "add", None)]
+            entries += [(f"Sign in again · {row.label}", "add", row) for row in rows]
+        elif view == "toggle":
+            entries = [(f"{row_name(row)}{'' if row.enabled else '  (disabled)'}"
+                        f"   → {'disable' if row.enabled else 'enable'}", "toggle", row) for row in rows]
+        elif view == "remove":
+            entries = [(row_name(row), "remove", row) for row in rows]
+        else:
+            entries = [(f"{'●' if theme == app.theme_choice else ' '} {theme.lower()}", "theme", theme)
+                       for theme in THEMES]
+        return [*entries, (BACK, "back", None)]
+
+    async def _render_menu(self, index: int | None = None) -> None:
+        """Rebuild the menu when its entries change, keeping the cursor on the same entry (or `index`)."""
+        async with self._lock:
+            entries = self._entries()
+            menu = self.query_one("#menu", Choices)
+            if index is None and entries == self._shown:
+                return
+            current = menu.highlighted_child
+            kept = current.ident if isinstance(current, MenuItem) else None
+            previous = menu.index
+            await menu.clear()
+            items = [MenuItem(label, kind, target, muted=kind == "back") for label, kind, target in entries]
+            await menu.extend(items)
+            self._shown = entries
+            idents = [item.ident for item in items]
+            if index is not None:
+                menu.index = index
+            elif kept in idents:
+                menu.index = idents.index(kept)
+            else:
+                menu.index = min(previous or 0, len(items) - 1)
+
+    async def _open(self, view: str) -> None:
+        self._stack.append(view)
+        self.refresh_bindings()
+        self._update_title()
+        if view in ACCOUNT_MENUS:
+            self.codex.reload()  # Pickers act on the current pool, which may have changed.
+        await self._render_menu(index=0)
+
+    async def _back(self) -> None:
+        if len(self._stack) > 1:
+            self._stack.pop()
+            self.refresh_bindings()
+            self._update_title()
+            await self._render_menu(index=0)
+
+    async def back_to_root(self) -> None:
+        del self._stack[1:]
+        self.refresh_bindings()
+        self._update_title()
+        await self._render_menu(index=0)
+
+    async def on_list_view_selected(self, event: ListView.Selected) -> None:
+        item, app = event.item, self.codex
+        if not isinstance(item, MenuItem):
+            return
+        target: Any = item.target
+        if item.kind == "back":
+            await self._back()
+        elif item.kind == "menu":
+            if target == "quit":
+                app.quit_app()
+            elif target in SCREEN_TYPES:
+                app.action_open(target)
+            else:
+                await self._open(target)
+        elif item.kind == "add":
+            app.sign_in(target)
+        elif item.kind == "toggle":
+            # Back to the root once saved, as in Claude Swap; a failure stays here to choose again.
+            app.change("disable" if target.enabled else "enable", target, on_done=self._back)
+        elif item.kind == "remove":
+            app.push_screen(RemoveConfirm(target), partial(self._confirmed, target))
+        elif item.kind == "theme":
+            app.choose_theme(target)
+            await self._back()
+
+    def _confirmed(self, row: Row, confirmed: bool | None) -> None:
+        if confirmed:
+            self.codex.change("remove", row, on_done=self.back_to_root)
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action == "quit_app":
+            return len(self._stack) == 1
+        if action == "menu_back":
+            return len(self._stack) > 1
+        return True
+
+    def action_quit_app(self) -> None:
+        self.codex.quit_app()
+
+    async def action_menu_back(self) -> None:
+        await self._back()
+
+    def action_cursor_down(self) -> None:
+        self.query_one("#menu", Choices).action_cursor_down()
+
+    def action_cursor_up(self) -> None:
+        self.query_one("#menu", Choices).action_cursor_up()
+
+
+def _list_note(app: CodexSwapApp) -> str:
+    return LOADING_TEXT if app.loading else "" if app.accounts else EMPTY_HINT
+
+
+class SwitchScreen(CodexScreen):
+    """Every account full-size; Enter pins the highlighted one and returns to the dashboard."""
+
+    POLL = "usage"
+    view = "switch"
+    BINDINGS = [
+        # Priority, so the footer shows it; the list's own Enter would otherwise take it.
+        Binding("enter", "choose", "Switch", priority=True),
+        Binding("escape,q", "back", "Back"),
+        Binding("j", "cursor_down", show=False),
+        Binding("k", "cursor_up", show=False),
+    ]
+
+    def compose(self) -> ComposeResult:
+        yield Static("", id="list-title", markup=False)
+        yield Static("", id="list-note", markup=False)
+        yield AccountList(id="accounts")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.query_one(AccountList).focus()
+        self.watch(self.app, "revision", self._redraw)
+        self.codex.reload()  # Pickers act on the current pool, which may have changed.
+
+    async def _redraw(self, _revision: int = 0) -> None:
+        app = self.codex
+        self.query_one("#list-title", Static).update("switch to which account?" + app.saving_note)
+        note = self.query_one("#list-note", Static)
+        note.update(_list_note(app))
+        note.display = bool(_list_note(app))
+        await self.query_one(AccountList).show(app.accounts, armed=True, home=app.selected_key)
+
+    def action_choose(self) -> None:
+        item = self.query_one(AccountList).highlighted_child
+        if isinstance(item, AccountItem):
+            # Leave only once the pin is saved; a failure keeps the list here to choose again.
+            self.codex.change("switch", item.row, on_done=self._switched)
+
+    def _switched(self) -> None:
+        if self.app.screen is self:
+            self.app.pop_screen()
+
+    def action_back(self) -> None:
+        self.app.pop_screen()
+
+    def action_cursor_down(self) -> None:
+        self.query_one(AccountList).action_cursor_down()
+
+    def action_cursor_up(self) -> None:
+        self.query_one(AccountList).action_cursor_up()
+
+
+class WatchScreen(CodexScreen):
+    """A live monitor of every account, hands-off by default.
+
+    `s` arms selection (the cursor appears on the selected account); Enter then pins the highlighted
+    account and stays here. Escape first disarms, then leaves.
+    """
+
+    POLL = "usage"
+    AUTO_FOCUS = ""  # Monitor mode has no cursor, so nothing takes focus.
+    SELECT_TITLE = "switch to which account? · enter confirm · esc cancel"
+    BINDINGS = [
+        Binding("s", "toggle_select", "Switch"),
+        Binding("enter", "choose", "Confirm", priority=True),
+        Binding("f", "app.refresh_usage", "Refresh", show=False),
+        Binding("escape,q", "back", "Back"),
+        Binding("down,j", "nav_down", show=False),
+        Binding("up,k", "nav_up", show=False),
+    ]
+
+    view = "watch"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.selecting = False
+
+    def compose(self) -> ComposeResult:
+        yield Static("", id="list-title", markup=False)
+        yield Static("", id="list-note", markup=False)
+        yield AccountList(id="accounts")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.watch(self.app, "revision", self._redraw)
+        # Keep "updated 1m ago" current between refreshes.
+        self.set_interval(15, self._update_title)
+        self.codex.reload()
+
+    async def _redraw(self, _revision: int = 0) -> None:
+        app = self.codex
+        self._update_title()
+        note = self.query_one("#list-note", Static)
+        note.update(_list_note(app))
+        note.display = bool(_list_note(app))
+        await self.query_one(AccountList).show(app.accounts, armed=self.selecting, home=app.selected_key)
+
+    def _update_title(self) -> None:
+        app = self.codex
+        if self.selecting:
+            title = self.SELECT_TITLE
+        else:
+            count = len(app.accounts)
+            parts = [f"watching {count} account{'' if count == 1 else 's'}"]
+            if app.usage_at is not None:
+                parts.append(f"updated {age_text(app.usage_at * 1000)}")
+            if app.checking:
+                parts.append("checking usage…")
+            title = " · ".join(parts)
+        self.query_one("#list-title", Static).update(title + app.saving_note)
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action == "choose" and not self.selecting:
+            return False  # Hidden and inert until selection is armed.
+        return True
+
+    def _set_selecting(self, on: bool) -> None:
+        self.selecting = on
+        listview = self.query_one(AccountList)
+        if on:
+            keys = [key(row.ref) for row in self.codex.accounts]
+            home = self.codex.selected_key
+            listview.index = keys.index(home) if home in keys else 0 if keys else None
+            listview.focus()
+        else:
+            listview.index = None
+            self.set_focus(None)
+        self._update_title()
+        self.refresh_bindings()
+
+    def action_toggle_select(self) -> None:
+        self._set_selecting(not self.selecting)
+
+    def action_choose(self) -> None:
+        item = self.query_one(AccountList).highlighted_child
+        if self.selecting and isinstance(item, AccountItem):
+            self._set_selecting(False)  # Stay here and keep watching.
+            self.codex.change("switch", item.row)
+
+    def action_back(self) -> None:
+        if self.selecting:
+            self._set_selecting(False)
+        else:
+            self.app.pop_screen()
+
+    def action_nav_down(self) -> None:
+        listview = self.query_one(AccountList)
+        if self.selecting:
+            listview.action_cursor_down()
+        else:
+            listview.scroll_down(animate=False)
+
+    def action_nav_up(self) -> None:
+        listview = self.query_one(AccountList)
+        if self.selecting:
+            listview.action_cursor_up()
+        else:
+            listview.scroll_up(animate=False)
+
+
+class AutoScreen(CodexScreen):
+    """The selected account's card, the mode, the router's reason, the entries that cannot route now and
+    the way back to automatic selection. The snapshot is re-read every five seconds."""
+
+    POLL = "snapshot"
+    view = "auto"
+    BINDINGS = [Binding("escape,q", "back", "Back")]
+
+    def compose(self) -> ComposeResult:
+        yield AccountsPanel(compact=False, id="auto-active-panel")
+        with Vertical(id="auto-top"):
+            yield ModeRow()
+            yield Static("", id="auto-reason", markup=False)
+            yield Static("", id="waiting")
+        yield Choices(id="auto-menu")
+        yield Footer()
+
+    async def on_mount(self) -> None:
+        menu = self.query_one("#auto-menu", Choices)
+        await menu.extend([MenuItem(self._choice(), "auto")])
+        menu.index = 0
+        menu.focus()
+        self.watch(self.app, "revision", self._redraw)
+
+    def _choice(self) -> str:
+        snapshot = self.codex.snapshot
+        return "Use automatic selection" if snapshot is not None and snapshot.mode == "pinned" \
+            else "Automatic selection is on"
+
+    def _redraw(self, _revision: int = 0) -> None:
+        app = self.codex
+        snapshot = app.snapshot
+        self.query_one(AccountsPanel).refresh(layout=True)
+        self.query_one(ModeRow).show(snapshot, app.saving_note)
+        reason = self.query_one("#auto-reason", Static)
+        reason.update(snapshot.reason if snapshot is not None else "")
+        reason.display = bool(snapshot is not None and snapshot.reason)
+        self.query_one("#waiting", Static).update(self._waiting_text())
+        for item in self.query(MenuItem):
+            item.set_label(self._choice())
+
+    def _waiting_text(self) -> Text:
+        app = self.codex
+        palette = Palette.from_theme(app.current_theme)
+        waiting = [row for row in app.accounts if row.health != "Ready"]
+        if not app.accounts:
+            return Text()
+        if not waiting:
+            return Text("every account is ready to route", style=palette.muted)
+        text = Text("not ready", style=palette.muted, no_wrap=True, overflow="ellipsis")
+        width = self.query_one("#waiting", Static).size.width or None
+        for row in waiting:
+            text.append("\n")
+            text.append(compact_row_text(row, app.quota(row), palette=palette, width=width))
+        return text
+
+    def on_list_view_selected(self, event: ListView.Selected) -> None:
+        snapshot = self.codex.snapshot
+        if snapshot is not None and snapshot.mode == "pinned":
+            self.codex.change("auto", None)
+
+    def action_back(self) -> None:
+        self.app.pop_screen()
+
+
+class RemoveConfirm(ModalScreen[bool]):
+    """Confirms a removal with the exact label and workspace. Cancel has focus first."""
+
+    AUTO_FOCUS = "#cancel"
+    view = "confirm"
+    BINDINGS = [
+        Binding("y", "confirm", show=False),
+        Binding("n,escape,q", "cancel", show=False),
+        Binding("left", "app.focus_previous", show=False),
+        Binding("right", "app.focus_next", show=False),
+    ]
+
+    def __init__(self, row: Row) -> None:
+        super().__init__()
+        self.row = row
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="modal-box"):
+            yield Static(f"Remove {self.row.label}?", classes="modal-title", markup=False)
+            yield Static("Its chats stay in Codex.", classes="modal-body", markup=False)
+            with Horizontal(classes="modal-buttons"):
+                yield Button("Cancel", id="cancel")
+                yield Button("Remove", id="remove")
+            yield Static("← → · enter  ·  y remove  ·  n / esc cancel", classes="modal-hint", markup=False)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(event.button.id == "remove")
+
+    def action_confirm(self) -> None:
+        self.dismiss(True)
+
+    def action_cancel(self) -> None:
+        self.dismiss(False)
+
+
+SCREEN_TYPES: dict[str, type[CodexScreen]] = {"switch": SwitchScreen, "watch": WatchScreen, "auto": AutoScreen}
 
 
 class CodexSwapApp(App[LoginRequest]):
     """Runs until Quit (returns None) or a sign-in choice (returns the LoginRequest)."""
 
-    CSS = """
-    Screen { overflow: hidden; }
-    #view { width: 100%; height: auto; text-wrap: nowrap; text-overflow: ellipsis; }
-    """
+    CSS_PATH = "codex_swap.tcss"
     ENABLE_COMMAND_PALETTE = False
-    # Like Ink, Ctrl+C quits from any view.
-    BINDINGS = [Binding("ctrl+c", "quit", show=False, priority=True)]
+    BINDINGS = [
+        # Ctrl+C quits from any view, as in the Ink dashboard.
+        Binding("ctrl+c", "quit", show=False, priority=True),
+        # Priority, so it also reaches the confirmation modal, which hides the app's other bindings.
+        Binding("ctrl+t", "cycle_theme", "Theme", priority=True),
+    ]
+    # Bumped whenever something on screen may change; every screen redraws from the app's state.
+    revision: reactive[int] = reactive(0)
 
-    def __init__(self, backend: Backend, initial_view: View = "home", notice: str = "") -> None:
+    def __init__(self, backend: Backend, initial_view: View = "home", notice: str = "", *,
+                 theme: Theme | None = None, background: Background | None = None) -> None:
         super().__init__()
         if initial_view not in VIEWS:
             raise ValueError(f"Unknown dashboard view: {initial_view}")
         self.backend = backend
-        self.view: View = initial_view
-        self.index = 0
+        self.initial_view: View = initial_view
+        self.notice = notice
+        self.background = background
+        self.theme_choice: Theme = theme if theme in THEMES else "System"
+        self._theme_settled = theme in THEMES
         self.snapshot: Snapshot | None = None
         self.live_quotas: dict[str, Quota] = {}
-        self.saved_theme: Theme = "System"
-        self.preview: Theme | None = None
-        self.target: Row | None = None
-        self.notice = notice
         self.loading = True
         self.checking = False
         self.busy = False
+        self.usage_at: float | None = None
         self._generation = 0
+        self._read_failing = False
+        self._usage_failing = False
+        self._mounted = False
+        self._poll_mode: Polling | None = None
         self._cancel: threading.Event | None = None
         self._poll_timer: Timer | None = None
         self._querying = False
+        self._theme_lock = threading.Lock()
+        self._theme_generation = 0
 
-    def compose(self) -> ComposeResult:
-        yield Static(id="view")
+    def get_default_screen(self) -> Screen:
+        return DashboardScreen(self.initial_view if self.initial_view in MENU_VIEWS else "home")
 
     def on_mount(self) -> None:
-        for theme in CUSTOM_THEMES:
-            self.register_theme(theme)
+        self.register_theme(DARK_THEME)
+        self.register_theme(LIGHT_THEME)
+        self.theme = self._resolved_theme()
+        if self.notice:
+            self.notify(self.notice, markup=False)
+        if self.initial_view in SCREEN_TYPES:
+            # Stacked over the dashboard, so Escape lands there rather than exiting.
+            self.push_screen(SCREEN_TYPES[self.initial_view]())
+        if not self._theme_settled:
+            self.run_worker(self._load_theme, thread=True)
         self.reload()
-        self.run_worker(self._load_theme, thread=True)
-        if self.view in ("watch", "auto"):
-            self._start_polling()
-        self._draw()
-
-    def on_resize(self, event: events.Resize) -> None:
-        # Textual's own handler records the new size after this one, so redraw once it has.
-        self.call_next(self._draw)
+        # Polling starts only now, from the screen on top, so `coswap auto` never begins a usage
+        # cycle for the dashboard underneath it.
+        self._mounted = True
+        self.set_polling(getattr(self.screen, "POLL", None))
 
     def on_unmount(self) -> None:
         self._stop_polling()
 
-    async def action_quit(self) -> None:
-        self._quit()
+    async def on_event(self, event: events.Event) -> None:
+        # Input is ignored while an edit saves; Ctrl+C still quits and Ctrl+T still changes the theme.
+        if self.busy and isinstance(event, events.Key) and event.key not in ("ctrl+c", "ctrl+t"):
+            return
+        await super().on_event(event)
 
-    # Navigation and input
+    # State the screens read
 
-    def _quit(self, result: LoginRequest | None = None) -> None:
+    @property
+    def view(self) -> str:
+        """The current screen or dashboard menu ("home", "add", …, "switch", "watch", "auto", "confirm")."""
+        return getattr(self.screen, "view", "") or "home"
+
+    @property
+    def accounts(self) -> list[Row]:
+        return self.snapshot.accounts if self.snapshot is not None else []
+
+    @property
+    def selected_key(self) -> str | None:
+        selected = self.snapshot.selected if self.snapshot is not None else None
+        return key(selected.ref) if selected is not None else None
+
+    @property
+    def saving_note(self) -> str:
+        return SAVING if self.busy else ""
+
+    def quota(self, row: Row) -> Quota | None:
+        """The reading a card shows: live usage merged over the cached quota."""
+        cached = self.snapshot.quotas.get(key(row.ref)) if self.snapshot is not None else None
+        return shown_quota(self.live_quotas.get(key(row.ref)), cached)
+
+    def _touch(self) -> None:
+        self.revision += 1
+
+    # Navigation
+
+    def action_open(self, view: str) -> None:
+        screen_type = SCREEN_TYPES[view]
+        if not isinstance(self.screen, screen_type):
+            self.push_screen(screen_type())
+
+    def quit_app(self, result: LoginRequest | None = None) -> None:
+        """Every exit stops polling first, including the hand-off to sign-in."""
         self._stop_polling()
         self.exit(result)
 
-    def _set_view(self, view: View) -> None:
-        """Change view, restarting polling the way the TypeScript effect does."""
-        if view == self.view:
-            return
-        self._stop_polling()
-        self.view = view
-        if view in ("watch", "auto"):
-            self._start_polling()
+    async def action_quit(self) -> None:
+        self.quit_app()
 
-    def _go(self, view: View, index: int = 0) -> None:
-        self.index = index
-        self.preview = THEMES[index] if view == "theme" else None
-        self.target = None
-        self._set_view(view)
-        self.notice = ""
-        # Pickers act on the current pool, which may have changed since the last read.
-        if view in ACCOUNT_VIEWS:
-            self.reload()
-
-    def on_key(self, event: events.Key) -> None:
-        if self.busy:
-            return
-        name = event.key
-        if name == "escape":
-            if self.view == "confirm":
-                self._go("remove")
-            elif self.view != "home":
-                self._go("home")
-        elif self.view == "home" and name == "q":
-            self._quit()
-        elif self.view == "watch" and name in ("up", "down"):
-            step = 1 if name == "down" else -1
-            self.index = max(0, min(self.index + step, len(self._accounts()) - 1))
-        elif name in ("up", "down"):
-            choices = self._choices()
-            if choices:
-                step = 1 if name == "down" else len(choices) - 1
-                self.index = (self._selected(choices) + step) % len(choices)
-                if self.view == "theme":
-                    self.preview = THEMES[self.index]
-        elif name == "enter" and self._choices():
-            self._choose(self._selected(self._choices()))
-        self._draw()
-
-    def _choose(self, selected: int) -> None:
-        """Act on Enter for the highlighted choice."""
-        accounts = self._accounts()
-        if self.view == "home":
-            destination = MENU[selected][1]
-            if destination == "quit":
-                self._quit()
-            else:
-                self._go(destination, THEMES.index(self.saved_theme) if destination == "theme" else 0)
-        elif self.view == "theme":
-            self.busy = True
-            self.run_worker(partial(self._save_theme, THEMES[selected]), thread=True)
-        elif self.view == "auto":
-            if self.snapshot is not None and self.snapshot.mode == "pinned":
-                self._change("auto", None)
-        elif self.view == "add":
-            self._quit(LoginRequest(None if selected == 0 else accounts[selected - 1].ref))
-        elif self.view == "confirm":
-            if selected == 0:
-                self._go("remove")
-            elif self.target is not None:
-                self._change("remove", self.target)
-        elif selected < len(accounts):
-            row = accounts[selected]
-            if self.view == "switch":
-                self._change("switch", row)
-            elif self.view == "toggle":
-                self._change("disable" if row.enabled else "enable", row)
-            elif self.view == "remove":
-                self.target, self.index, self.notice = row, 0, ""
-                self._set_view("confirm")
-
-    # Rendering
-
-    def _accounts(self) -> list[Row]:
-        return self.snapshot.accounts if self.snapshot is not None else []
-
-    def _choices(self) -> list[str]:
-        accounts = self._accounts()
-        if self.view == "home":
-            return [label for label, _ in MENU]
-        if self.view == "auto":
-            automatic = self.snapshot is not None and self.snapshot.mode == "automatic"
-            return ["Automatic selection is on" if automatic else "Use automatic selection"]
-        if self.view == "theme":
-            return list(THEMES)
-        if self.view == "confirm":
-            return ["Cancel", "Remove saved account"]
-        if self.view == "add":
-            return ["Add new account", *(f"Sign in again · {row.label}" for row in accounts)]
-        if self.view == "watch":
-            return []
-        if self.view == "toggle":
-            return [f"{row.label} · {'Disable' if row.enabled else 'Enable'}" for row in accounts]
-        return [f"{row.label} · {row.health}" for row in accounts]
-
-    def _selected(self, choices: list[str]) -> int:
-        return max(0, min(self.index, len(choices) - 1))
-
-    def _draw(self) -> None:
-        self.theme = THEME_NAMES[self.preview or self.saved_theme]
-        self.query_one("#view", Static).update(Content("\n").join(self._lines()))
-
-    def _lines(self) -> list[Content]:
-        height = self.size.height or 24
-        snapshot, accounts, choices = self.snapshot, self._accounts(), self._choices()
-        lines = [Content.styled("Codex Swap" if self.view == "home" else TITLES.get(self.view, "Remove account"),
-                                "bold $accent")]
-        mode = "Pinned" if snapshot is not None and snapshot.mode == "pinned" else "Automatic"
-        lines.append(Content(f"{len(accounts)} saved {'account' if len(accounts) == 1 else 'accounts'} · {mode}"))
-        if self.view in ("home", "auto"):
-            selected = snapshot.selected if snapshot is not None else None
-            routed = snapshot.last_routed if snapshot is not None else None
-            lines.append(Content(f"Selected {selected.label if selected else '—'}"))
-            lines.append(Content(f"Last routed {routed.label if routed else '—'}"))
-        if self.view == "auto":
-            if snapshot is not None and snapshot.reason:
-                lines.append(Content.styled(snapshot.reason, "dim"))
-            waiting = [row for row in accounts if row.health != "Ready"][:max(1, height - 10)]
-            lines.extend(Content(f"{row.label} · {row.health}") for row in waiting)
-        if self.view == "confirm" and self.target is not None:
-            lines.append(Content(f"Remove {self.target.label}?"))
-        if self.loading:
-            lines.append(Content.styled("Reading saved accounts…", "dim"))
-        if not self.loading and not accounts and (self.view == "home" or not choices):
-            lines.append(Content(EMPTY_HINT))
-        if self.view == "watch":
-            if self.checking:
-                lines.append(Content.styled("Checking usage…", "dim"))
-            lines.extend(self._watch_lines(accounts, height))
-        else:
-            selected_index = self._selected(choices)
-            page = max(3, height - 9)
-            start = max(0, min(selected_index, max(0, len(choices) - page)))
-            for position, choice in enumerate(choices[start:start + page], start):
-                lines.append(Content.styled(f"> {choice}", "bold $accent") if position == selected_index
-                             else Content(f"  {choice}"))
-        if self.notice:
-            lines.append(Content.styled(self.notice, "$accent" if self.busy else ""))
-        watch = self.view == "watch"
-        hint = "Esc back" if watch else "Enter select · " + ("q quit" if self.view == "home" else "Esc back")
-        lines.append(Content.styled(f"↑ ↓ {'scroll' if watch else 'move'} · {hint}", "dim"))
-        return lines
-
-    def _watch_lines(self, accounts: list[Row], height: int) -> list[Content]:
-        """Three lines per entry: label and health, then the five-hour and weekly windows."""
-        page = max(1, (height - 6) // 3)
-        start = max(0, min(self.index, max(0, len(accounts) - page)))
-        cached_quotas = self.snapshot.quotas if self.snapshot is not None else {}
-        now = time.time() * 1000
-        lines = []
-        for row in accounts[start:start + page]:
-            live, cached = self.live_quotas.get(key(row.ref)), cached_quotas.get(key(row.ref))
-            if live is not None and live.unavailable and not live.five_hour and not live.weekly and cached:
-                quota: Quota | None = replace(cached, unavailable=True)
-            else:
-                quota = live if live is not None else cached
-            lines.append(Content(f"{row.label} · {row.health}"))
-            if quota is None or (quota.unavailable and not quota.five_hour and not quota.weekly):
-                lines += [Content("  Quota unavailable"), Content("  ")]
-                continue
-            stale = quota.unavailable or now - quota.observed_at > STALE_MS
-            mark = " (stale)" if stale else ""
-            lines.append(Content(f"  5h {window_text(quota.five_hour, now)}{mark}"))
-            lines.append(Content(f"  7d {window_text(quota.weekly, now)}{mark}"))
-        return lines
+    def sign_in(self, row: Row | None) -> None:
+        """Leave so the CLI can run browser sign-in in the plain terminal, then relaunch the dashboard."""
+        self.quit_app(LoginRequest(row.ref if row is not None else None))
 
     # Worker plumbing: bodies run in threads, callbacks run on the event loop.
 
@@ -310,15 +654,55 @@ class CodexSwapApp(App[LoginRequest]):
         if generation != self._generation:
             return
         if snapshot is None:
-            self.notice = "Saved accounts could not be read. Check the Codex account store."
+            if not self._read_failing:
+                self.notify(UNREADABLE, severity="error", markup=False)
+            self._read_failing = True
         else:
+            self._read_failing = False
             self.snapshot = snapshot
-        if self.loading:
-            self.loading = False
-            # An empty pool starts on Add account, the only action that can help.
-            if self.view == "home" and self.snapshot is not None and not self.snapshot.accounts:
-                self.index = ADD_INDEX
-        self._draw()
+        self.loading = False
+        self._touch()
+
+    # Edits
+
+    def change(self, action: Operation, row: Row | None, on_done: Callable[[], Any] | None = None) -> None:
+        """Apply one edit in a worker; input is ignored until it finishes. `on_done` runs after a success."""
+        if self.busy:
+            return
+        self.busy = True
+        self._touch()
+        self.run_worker(partial(self._apply_change, action, row, on_done), thread=True)
+
+    def _apply_change(self, action: Operation, row: Row | None, on_done: Callable[[], Any] | None) -> None:
+        try:
+            self.backend.change(action, row.ref if row is not None else None)
+        except BackendError as error:  # Written for users.
+            self._call(self._change_failed, str(error))
+        except Exception:  # Raw system or upstream details never reach the screen.
+            self._call(self._change_failed, CHANGE_FAILED)
+        else:
+            self._read_snapshot()
+            self._call(self._changed, action, row, on_done)
+
+    def _changed(self, action: Operation, row: Row | None, on_done: Callable[[], Any] | None) -> None:
+        self.busy = False
+        self.notify(f"Pinned {row.label}." if action == "switch" and row else CHANGE_NOTICES[action], markup=False)
+        if on_done is not None:
+            self.call_later(on_done)
+        self._touch()
+
+    def _change_failed(self, message: str) -> None:
+        self.busy = False
+        self.notify(message, severity="error", markup=False)
+        # Show the current entries so the user can choose again.
+        self.reload()
+        self._touch()
+
+    # Themes: System follows the terminal background probed before Textual started (dark when unknown).
+
+    def _resolved_theme(self) -> str:
+        tone = (self.background or "dark") if self.theme_choice == "System" else self.theme_choice.lower()
+        return f"codex-swap-{tone}"
 
     def _load_theme(self) -> None:
         try:
@@ -329,68 +713,51 @@ class CodexSwapApp(App[LoginRequest]):
             self._call(self._theme_loaded, theme)
 
     def _theme_loaded(self, theme: Theme) -> None:
-        self.saved_theme = theme
-        self._draw()
+        if not self._theme_settled:  # A choice made meanwhile wins.
+            self.theme_choice = theme
+            self.theme = self._resolved_theme()
+            self._touch()
 
-    def _save_theme(self, theme: Theme) -> None:
-        try:
-            self.backend.set_theme(theme)
-        except Exception:
-            self._call(self._theme_save_failed)
-        else:
-            self._call(self._theme_saved, theme)
+    def choose_theme(self, theme: Theme) -> None:
+        """Apply a theme at once and save it in a worker (no preview: what is chosen is saved)."""
+        self.theme_choice, self._theme_settled = theme, True
+        self.theme = self._resolved_theme()
+        self.notify(f"Theme: {theme.lower()}", markup=False)
+        self._theme_generation += 1
+        self.run_worker(partial(self._save_theme, theme, self._theme_generation), thread=True)
+        self._touch()
 
-    def _theme_saved(self, theme: Theme) -> None:
-        self.saved_theme = theme
-        self._go("home")
-        self.notice, self.busy = "Theme saved.", False
-        self._draw()
+    def _save_theme(self, theme: Theme, generation: int) -> None:
+        # One save at a time; a newer choice supersedes a save that has not started, so the last choice is kept.
+        with self._theme_lock:
+            if generation != self._theme_generation:
+                return
+            try:
+                self.backend.set_theme(theme)
+            except Exception:  # The theme stays for this session; only the save failed.
+                self._call(self._theme_save_failed)
 
     def _theme_save_failed(self) -> None:
-        self.notice, self.busy = "Could not save the theme.", False
-        self._draw()
+        self.notify(THEME_FAILED, severity="error", markup=False)
 
-    def _change(self, action: Operation, row: Row | None) -> None:
-        """Apply one edit; input is ignored until it finishes."""
-        if self.busy:
+    def action_cycle_theme(self) -> None:
+        self.choose_theme(THEMES[(THEMES.index(self.theme_choice) + 1) % len(THEMES)])
+
+    # Polling: live usage (snapshot plus read-only usage GETs) while the dashboard, Switch or Watch is
+    # shown, the snapshot alone while the Auto-switch view is; nothing once the app quits.
+
+    def set_polling(self, mode: Polling | None) -> None:
+        """Called as each screen becomes current; the same mode keeps the running cycle."""
+        if not self._mounted or mode == self._poll_mode:
             return
-        self.busy, self.notice = True, "Saving…"
-        self.run_worker(partial(self._apply_change, action, row), thread=True)
-
-    def _apply_change(self, action: Operation, row: Row | None) -> None:
-        try:
-            self.backend.change(action, row.ref if row is not None else None)
-        except BackendError as error:  # Written for users.
-            self._call(self._change_failed, str(error))
-        except Exception:  # Raw system or upstream details never reach the screen.
-            self._call(self._change_failed, "Could not save the account change.")
-        else:
-            self._read_snapshot()
-            self._call(self._changed, action, row)
-
-    def _changed(self, action: Operation, row: Row | None) -> None:
-        self.target = None
-        if action in ("remove", "switch"):
-            self._set_view("home")
-            self.index = 0
-        self.notice = f"Pinned {row.label}." if action == "switch" and row else CHANGE_NOTICES[action]
-        self.busy = False
-        self._draw()
-
-    def _change_failed(self, message: str) -> None:
-        self.notice = message
-        self.busy = False
-        # Show the current entries so the user can choose again.
-        self.reload()
-        self._draw()
-
-    # Polling for Watch (snapshot plus live usage every 60 s) and Auto-switch view (snapshot every 5 s)
-
-    def _start_polling(self) -> None:
+        self._stop_polling()
+        self._poll_mode = mode
+        if mode is None:
+            return
         self._cancel = threading.Event()
         self._querying = False
+        self._poll_timer = self.set_interval(USAGE_SECONDS if mode == "usage" else AUTO_SECONDS, self._observe)
         self._observe()
-        self._poll_timer = self.set_interval(WATCH_SECONDS if self.view == "watch" else AUTO_SECONDS, self._observe)
 
     def _stop_polling(self) -> None:
         if self._cancel is not None:
@@ -399,33 +766,42 @@ class CodexSwapApp(App[LoginRequest]):
             self._poll_timer.stop()
         self._cancel = None
         self._poll_timer = None
-        self.checking = False
+        self._poll_mode = None
+        if self.checking:
+            self.checking = False
+            self._touch()
+
+    def action_refresh_usage(self) -> None:
+        if self._poll_mode == "usage":
+            self.notify("Refreshing usage…", timeout=2)
+            self._observe()
 
     def _observe(self) -> None:
         cancel = self._cancel
+        # One cycle at a time, so usage requests never exceed the backend's own concurrency.
         if cancel is None or self._querying:
             return
         self._querying = True
-        self.run_worker(partial(self._poll, cancel, self.view == "watch"), thread=True)
+        self.run_worker(partial(self._poll, cancel, self._poll_mode == "usage"), thread=True)
 
-    def _poll(self, cancel: threading.Event, watch: bool) -> None:
+    def _poll(self, cancel: threading.Event, usage: bool) -> None:
         try:
             self._read_snapshot()
-            if watch and not cancel.is_set():
+            if usage and not cancel.is_set():
                 self._call(self._set_checking, cancel)
                 found = self.backend.quotas(cancel)
                 if not cancel.is_set():
                     self._call(self._merge_quotas, cancel, found)
         except Exception:
             if not cancel.is_set():
-                self._call(self._show_notice, "Usage refresh unavailable. Cached readings are still shown.")
+                self._call(self._usage_failed, cancel)
         finally:
             self._call(self._polled, cancel)
 
     def _set_checking(self, cancel: threading.Event) -> None:
         if cancel is self._cancel:
             self.checking = True
-            self._draw()
+            self._touch()
 
     def _merge_quotas(self, cancel: threading.Event, found: dict[str, Quota]) -> None:
         # A live miss keeps the prior reading, marked stale, instead of blanking it.
@@ -434,14 +810,18 @@ class CodexSwapApp(App[LoginRequest]):
         old = self.live_quotas
         self.live_quotas = {id_: replace(old[id_], unavailable=True) if quota.unavailable and id_ in old else quota
                             for id_, quota in found.items()}
-        self._draw()
+        self.usage_at = time.time()
+        self._usage_failing = False
+        self._touch()
 
-    def _show_notice(self, notice: str) -> None:
-        self.notice = notice
-        self._draw()
+    def _usage_failed(self, cancel: threading.Event) -> None:
+        # One toast per outage, not one per cycle.
+        if cancel is self._cancel and not self._usage_failing:
+            self._usage_failing = True
+            self.notify(USAGE_FAILED, severity="error", markup=False)
 
     def _polled(self, cancel: threading.Event) -> None:
         if cancel is self._cancel:
             self._querying = False
             self.checking = False
-            self._draw()
+            self._touch()

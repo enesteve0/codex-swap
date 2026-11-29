@@ -35,7 +35,7 @@ uv run python scripts/verify_python_package.py
 | --- | --- |
 | Shared pool | `tests/test_paths.py`, `test_record_id.py`, `test_schema.py`, `test_lock.py` and `test_store.py` check path resolution, normalization, serialization, the cross-process lock, and transactions against the codex-multi-auth oracle, including concurrent Python and Node writers. |
 | Account identity and edits | `tests/test_model.py` and `test_cli.py` exercise duplicate-email workspaces, stale references, pinning, enabling, disabling, and removal. |
-| Terminal interactions | `tests/test_tui.py` and `test_format.py` exercise the menu, keyboard navigation, confirmation, cancellation, theme preview, and Watch. |
+| Terminal interactions | `tests/test_tui.py`, `test_widgets.py`, `test_appearance.py` and `test_format.py` exercise the screens, keyboard navigation, the remove confirmation, cancellation, themes and the background probe, usage bars and cards, and Watch. |
 | Usage and runtime state | `tests/test_usage.py` and `test_runtime_state.py` cover live usage against a local fake and cached state against the oracle's `status --json`. |
 | Sign-in and refresh | `tests/test_auth_*.py` and `test_refresh*.py` use fake OAuth endpoints and the oracle for pool writes, the refresh lease, and pending credentials. |
 | Launcher and router | `tests/test_launcher.py`, `test_proxy*.py` and `test_e2e.py` cover the argument guard, resume lookup, signals, routing, failure policy, and streaming against fake upstreams. |

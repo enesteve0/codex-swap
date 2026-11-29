@@ -3,7 +3,8 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from codex_swap.format import quota_text, reset_text, window_text
+from codex_swap.format import (age_text, clock_text, duration_text, quota_text, reset_parts, reset_passed,
+                               reset_text, whole_percent, window_text)
 from codex_swap.model import Quota, Window
 
 MINUTE = 60_000
@@ -63,3 +64,27 @@ def test_quota_text_formats_both_windows_and_marks_stale_readings() -> None:
 def test_quota_text_reports_missing_quota_as_unavailable() -> None:
     assert quota_text(None, EVENING) == "Quota unavailable"
     assert quota_text(Quota(observed_at=EVENING, unavailable=True), EVENING) == "Quota unavailable"
+
+
+# Dashboard card wording
+
+def test_duration_and_age_use_the_compact_forms() -> None:
+    assert [duration_text(seconds) for seconds in (0, 45, 60, 12 * 60 + 59, 3600, 2 * 3600 + 13 * 60, 86400,
+                                                   3 * 86400 + 4 * 3600)] == \
+        ["0s", "45s", "1m", "12m", "1h", "2h 13m", "1d", "3d 4h"]
+    assert duration_text(-5) == "0s"
+    assert [age_text(EVENING - ms, EVENING) for ms in (59_999, 12 * MINUTE, 3 * 60 * MINUTE, 2 * 1440 * MINUTE)] == \
+        ["just now", "12m ago", "3h ago", "2d ago"]
+    assert (whole_percent(12.5), whole_percent(12.4), whole_percent(0.5)) == (13, 12, 1)
+
+
+def test_reset_parts_give_the_countdown_with_and_without_the_clock() -> None:
+    now = EVENING - (2 * 60 + 47) * MINUTE
+    assert reset_parts(Window(10, EVENING), now) == ("resets 2h 47m", "resets 2h 47m · 21:50")
+    assert reset_parts(Window(10, DEC_1), DEC_1 - (1440 + 15 * 60) * MINUTE) == ("resets 1d 15h", "resets 1d 15h · Dec 1 09:30")
+    assert reset_parts(Window(10, EVENING), EVENING + (3 * 60 + 5) * MINUTE) == \
+        ("reset 3h 5m ago", f"reset 3h 5m ago · {clock_text(EVENING, EVENING + (3 * 60 + 5) * MINUTE)}")
+    assert reset_parts(Window(10), now) is None and reset_parts(None, now) is None
+    assert reset_parts(Window(10, float("nan")), now) is None
+    assert not reset_passed(Window(10, EVENING), now) and reset_passed(Window(10, EVENING), EVENING)
+    assert not reset_passed(Window(10), now)
