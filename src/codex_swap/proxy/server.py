@@ -205,7 +205,7 @@ class Router:
         # Upstream keys a Responses request by its model's family, every other route by "codex".
         family = policy.model_family(model) if rotating else policy.CODEX_FAMILY
         tried: set[str] = set()
-        skips: dict[int, str] = {}
+        skips: dict[str, str] = {}  # by account key: a reorder mid-request must not move a reason
         attempts, budget, failure = 0, None, None
         while True:
             now = _now_ms()
@@ -221,23 +221,26 @@ class Router:
                                          "budget" if choice is not None else failure or "no-account")
             index, account = choice
             attempts += 1
-            tried.add(key(ref(account)))
+            attempt = [key(ref(account))]  # the account's keys, for `tried` and its skip reason
+            tried.update(attempt)
             try:
                 fresh = await self._blocking(functools.partial(refresh.ensure_fresh, account, pool_path=self.pool_path))
             except refresh.RefreshError as error:
                 # ensure_fresh already saved what upstream saves for a failed refresh, and
                 # deliberately nothing when another router holds the refresh lease.
-                skips[index] = policy.AUTH_INVALIDATION_MARKER if error.invalidated else "auth-failure"
+                skips.update(dict.fromkeys(attempt, policy.AUTH_INVALIDATION_MARKER if error.invalidated else "auth-failure"))
                 failure = "auth-failure"
                 continue
             # A refresh can rotate a legacy row's token, which changes its derived identity.
             serving = ref(fresh)
-            tried.add(key(serving))
+            attempt.append(key(serving))
+            tried.update(attempt)
             token, workspace = fresh.get("accessToken"), workspace_id(fresh)
             if not isinstance(token, str) or not token or workspace is None:
                 now = _now_ms()
                 await self._edit(serving, lambda pool, row: policy.mark_auth_cooldown(row, policy.AUTH_FAILURE_COOLDOWN_MS, now))
-                skips[index], failure = "auth-failure", "auth-failure"
+                skips.update(dict.fromkeys(attempt, "auth-failure"))
+                failure = "auth-failure"
                 continue
             try:
                 upstream = await self.session.request(
@@ -249,7 +252,8 @@ class Router:
                                                "Upstream transport failed; not retried by the proxy.")
                 now = _now_ms()
                 await self._edit(serving, lambda pool, row: policy.mark_network_cooldown(row, now))
-                skips[index], failure = "network-error", "network-error"
+                skips.update(dict.fromkeys(attempt, "network-error"))
+                failure = "network-error"
                 continue
             if upstream.status in REDIRECTS:
                 # The bearer token must never follow a redirect; not an account problem either.
@@ -267,7 +271,8 @@ class Router:
                     retry_ms = (policy.retry_after_header_ms(upstream.headers, now)
                                 or policy.retry_after_body_ms(text, now) or policy.DEFAULT_RETRY_AFTER_MS)
                     await self._edit(serving, lambda pool, row: policy.mark_rate_limited(row, retry_ms, family, model, workspace, now))
-                    skips[index], failure = "rate-limited", "rate-limit"
+                    skips.update(dict.fromkeys(attempt, "rate-limited"))
+                    failure = "rate-limit"
                     continue
                 if policy.is_token_invalidation(text):
                     code = policy.error_code(text) or "token_invalidated"
@@ -275,7 +280,8 @@ class Router:
                     return wire.json_response(401, policy.token_invalidation_error(text),
                                               headers=wire.client_headers(upstream.headers))
                 await self._edit(serving, lambda pool, row: policy.mark_auth_cooldown(row, policy.AUTH_FAILURE_COOLDOWN_MS, now))
-                skips[index], failure = "auth-failure", "auth-failure"
+                skips.update(dict.fromkeys(attempt, "auth-failure"))
+                failure = "auth-failure"
                 continue
             if rotating and 200 <= upstream.status < 300:
                 try:
@@ -327,12 +333,14 @@ class Router:
         return response
 
     def _unavailable(self, pool: store.Pool | None, pin: int | None, family: str, model: str | None,
-                     skips: dict[int, str], now: int, reason: str) -> web.Response:
-        """No account may take the request: always a 429, since Codex retries a 503 about 30 times."""
+                     skips: dict[str, str], now: int, reason: str) -> web.Response:
+        """No account may take the request: always a 429, since Codex retries a 503 about 30 times.
+        Skip reasons are reported at each account's slot in `pool`, the latest read."""
+        slots = policy.skips_by_slot(pool, skips)
         if pin is not None and pool:
             reset_at = policy.recovery_at(pool["accounts"][pin], family, model, now)
-            return wire.json_response(429, policy.pinned_unavailable(pin, skips, reset_at, now))
-        return wire.json_response(429, policy.pool_exhausted(reason, policy.min_wait_ms(pool, family, model, now), skips))
+            return wire.json_response(429, policy.pinned_unavailable(pin, slots, reset_at, now))
+        return wire.json_response(429, policy.pool_exhausted(reason, policy.min_wait_ms(pool, family, model, now), slots))
 
     # Blocking helpers, run in the executor.
 

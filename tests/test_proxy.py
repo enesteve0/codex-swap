@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import concurrent.futures
 import faulthandler
 import gzip
 import http.client
@@ -29,7 +30,7 @@ except ImportError:  # Python 3.12 and 3.13
 
 from codex_swap import model
 from codex_swap.auth import refresh
-from codex_swap.pool import store
+from codex_swap.pool import schema, store
 from codex_swap.proxy import policy, start_proxy, wire
 from codex_swap.runtime_state import read_runtime_state
 
@@ -630,6 +631,145 @@ def test_unknown_callers_get_401_before_any_path_is_revealed(proxy, two):
     missing = call(proxy, "/nowhere", method="GET")
     assert (missing.status, missing.json()["error"]["code"]) == (404, "runtime_rotation_proxy_not_found")
     assert call(proxy, "/responses", method="GET").status == 404
+
+
+# Pool reorders (model.swap and model.move). The router keeps no slot of its own between
+# requests, and within one request it follows each account by identity. The codex-multi-auth
+# side of the same rule is tests/test_reorder.py.
+
+C = "access-fixture-c"
+QUOTA_KEY = '["workspace","fixture-{}","gpt-5.2"]'
+PLAIN_401 = reply(401, {"error": {"message": "Unauthorized"}})
+
+
+def three(pool_path: str, **extra: Any) -> list[dict]:
+    accounts = [account("a"), account("b"), account("c")]
+    write_pool(pool_path, accounts, **extra)
+    return accounts
+
+
+def names(pool: dict) -> str:
+    return "".join(row["accountId"].removeprefix("fixture-") for row in pool["accounts"])
+
+
+def named(pool: dict, slot: object) -> str | None:
+    return pool["accounts"][slot]["accountId"].removeprefix("fixture-") if isinstance(slot, int) else None
+
+
+def appended(pool: dict) -> dict:
+    """What the login write does for a new account: append it, selection untouched."""
+    return {**pool, "accounts": pool["accounts"] + [account("d")]}
+
+
+# Each reorder of [a, b, c], with the pinned slot it is tested with and the order it leaves.
+REORDERS: dict[str, tuple[int, list[Callable[[dict, list[dict]], dict]], str]] = {
+    "swap": (0, [lambda pool, rows: model.swap(pool, model.ref(rows[0]), model.ref(rows[2]))], "cba"),
+    "move": (0, [lambda pool, rows: model.move(pool, model.ref(rows[0]), 3)], "bca"),
+    "insert": (2, [lambda pool, rows: appended(pool),
+                   lambda pool, rows: model.move(pool, model.ref(account("d")), 2)], "adbc"),
+    "remove": (2, [lambda pool, rows: model.mutate(pool, "remove", model.ref(rows[0]), now_ms())], "bc"),
+}
+
+
+def reorder(pool_path: str, name: str, rows: list[dict]) -> None:
+    for step in REORDERS[name][1]:
+        store.transaction(lambda pool: step(pool, rows), pool_path)
+
+
+def hold(upstream: FakeUpstream, token: str, then: Behavior = answer) -> tuple[threading.Event, threading.Event]:
+    """Hold `token`'s next request before any response header; returns (arrived, release)."""
+    arrived, release = threading.Event(), threading.Event()
+
+    async def behavior(request: web.Request) -> web.StreamResponse:
+        arrived.set()
+        await asyncio.get_running_loop().run_in_executor(None, release.wait, 10)
+        return await then(request)
+    upstream.behaviors[token] = behavior
+    return arrived, release
+
+
+def during(request: Callable[[], Reply], arrived: threading.Event, release: threading.Event,
+           write: Callable[[], None]) -> Reply:
+    """Run `request` in the background, apply `write` while its attempt is held, then finish it."""
+    with concurrent.futures.ThreadPoolExecutor(1) as executor:
+        pending = executor.submit(request)
+        assert arrived.wait(10)
+        write()
+        release.set()
+        return pending.result(10)
+
+
+@pytest.mark.parametrize("name", REORDERS)
+def test_after_a_reorder_the_next_request_goes_to_the_pinned_account(proxy, upstream, pool_path, name):
+    pinned, _, order = REORDERS[name]
+    rows = three(pool_path, pinnedAccountIndex=pinned)
+    token = rows[pinned]["accessToken"]
+    assert turn(proxy, "before").status == 200
+    reorder(pool_path, name, rows)
+    saved = read_pool(pool_path)
+    assert names(saved) == order
+    assert named(saved, saved["pinnedAccountIndex"]) == named({"accounts": rows}, pinned)
+    assert turn(proxy, "after").status == 200
+    assert call(proxy, "/models", method="GET").status == 200
+    assert [r["token"] for r in upstream.requests] == [token, token, token]
+
+
+@pytest.mark.parametrize("name", REORDERS)
+def test_after_a_reorder_each_family_starts_at_the_same_account(proxy, upstream, pool_path, name):
+    families = {family: 1 for family in schema.MODEL_FAMILIES} | {"gpt-5.2": 2}
+    rows = three(pool_path, activeIndex=1, activeIndexByFamily=families)
+    reorder(pool_path, name, rows)
+    before = Path(pool_path).read_text(encoding="utf-8")
+    assert turn(proxy, "responses").status == 200  # gpt-5.2: c
+    assert call(proxy, "/models", method="GET").status == 200  # codex: b
+    assert [r["token"] for r in upstream.requests] == [C, B]
+    assert Path(pool_path).read_text(encoding="utf-8") == before, "a cursor account served: nothing to rewrite"
+
+
+def test_a_reorder_during_a_pinned_attempt_reports_the_pin_by_its_new_slot(proxy, upstream, pool_path):
+    rows = three(pool_path, pinnedAccountIndex=0)
+    arrived, release = hold(upstream, A, QUOTA)
+    rejected = during(lambda: turn(proxy, "pinned"), arrived, release,
+                      lambda: store.transaction(lambda pool: model.swap(pool, model.ref(rows[0]), model.ref(rows[2])), pool_path))
+    error = rejected.json()["error"]
+    assert rejected.status == 429
+    assert (error["pinnedAccountIndex"], error["reason"], error["account_skip_reasons"]) == (2, "rate-limited", {"2": "rate-limited"})
+    assert "Pinned account 3 is currently unavailable (rate-limited)" in error["message"]
+    saved = read_pool(pool_path)
+    assert (names(saved), named(saved, saved["pinnedAccountIndex"])) == ("cba", "a")
+    assert QUOTA_KEY.format("a") in saved["accounts"][2]["rateLimitResetTimes"]
+    assert "rateLimitResetTimes" not in saved["accounts"][0]
+
+
+def test_a_reorder_during_an_attempt_keeps_each_skip_reason_with_its_account(proxy, upstream, pool_path):
+    rows = three(pool_path, activeIndexByFamily={family: 0 for family in schema.MODEL_FAMILIES})
+    upstream.behaviors[A] = QUOTA
+    upstream.behaviors[C] = QUOTA
+    arrived, release = hold(upstream, B, PLAIN_401)
+    rejected = during(lambda: turn(proxy, "nobody"), arrived, release,
+                      lambda: store.transaction(lambda pool: model.swap(pool, model.ref(rows[0]), model.ref(rows[1])), pool_path))
+    error = rejected.json()["error"]
+    assert (rejected.status, error["code"]) == (429, "codex_runtime_rotation_pool_exhausted")
+    # Now [b, a, c]: b failed sign-in, a and c are at quota.
+    assert error["account_skip_reasons"] == {"0": "auth-failure", "1": "rate-limited", "2": "rate-limited"}
+    assert upstream.tokens == [A, B, C]
+
+
+def test_a_reorder_during_an_out_of_turn_attempt_moves_the_cursor_to_the_serving_account(proxy, upstream, pool_path):
+    rows = three(pool_path, activeIndexByFamily={family: 0 for family in schema.MODEL_FAMILIES})
+    upstream.behaviors[A] = QUOTA
+    arrived, release = hold(upstream, B)
+    served = during(lambda: turn(proxy, "out of turn"), arrived, release,
+                    lambda: store.transaction(lambda pool: model.swap(pool, model.ref(rows[0]), model.ref(rows[1])), pool_path))
+    assert served.status == 200 and upstream.tokens == [A, B]
+    saved = read_pool(pool_path)
+    assert names(saved) == "bac"
+    # b served out of turn: its family's cursor names b, the others still name a.
+    assert named(saved, saved["activeIndexByFamily"]["gpt-5.2"]) == "b"
+    assert {named(saved, saved["activeIndexByFamily"][family]) for family in schema.MODEL_FAMILIES if family != "gpt-5.2"} == {"a"}
+    assert named(saved, saved["activeIndex"]) == "a"
+    assert QUOTA_KEY.format("a") in saved["accounts"][1]["rateLimitResetTimes"]
+    assert saved["accounts"][0]["lastSwitchReason"] == "rotation"
 
 
 # Bookkeeping for the dashboard and lifecycle

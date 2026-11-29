@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import pytest
 
-from codex_swap.model import (SelectionError, Window, clean, mutate, place_windows, ref, rows,
-                              select_row, selected_index)
+from codex_swap.model import (SelectionError, Window, clean, move, mutate, place_windows, ref, rows,
+                              select_row, selected_index, swap)
 from codex_swap.pool.record_id import derive_record_id
 
 NOW = 1_800_000_000_000
@@ -64,6 +64,84 @@ def test_remove_a_different_account_without_assigning_its_slot_to_the_pin() -> N
     assert after["accounts"][0]["recordId"] == B["recordId"]
     assert "pinnedAccountIndex" not in mutate(after, "auto", None, NOW)
     assert "pinnedAccountIndex" not in mutate(after, "remove", ref(B), NOW)
+
+
+def test_removing_an_entry_above_the_pin_keeps_the_generation() -> None:
+    """The pinned account stays pinned and only its index shifts. A bump would make running
+    codex-multi-auth routers apply the shifted index to the lists they loaded before the write,
+    re-pointing the pin to the entry above it (tests/test_reorder.py proves both)."""
+    above = mutate(pool_with(pinnedAccountIndex=2), "remove", ref(A), NOW)
+    assert (above["pinnedAccountIndex"], above["affinityGeneration"]) == (1, 7)
+    assert above["accounts"][1]["recordId"] == C["recordId"]
+    below = mutate(pool_with(pinnedAccountIndex=0), "remove", ref(C), NOW)
+    assert (below["pinnedAccountIndex"], below["affinityGeneration"]) == (0, 8)
+    pinned = mutate(pool_with(pinnedAccountIndex=1), "remove", ref(B), NOW)
+    assert ("pinnedAccountIndex" in pinned, pinned["affinityGeneration"]) == (False, 8)
+    unpinned = mutate(pool_with(), "remove", ref(A), NOW)
+    assert ("pinnedAccountIndex" in unpinned, unpinned["affinityGeneration"]) == (False, 8)
+    fresh = mutate({k: v for k, v in pool_with(pinnedAccountIndex=2).items() if k != "affinityGeneration"}, "remove", ref(A), NOW)
+    assert "affinityGeneration" not in fresh
+
+
+def pool_with(**selection) -> dict:
+    families = {"codex": 1, "gpt-5.2": 2, "gpt-5.1": 0}
+    return {**pool(), "activeIndex": 1, "activeIndexByFamily": families, **selection}
+
+
+def selection_names(revised: dict) -> dict:
+    """Which entry (by record id) each pointer names."""
+    name = lambda slot: revised["accounts"][slot]["recordId"]  # noqa: E731
+    found = {"active": name(revised["activeIndex"])} | {f: name(s) for f, s in revised["activeIndexByFamily"].items()}
+    return found | ({"pin": name(revised["pinnedAccountIndex"])} if "pinnedAccountIndex" in revised else {})
+
+
+@pytest.mark.parametrize("edit, order", [
+    (lambda p: swap(p, ref(A), ref(C)), "cba"),
+    (lambda p: swap(p, ref(C), ref(A)), "cba"),
+    (lambda p: swap(p, ref(B), ref(B)), "abc"),
+    (lambda p: move(p, ref(A), 3), "bca"),
+    (lambda p: move(p, ref(C), 1), "cab"),
+    (lambda p: move(p, ref(B), 2), "abc"),
+])
+@pytest.mark.parametrize("pinned", [None, 0, 2])
+def test_a_reorder_moves_rows_and_every_pointer_follows_its_entry(edit, order, pinned) -> None:
+    limited = {**C, "rateLimitResetTimes": {"codex": NOW + 60_000}, "coolingDownUntil": NOW + 1}
+    original = {**pool_with(), "accounts": [dict(A), dict(B), limited]}
+    if pinned is not None:
+        original["pinnedAccountIndex"] = pinned
+    snapshot = repr(original)
+    revised = edit(original)
+    assert repr(original) == snapshot, "the input pool is not modified"
+    assert "".join(row["recordId"][-1] for row in revised["accounts"]) == order
+    assert selection_names(revised) == selection_names(original)
+    assert revised["affinityGeneration"] == 7, "a reorder never bumps the generation"
+    assert sorted(map(repr, revised["accounts"])) == sorted(map(repr, original["accounts"])), "rows move whole, none duplicated"
+    assert {k: v for k, v in revised.items() if k not in ("accounts", "activeIndex", "activeIndexByFamily", "pinnedAccountIndex")} \
+        == {k: v for k, v in original.items() if k not in ("accounts", "activeIndex", "activeIndexByFamily", "pinnedAccountIndex")}
+
+
+def test_an_insert_is_an_append_then_a_move() -> None:
+    newcomer = account("fixture-d", "Newcomer", "new@example.test")
+    appended = {**pool_with(pinnedAccountIndex=2), "accounts": [A, B, C, newcomer]}
+    inserted = move(appended, ref(newcomer), 2)
+    assert [row["recordId"] for row in inserted["accounts"]] == ["fixture-a", "fixture-d", "fixture-b", "fixture-c"]
+    assert selection_names(inserted) == selection_names(appended)
+    assert inserted["pinnedAccountIndex"] == 3
+
+
+def test_a_reorder_refuses_a_stale_target_a_bad_slot_or_an_empty_pool() -> None:
+    gone = {**B, "workspaces": [{"id": "Changed", "enabled": True}]}
+    with pytest.raises(SelectionError, match="changed"):
+        swap(pool(), ref(A), ref(gone))
+    with pytest.raises(SelectionError, match="changed"):
+        move(pool(), ref(gone), 1)
+    for slot in (0, 4, True, 1.0):
+        with pytest.raises(SelectionError, match="from 1 to 3"):
+            move(pool(), ref(A), slot)
+    with pytest.raises(SelectionError, match="no saved accounts"):
+        swap(None, ref(A), ref(B))
+    with pytest.raises(SelectionError, match="no saved accounts"):
+        move({"version": 3, "accounts": []}, ref(A), 1)
 
 
 def test_a_manual_pin_clears_only_the_targets_rate_limit_markers() -> None:

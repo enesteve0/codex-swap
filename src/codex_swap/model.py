@@ -154,18 +154,73 @@ def place_windows(readings: list[Mapping[str, Any] | None]) -> dict[str, Window]
     return placed
 
 
+def _locate(accounts: list[Mapping[str, Any]], target: AccountRef | None) -> int:
+    """The index of the one saved entry matching `target` exactly."""
+    hits = [i for i, account in enumerate(accounts) if target is not None and ref(account) == target]
+    if len(hits) != 1:
+        raise SelectionError("The selected account or workspace has changed. Reopen the account list.")
+    return hits[0]
+
+
+def _reorder(pool: Mapping[str, Any], order: list[int]) -> dict[str, Any]:
+    """The pool with its rows in `order` (old indices), every index pointer following its row.
+
+    The pin, the active index and each family cursor name the same entries afterwards, so the
+    selection is unchanged and affinityGeneration is left alone. A bump would tell running
+    codex-multi-auth routers to apply the pin's new index to the account lists they loaded
+    before this write, which re-points it (docs/ARCHITECTURE.md, "Pool reorders").
+    """
+    revised = copy.deepcopy(dict(pool))
+    revised["accounts"] = [revised["accounts"][old] for old in order]
+    moved = {old: new for new, old in enumerate(order)}
+
+    def follow(slot: object) -> object:
+        return moved[slot] if isinstance(slot, int) and not isinstance(slot, bool) and slot in moved else slot
+
+    for field in ("activeIndex", "pinnedAccountIndex"):
+        if field in revised:
+            revised[field] = follow(revised[field])
+    if isinstance(revised.get("activeIndexByFamily"), dict):
+        revised["activeIndexByFamily"] = {family: follow(slot) for family, slot in revised["activeIndexByFamily"].items()}
+    return revised
+
+
+def swap(pool: Mapping[str, Any] | None, first: AccountRef, second: AccountRef) -> dict[str, Any]:
+    """Exchange two saved entries' slots, matching both exactly. Selection follows the entries."""
+    if not pool or not pool["accounts"]:
+        raise SelectionError("There are no saved accounts. Use Add account first.")
+    a, b = _locate(pool["accounts"], first), _locate(pool["accounts"], second)
+    order = list(range(len(pool["accounts"])))
+    order[a], order[b] = b, a
+    return _reorder(pool, order)
+
+
+def move(pool: Mapping[str, Any] | None, target: AccountRef, slot: int) -> dict[str, Any]:
+    """Move one saved entry to `slot` (1-based), shifting the entries in between by one.
+
+    With the login write's append first, this is also how an entry is inserted at a slot.
+    """
+    if not pool or not pool["accounts"]:
+        raise SelectionError("There are no saved accounts. Use Add account first.")
+    count = len(pool["accounts"])
+    if isinstance(slot, bool) or not isinstance(slot, int) or not 1 <= slot <= count:
+        raise SelectionError(f"Choose a slot from 1 to {count}.")
+    index = _locate(pool["accounts"], target)
+    order = [i for i in range(count) if i != index]
+    order.insert(slot - 1, index)
+    return _reorder(pool, order)
+
+
 def mutate(pool: Mapping[str, Any] | None, operation: Operation, target: AccountRef | None, now_ms: float) -> dict[str, Any]:
     """Apply one dashboard edit to a freshly read pool, matching the saved entry exactly."""
     if not pool:
         raise SelectionError("There are no saved accounts. Use Add account first.")
     revised = copy.deepcopy(dict(pool))
+    bump = True
     if operation == "auto":
         revised.pop("pinnedAccountIndex", None)
     else:
-        hits = [i for i, account in enumerate(revised["accounts"]) if target is not None and ref(account) == target]
-        if len(hits) != 1:
-            raise SelectionError("The selected account or workspace has changed. Reopen the account list.")
-        index = hits[0]
+        index = _locate(revised["accounts"], target)
         account = revised["accounts"][index]
         families = revised.get("activeIndexByFamily") or {}
         if operation == "switch":
@@ -178,6 +233,12 @@ def mutate(pool: Mapping[str, Any] | None, operation: Operation, target: Account
             for family in families:
                 families[family] = index
         elif operation == "remove":
+            pin = revised.get("pinnedAccountIndex")
+            # A pin below the removed entry keeps its account and only its index shifts, so
+            # nothing needs re-applying. A generation bump would make running codex-multi-auth
+            # routers apply the shifted index to the account lists they loaded before this write,
+            # which names the entry above it (docs/ARCHITECTURE.md, "Pool reorders").
+            bump = not (isinstance(pin, int) and not isinstance(pin, bool) and index < pin)
             del revised["accounts"][index]
 
             def remap(slot: int) -> int | None:
@@ -203,7 +264,8 @@ def mutate(pool: Mapping[str, Any] | None, operation: Operation, target: Account
     generation = revised.get("affinityGeneration", 0)
     if not isinstance(generation, int) or isinstance(generation, bool) or not 0 <= generation < MAX_SAFE_INTEGER:
         raise SelectionError("Account selection state is invalid.")
-    revised["affinityGeneration"] = generation + 1
+    if bump:
+        revised["affinityGeneration"] = generation + 1
     return revised
 
 

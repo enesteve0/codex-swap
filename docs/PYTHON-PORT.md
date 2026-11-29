@@ -325,6 +325,40 @@ Deliberate differences:
   (Claude Swap's `_replan_new_active`); that comes with the switcher work in
   P2 and P3.
 
+### P2a status (2026-11-29): the pool-reorder gate
+
+The gate came out yes: Codex Swap can reorder the shared pool while
+codex-multi-auth's router and its own `coswap run` router are running on it,
+as long as the reorder does not advance `affinityGeneration`.
+
+`tests/test_reorder.py` runs codex-multi-auth 2.26.2's real router in both of
+its modes, provider and native. Its account manager from before the write
+saves after the write. Without the bump, swap, move, insert and "remove above
+the pin" keep the pin, the cursors and the order. With the bump, the pin goes
+to another account, or disappears after an insert before a last-row pin.
+
+`model.swap` and `model.move` never bump. `add --slot` is the login write's
+append followed by a move.
+
+Deliberate difference from codex-multi-auth:
+- Removing an entry above the pinned one no longer advances the generation;
+  the pin keeps its account and its index shifts by one. codex-multi-auth's own
+  delete (`login-menu-actions.js`) always bumps. Its comment gives session
+  affinity as the reason, but its 2.26.2 router clears affinity on any account
+  list change by itself, as the gate shows. Removing the pinned entry, an
+  entry below it, or any entry without a pin still bumps, as upstream does.
+- Codex Swap's router keeps a request's skip reasons by account rather than by
+  slot, so a reorder during a request cannot report a reason against another
+  account.
+
+Found but not fixable here, because the generation has no part in it: if
+codex-multi-auth's router serves another request before an older request
+finishes, that older request re-remembers its session against the slot its
+account had before the reorder. That session's next request then goes to
+whichever account holds that slot now, until the affinity entry expires
+(20 minutes) or is cleared. This happens with or without the bump, after
+codex-multi-auth's own delete too, and never in pinned mode.
+
 ### Not applicable to Codex
 
 These Claude Swap features depend on Claude-only internals and are left out:
