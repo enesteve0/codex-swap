@@ -143,6 +143,10 @@ class DashboardScreen(CodexScreen):
         if view == "home":
             return [(label, "menu", target) for label, target in ROOT_MENU]
         rows = app.accounts
+        if view in ACCOUNT_MENUS and app.loading:
+            # Built once the accounts are read: a placeholder "← back" would otherwise keep the cursor
+            # when the real entries arrive, instead of starting on the first account.
+            return []
         if view == "add":
             entries: list[tuple[str, str, object]] = [("Add new account", "add", None)]
             entries += [(f"Sign in again · {row.label}", "add", row) for row in rows]
@@ -170,6 +174,8 @@ class DashboardScreen(CodexScreen):
             items = [MenuItem(label, kind, target, muted=kind == "back") for label, kind, target in entries]
             await menu.extend(items)
             self._shown = entries
+            if not items:
+                return
             idents = [item.ident for item in items]
             if index is not None:
                 menu.index = index

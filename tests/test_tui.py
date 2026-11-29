@@ -582,6 +582,25 @@ async def test_account_submenus_keep_the_cursor_on_the_account_across_refreshes(
         assert backend.actions == [("disable", ROWS[1].ref)]
 
 
+async def test_an_account_submenu_opened_before_the_accounts_load_starts_on_the_first_account() -> None:
+    backend = FixtureBackend()
+    release = threading.Event()
+    read = backend.snapshot
+
+    def slow() -> Snapshot:
+        release.wait(5)
+        return read()
+
+    backend.snapshot = slow  # type: ignore[method-assign]
+    app = CodexSwapApp(backend, "toggle")  # type: ignore[arg-type]
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        assert app.loading
+        release.set()
+        await settle(pilot)
+        assert highlighted(app) == " 1  same@example.test  [Personal]   → disable"
+
+
 async def test_watch_arms_selection_with_s_and_escape_disarms_before_leaving() -> None:
     backend = FixtureBackend(replace(STATE, selected=ROWS[1]))
     async with dashboard(backend, "watch") as (app, pilot):
