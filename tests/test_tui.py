@@ -459,7 +459,8 @@ async def test_watch_shows_checking_while_usage_loads_and_one_notice_when_it_fai
     backend.quotas = quotas  # type: ignore[method-assign]
     app = CodexSwapApp(backend, "watch")
     async with app.run_test(size=(100, 32)) as pilot:
-        await wait_until(pilot, lambda: "checking usage…" in screen(app))
+        # The first poll and the initial read race; wait for the accounts as well as the check.
+        await wait_until(pilot, lambda: "watching 2 accounts · checking usage…" in screen(app))
         assert "watching 2 accounts · checking usage…" in screen(app)
         release.set()
         await settle(pilot)

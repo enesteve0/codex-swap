@@ -361,7 +361,8 @@ class WatchScreen(CodexScreen):
             title = self.SELECT_TITLE
         else:
             count = len(app.accounts)
-            parts = [f"watching {count} account{'' if count == 1 else 's'}"]
+            # No count until the accounts are read, rather than a misleading "watching 0 accounts".
+            parts = ["watching accounts" if app.loading else f"watching {count} account{'' if count == 1 else 's'}"]
             if app.usage_at is not None:
                 parts.append(f"updated {age_text(app.usage_at * 1000)}")
             if app.checking:
