@@ -21,7 +21,7 @@ from unittest import mock
 
 import pytest
 
-from codex_swap import launcher
+from codex_swap import data_paths, launcher
 from codex_swap.backend import BackendError
 from codex_swap.pool import paths
 from codex_swap.proxy import ProxyHandle
@@ -44,8 +44,10 @@ SCRUBBED = ("OPENAI_BASE_URL", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "NODE_OPTI
 STUB = f"""
 import json, os, signal, sys, time
 record = os.environ["CODEX_SWAP_TEST_RECORD"]
+entry = os.path.join(os.environ.get("CODEX_SWAP_TEST_SESSIONS", ""), os.environ.get("CODEX_SWAP_TEST_LAUNCHER", "") + ".json")
 with open(record, "w") as handle:
     json.dump({{
+        "session": json.load(open(entry)) if os.path.exists(entry) else None,
         "argv": sys.argv[1:],
         "env": {{name: os.environ.get(name) for name in ("OPENAI_API_KEY", "NO_PROXY", "no_proxy", "CODEX_SWAP_TEST_KEEP")}},
         "scrubbed": sorted(name for name in os.environ if name.upper() in {SCRUBBED!r}),
@@ -133,6 +135,10 @@ def stub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     directory.mkdir()
     record = tmp_path / "record.json"
     monkeypatch.setenv("CODEX_SWAP_TEST_RECORD", str(record))
+    monkeypatch.setenv("CODEX_SWAP_TEST_SESSIONS", str(data_paths.sessions_dir()))
+    # The launcher is this process. Not the stub's parent pid: on Windows a venv's python.exe is a
+    # redirector that starts the real interpreter as its child.
+    monkeypatch.setenv("CODEX_SWAP_TEST_LAUNCHER", str(os.getpid()))
     if sys.platform == "win32":
         # Windows can't execute a script without a shell, so take the npm package path:
         # a codex.js entry run by "node", which here is this Python.
@@ -153,6 +159,11 @@ def stub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def recorded(record: Path) -> dict:
     return json.loads(record.read_text())
+
+
+def session_entries() -> list[str]:
+    directory = data_paths.sessions_dir()
+    return sorted(path.name for path in directory.iterdir()) if directory.exists() else []
 
 
 def launch(router: Router, args: list[str], terminal: tuple[str, ...] = ("stdin", "stdout")) -> int:
@@ -197,6 +208,37 @@ def test_plain_run_routes_codex_through_the_router(ready, stub: Path, router: Ro
     assert seen["env"]["CODEX_SWAP_TEST_KEEP"] == "kept"
     assert router.calls == [{"codex_home": paths.codex_home(), "pool_path": paths.pool_path()}]
     assert router.stops == 1
+
+
+def test_the_session_is_registered_while_codex_runs_and_removed_after(ready, stub: Path, router: Router) -> None:
+    assert launch(router, []) == 0
+    session = recorded(stub)["session"]
+    assert session is not None, "the entry exists before Codex starts"
+    assert session["pid"] == os.getpid() and session["cwd"] == os.getcwd() and session["account"] is None
+    assert abs(session["startedAt"] - time.time()) < 60
+    assert session_entries() == []
+
+
+def test_a_refused_launch_registers_nothing(ready, stub: Path, router: Router) -> None:
+    assert launch(router, ["exec", "hi"]) == 2
+    assert session_entries() == [] and not data_paths.data_root().exists()
+
+
+def test_a_router_that_fails_to_start_leaves_no_session(ready, stub: Path) -> None:
+    def broken(**kwargs: object) -> ProxyHandle:
+        raise OSError("fixture: no port")
+
+    with pytest.raises(OSError):
+        launch(broken, [])  # type: ignore[arg-type]
+    assert session_entries() == []
+
+
+def test_an_unwritable_registry_does_not_stop_codex(ready, stub: Path, router: Router, caplog) -> None:
+    data_paths.data_root().parent.mkdir(parents=True, exist_ok=True)
+    data_paths.data_root().write_text("not a directory")
+    with caplog.at_level("WARNING", logger="codex-swap"):
+        assert launch(router, []) == 0
+    assert recorded(stub)["session"] is None and "Could not record the session" in caplog.text
 
 
 @pytest.mark.parametrize("args", [
@@ -378,6 +420,7 @@ def test_exit_code_passes_through(ready, stub: Path, router: Router, monkeypatch
     monkeypatch.setenv("CODEX_SWAP_TEST_EXIT", "7")
     assert launch(router, []) == 7
     assert router.stops == 1
+    assert recorded(stub)["session"] is not None and session_entries() == []
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
@@ -386,6 +429,7 @@ def test_signal_death_reports_128_plus_the_signal(ready, stub: Path, router: Rou
     monkeypatch.setenv("CODEX_SWAP_TEST_ACTION", "kill")
     assert launch(router, []) == 128 + signal.SIGTERM
     assert router.stops == 1
+    assert recorded(stub)["session"] is not None and session_entries() == []
 
 
 def test_router_stops_when_codex_cannot_start(ready, stub: Path, router: Router,
@@ -399,6 +443,7 @@ def test_router_stops_when_codex_cannot_start(ready, stub: Path, router: Router,
     with pytest.raises(BackendError, match=re.escape(launcher.NOT_STARTED)):
         launch(router, [])
     assert router.stops == 1 and signal.getsignal(signal.SIGINT) is before
+    assert session_entries() == []
 
 
 def test_router_stops_when_waiting_fails(ready, stub: Path, router: Router, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -415,6 +460,7 @@ def test_router_stops_when_waiting_fails(ready, stub: Path, router: Router, monk
     with pytest.raises(RuntimeError):
         launch(router, [])
     assert router.stops == 1 and signal.getsignal(signal.SIGINT) is before
+    assert session_entries() == []
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
@@ -444,6 +490,7 @@ def test_ctrl_c_leaves_the_parent_routing_until_codex_exits(ready, stub: Path, r
         release.touch()
         helper.join()
     assert code == 5 and router.stops == 1
+    assert recorded(stub)["session"] is not None and session_entries() == []
     assert callable(during[signal.SIGINT]) and during[signal.SIGINT] is not signal.default_int_handler
     assert callable(during[signal.SIGQUIT]), "Ctrl-\\ doesn't kill the parent either"
     assert during[signal.SIGTSTP] == before[signal.SIGTSTP], "job control still stops the whole job"
@@ -545,3 +592,4 @@ def test_sigterm_to_the_launcher_reaches_codex(ready, stub: Path, router: Router
         helper.join()
     assert code == 128 + signal.SIGTERM, "Codex was stopped by the forwarded SIGTERM"
     assert router.stops == 1 and signal.getsignal(signal.SIGTERM) is before
+    assert recorded(stub)["session"] is not None and session_entries() == []

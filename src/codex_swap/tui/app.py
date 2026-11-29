@@ -5,6 +5,10 @@ nested menu, full-card Switch and Watch screens, the Auto-switch view, a remove 
 toasts for results. Backend calls block, so they run in Textual thread workers and hand results back
 with `call_from_thread`. Only the newest snapshot read is applied, one edit runs at a time (keys are
 ignored meanwhile), and every list highlight follows its account rather than its position.
+
+Like Claude Swap's app, a 3-second tick re-reads the snapshot and asks the shared usage store for
+usage; the store decides whether anything is actually fetched, so the tick rate never sets the
+request rate.
 """
 from __future__ import annotations
 
@@ -48,7 +52,9 @@ ADD_INDEX = 3
 CRUMBS = {"home": "menu", "add": "add account", "toggle": "disable / enable", "remove": "remove account",
           "theme": "theme"}
 BACK = "← back"
-USAGE_SECONDS, AUTO_SECONDS = 60, 5
+# Claude Swap's POLL_INTERVAL_S. The usage store paces requests (at most one per account per three
+# minutes, slower when idle), so a tick usually reads the store without a request.
+TICK_SECONDS = 3.0
 # Rows the dashboard keeps beside the accounts panel so the whole main menu stays on screen: the badge
 # row with its margin (2), the menu title with its margin (2), the menu's top padding (1), the eight
 # entries and the footer (1). The panel keeps at least its padding, border, the card and a count line.
@@ -421,7 +427,7 @@ class WatchScreen(CodexScreen):
 
 class AutoScreen(CodexScreen):
     """The selected account's card, the mode, the router's reason, the entries that cannot route now and
-    the way back to automatic selection. The snapshot is re-read every five seconds."""
+    the way back to automatic selection. The snapshot is re-read every tick; no usage is requested."""
 
     POLL = "snapshot"
     view = "auto"
@@ -560,7 +566,9 @@ class CodexSwapApp(App[LoginRequest]):
         self._poll_mode: Polling | None = None
         self._cancel: threading.Event | None = None
         self._poll_timer: Timer | None = None
-        self._querying = False
+        self._querying = False  # A usage pass (snapshot plus the store) is running.
+        self._reading = False  # A tick's snapshot-only read is running.
+        self._force_next = False
         self._theme_lock = threading.Lock()
         self._theme_generation = 0
 
@@ -760,8 +768,8 @@ class CodexSwapApp(App[LoginRequest]):
     def action_cycle_theme(self) -> None:
         self.choose_theme(THEMES[(THEMES.index(self.theme_choice) + 1) % len(THEMES)])
 
-    # Polling: live usage (snapshot plus read-only usage GETs) while the dashboard, Switch or Watch is
-    # shown, the snapshot alone while the Auto-switch view is; nothing once the app quits.
+    # Polling: every TICK_SECONDS, the snapshot plus the usage store while the dashboard, Switch or Watch
+    # is shown, the snapshot alone while the Auto-switch view is; nothing once the app quits.
 
     def set_polling(self, mode: Polling | None) -> None:
         """Called as each screen becomes current; the same mode keeps the running cycle."""
@@ -772,8 +780,8 @@ class CodexSwapApp(App[LoginRequest]):
         if mode is None:
             return
         self._cancel = threading.Event()
-        self._querying = False
-        self._poll_timer = self.set_interval(USAGE_SECONDS if mode == "usage" else AUTO_SECONDS, self._observe)
+        self._querying = self._reading = False
+        self._poll_timer = self.set_interval(TICK_SECONDS, self._observe)
         self._observe()
 
     def _stop_polling(self) -> None:
@@ -784,6 +792,7 @@ class CodexSwapApp(App[LoginRequest]):
         self._cancel = None
         self._poll_timer = None
         self._poll_mode = None
+        self._force_next = False
         if self.checking:
             self.checking = False
             self._touch()
@@ -791,22 +800,41 @@ class CodexSwapApp(App[LoginRequest]):
     def action_refresh_usage(self) -> None:
         if self._poll_mode == "usage":
             self.notify("Refreshing usage…", timeout=2)
-            self._observe()
+            self._observe(force=True)
 
-    def _observe(self) -> None:
+    def _observe(self, force: bool = False) -> None:
+        """One tick: a usage pass when none is running, else (and on the Auto-switch view) a
+        snapshot-only read, so other processes' changes still show while a slow pass runs."""
         cancel = self._cancel
-        # One cycle at a time, so usage requests never exceed the backend's own concurrency.
-        if cancel is None or self._querying:
+        if cancel is None:
             return
-        self._querying = True
-        self.run_worker(partial(self._poll, cancel, self._poll_mode == "usage"), thread=True)
+        if self._poll_mode == "usage" and not self._querying:
+            # One pass at a time, so usage requests never exceed the backend's own concurrency.
+            force, self._force_next = force or self._force_next, False
+            self._querying = True
+            self.run_worker(partial(self._poll, cancel, force), thread=True)
+            return
+        if force:
+            self._force_next = True  # The refresh key while a pass runs: the next pass forces.
+        if not self._reading:
+            self._reading = True
+            self.run_worker(partial(self._read_only, cancel), thread=True)
 
-    def _poll(self, cancel: threading.Event, usage: bool) -> None:
+    def _read_only(self, cancel: threading.Event) -> None:
         try:
             self._read_snapshot()
-            if usage and not cancel.is_set():
-                self._call(self._set_checking, cancel)
-                found = self.backend.quotas(cancel)
+        finally:
+            self._call(self._read_done, cancel)
+
+    def _read_done(self, cancel: threading.Event) -> None:
+        if cancel is self._cancel:
+            self._reading = False
+
+    def _poll(self, cancel: threading.Event, force: bool) -> None:
+        try:
+            self._read_snapshot()
+            if not cancel.is_set():
+                found = self.backend.usage(cancel, force=force, on_fetch=partial(self._call, self._set_checking, cancel))
                 if not cancel.is_set():
                     self._call(self._merge_quotas, cancel, found)
         except Exception:
@@ -816,23 +844,26 @@ class CodexSwapApp(App[LoginRequest]):
             self._call(self._polled, cancel)
 
     def _set_checking(self, cancel: threading.Event) -> None:
+        """A request is going out (not merely a read of the store): Watch says "checking usage…"."""
         if cancel is self._cancel:
             self.checking = True
             self._touch()
 
     def _merge_quotas(self, cancel: threading.Event, found: dict[str, Quota]) -> None:
-        # A live miss keeps the prior reading, marked stale, instead of blanking it.
+        # A miss without any reading keeps the prior one, marked stale, instead of blanking it. (The store
+        # already keeps an account's last good reading through a failed request.)
         if cancel is not self._cancel:
             return
         old = self.live_quotas
-        self.live_quotas = {id_: replace(old[id_], unavailable=True) if quota.unavailable and id_ in old else quota
+        self.live_quotas = {id_: replace(old[id_], unavailable=True)
+                            if quota.unavailable and not (quota.five_hour or quota.weekly) and id_ in old else quota
                             for id_, quota in found.items()}
         self.usage_at = time.time()
         self._usage_failing = False
         self._touch()
 
     def _usage_failed(self, cancel: threading.Event) -> None:
-        # One toast per outage, not one per cycle.
+        # One toast per outage, not one per tick.
         if cancel is self._cancel and not self._usage_failing:
             self._usage_failing = True
             self.notify(USAGE_FAILED, severity="error", markup=False)

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import ntpath
 import os
 import posixpath
@@ -22,6 +23,7 @@ import threading
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from . import sessions
 from .backend import BackendError
 from .pool import paths, store
 from .proxy import ProxyHandle, start_proxy
@@ -40,6 +42,8 @@ NOT_FOUND = ("Could not find the official Codex CLI. Install it so codex is on P
 BAD_OVERRIDE = "CODEX_SWAP_REAL_CODEX_BIN must be the full path of the official Codex CLI."
 NO_NODE = "The npm Codex package needs Node.js on PATH."
 NOT_STARTED = "The official Codex CLI could not start."
+
+_logger = logging.getLogger("codex-swap")
 
 # Threads the codex-multi-auth router recorded under its own provider ID (RUNTIME_ROTATION_PROXY_PROVIDER_ID).
 LEGACY_PROVIDER = "codex-multi-auth-runtime-proxy"
@@ -305,9 +309,25 @@ def launch(args: list[str], *, start: Callable[..., ProxyHandle] = start_proxy) 
         return 2
     provider = resume_provider(args)
     command = codex_command()
-    handle = start(codex_home=home, pool_path=pool_path)
+    session = _register_session()
     try:
-        return _run([*command, *codex_args(handle.base_url, provider), *args],
-                    codex_env(os.environ, handle.client_key))
+        handle = start(codex_home=home, pool_path=pool_path)
+        try:
+            return _run([*command, *codex_args(handle.base_url, provider), *args],
+                        codex_env(os.environ, handle.client_key))
+        finally:
+            handle.stop()
     finally:
-        handle.stop()
+        # Every way out of the launch, including Codex ending on a forwarded SIGTERM or SIGHUP.
+        # A process killed outright leaves its entry for the registry's liveness check.
+        if session is not None:
+            sessions.unregister(session)
+
+
+def _register_session() -> Path | None:
+    """Record this launch in the session registry; a failure is logged and does not stop Codex."""
+    try:
+        return sessions.register(os.getcwd())
+    except OSError as error:
+        _logger.warning("Could not record the session (%s)", type(error).__name__)
+        return None

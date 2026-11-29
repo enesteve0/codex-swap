@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable, Literal
 
 from rich.text import Text
@@ -22,6 +22,7 @@ from textual.widgets import ListItem, ListView, Static
 from ..backend import Snapshot
 from ..format import STALE_MS, age_text, duration_text, reset_parts, reset_passed, whole_percent
 from ..model import Quota, Row, Window, key
+from ..usage_store import merge_quota
 
 if TYPE_CHECKING:
     from .app import CodexSwapApp
@@ -136,13 +137,7 @@ def shown_quota(live: Quota | None, cached: Quota | None) -> Quota | None:
     """The reading to show: the newer of live and cached (live on a tie); a live miss keeps the cached
     reading, marked stale. Cached readings can be newer: codex-multi-auth refreshes its quota cache
     while it routes, even when the Auto-switch view (which makes no usage requests) is open."""
-    if live is not None and live.unavailable and not live.five_hour and not live.weekly and cached is not None:
-        return replace(cached, unavailable=True)
-    if live is None:
-        return cached
-    if cached is not None and not cached.unavailable and _windows(cached) and cached.observed_at > live.observed_at:
-        return cached
-    return live
+    return merge_quota(live, cached)
 
 
 def _windows(quota: Quota | None) -> list[Window]:

@@ -39,11 +39,12 @@ any screen. Results and errors appear as short notifications.
 | Quit | Exit the dashboard and stop its quota polling. Open Codex sessions remain independent of the dashboard. |
 
 While the main menu, Switch account or Watch accounts is shown, the dashboard
-refreshes usage with read-only quota requests every minute so the account
-cards stay current; Auto-switch view re-reads the selection every five
-seconds. Polling stops when the dashboard quits or hands over to browser
-sign-in. A highlighted account stays highlighted when a refresh reorders the
-list.
+checks every three seconds and refreshes usage with read-only quota requests
+when a reading is due: at most once per account every three minutes, and less
+often for idle accounts. The account cards stay current. Auto-switch view
+re-reads the selection every three seconds. Polling stops when the dashboard
+quits or hands over to browser sign-in. A highlighted account stays
+highlighted when a refresh reorders the list.
 
 Treat a saved entry's account identity and selected workspace as its target.
 An email may identify more than one workspace, and a slot is a display

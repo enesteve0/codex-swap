@@ -14,14 +14,21 @@ files in their exact format, so both can run at the same time.
 | [`backend.py`](../src/codex_swap/backend.py), [`local.py`](../src/codex_swap/local.py) | The interface the dashboard and CLI share, and its real implementation. |
 | [`pool/`](../src/codex_swap/pool) | The shared pool: path resolution, normalization, serialization, the cross-process lock, and transactions. |
 | [`runtime_state.py`](../src/codex_swap/runtime_state.py) | Read-only cached quota and routing state from codex-multi-auth's runtime files. |
-| [`usage.py`](../src/codex_swap/usage.py) | Read-only live usage requests for the dashboard. |
+| [`usage.py`](../src/codex_swap/usage.py) | Read-only usage requests, each ending in a reading or a classified failure (429, other HTTP status, network). |
+| [`usage_store.py`](../src/codex_swap/usage_store.py), [`poll_policy.py`](../src/codex_swap/poll_policy.py) | The shared usage cache every surface reads, and the cadence that decides when an account is due. |
+| [`pace.py`](../src/codex_swap/pace.py) | Weekly pace: expected use, the ahead-of-pace test, and straight-line projections. |
 | [`auth/`](../src/codex_swap/auth) | Browser sign-in, token claims, and lease-safe token refresh. |
 | [`launcher.py`](../src/codex_swap/launcher.py) | `run`: preconditions, the argument guard, resume provider lookup, and the Codex child process. |
+| [`sessions.py`](../src/codex_swap/sessions.py) | The registry of running `run` sessions and its liveness check. |
 | [`proxy/`](../src/codex_swap/proxy) | The loopback router that sends each Codex request through an eligible saved account. |
-| [`prefs.py`](../src/codex_swap/prefs.py) | The theme preference, Codex Swap's only own file. |
+| [`data_paths.py`](../src/codex_swap/data_paths.py), [`settings.py`](../src/codex_swap/settings.py) | The data root for Codex Swap's own files, and `settings.json`. |
+| [`logging_config.py`](../src/codex_swap/logging_config.py), [`json_output.py`](../src/codex_swap/json_output.py) | The rotating log and `--debug`; the `--json` envelope. |
+| [`fsutil.py`](../src/codex_swap/fsutil.py), [`locking.py`](../src/codex_swap/locking.py) | Atomic 0600 writes and the file lock for those own files. |
 
-The dashboard and CLI use the same backend interface, so dashboard tests
-substitute a fixture backend. Pool, runtime, sign-in, refresh, and router tests
+The data root, settings, usage store, poll policy, pace, logging and JSON
+envelope are ported from Claude Swap 1.2.0 with the closest Codex equivalent;
+each ported module names its source. The dashboard and CLI use the same backend
+interface, so dashboard tests substitute a fixture backend. Pool, runtime, sign-in, refresh, and router tests
 run against a temporary home. Compatibility tests also run the pinned
 codex-multi-auth release from `compat/` as an oracle, so each shared format and
 protocol is checked against the real implementation.
@@ -62,23 +69,90 @@ the quota cache, reset-credit readings, the runtime and app status files, and
 inference activity, read without locking or writing. **Last routed** falls back
 to the account with the most recent recorded inference.
 
-While the main menu, Switch account or Watch accounts is shown, the dashboard
-adds periodic usage GET requests using each workspace's saved access token:
-one cycle on opening and then every 60 seconds, never two cycles at once. A
-cycle reads at most three accounts concurrently, uses bounded request
-timeouts, and checks the response's user and workspace identity before
-accepting quota data. A disabled, invalidated, or expired credential produces
-an unavailable reading without a request. Auto-switch view re-reads only the
-snapshot, every five seconds. Polling stops when the dashboard quits and before
-it hands over to sign-in. Cards show the newer of the live reading and the
-cached quota (codex-multi-auth refreshes that cache while it routes; Codex
-Swap's own router never writes it), and retain usable prior readings, dimmed
-as stale, when a refresh fails.
+### The usage store
+
+Every surface reads usage through one shared cache,
+`<data root>/cache/usage.json`, ported from Claude Swap's usage store. Rows
+are keyed by `model.key(ref)`, the record identity and workspace, so a reorder
+or a token refresh keeps an account's history. Each row holds:
+
+- the last good reading, with its window lengths and the plan the response
+  named (`plan_type`);
+- when it was fetched and last attempted;
+- the error kind, the failure count and the backoff deadline;
+- when the endpoint last answered 429;
+- the next-due plan and its interval;
+- a bounded claim while a request is in flight.
+
+It never holds a token, a header or a response body. Writes are atomic,
+0600, and made under `cache/.usage.lock`; network requests never run while the
+lock is held. A pass first claims the accounts that are due in one locked
+step, then fetches them, then records the outcomes fenced by their claims. A
+second process skips an account another one is fetching, and a crashed
+process's claim expires after 90 seconds.
+
+A pass asks only for accounts whose credential allows a request. A disabled,
+invalidated, expired or missing credential makes no request; it reads as that
+state over the stored reading and is never written. A request is a read-only
+GET of `/wham/usage` with the entry's saved access token, at most three at a
+time, each launched 0.25 seconds after the previous one, with bounded
+timeouts. The response's user and workspace must match before its quota is
+accepted. A failed request is classified as a 429, another HTTP status, a
+timeout, a network or certificate failure, an unreadable body or an identity
+mismatch. A failure updates the error and backoff fields and keeps the last
+good reading.
 
 Readings are placed by the window length the workspace reports: up to six
 hours is the five-hour window and six days or more is the weekly window.
 A reading without a length keeps its reported position. A reading of any
 other length is omitted rather than shown under the wrong label.
+
+When an account is due (`poll_policy.py`, Claude Swap's numbers):
+
+| Rule | Value |
+| --- | --- |
+| Served from the store without a request | younger than 180 s |
+| Normal floor | 180 s |
+| Urgent: the selected account rising at least 1 point within 15 points of its switch line | 60 s |
+| Ceilings while usage is not moving | 300 s for the selected account, 600 s for the others (which start at 300 s) |
+| Exhausted account | 600 s |
+| Movement of at least 1 point | halves the interval; no movement multiplies it by 1.5 |
+| Jitter | ±10% |
+| After a 429 | floor 360 s, growing ×1.5 up to 1800 s, for 3600 s after the hold ends |
+| Never later than | the next window reset plus 60 s |
+| Failure backoff | 30 s × 2^(n-1), capped at 600 s; `Retry-After: 0` on a 429 waits 300 s; a longer 429 `Retry-After` gets 900 s on top, up to 4500 s |
+
+A reading is trusted for switch decisions for 300 s, for up to 3600 s while
+its account is failing or waiting on its plan, and a reading kept through a
+429 until its earliest window reset, at most 7200 s. The switch line comes
+from `autoswitch.threshold` and `autoswitch.weeklyThreshold` in settings; the
+urgent rule applies to the selected account (the pin, else the router's
+cursor).
+
+`Backend.usage` runs one pass and returns, per account, the stored reading
+merged with codex-multi-auth's cached quota by the newer observation time.
+Only codex-multi-auth writes `quota-cache.json`, while it routes; Codex Swap's
+own router never does. A reading whose latest request failed is marked stale.
+`pace.py` computes weekly pace from a stored reading at its own observation
+time: the expected share of the window, "ahead" at 15 points over it, hidden
+for 24 hours after a reset, plus a straight-line exhaustion time and whether
+the window lasts to its reset.
+
+### The dashboard's tick
+
+Like Claude Swap's app, the dashboard ticks every three seconds. On the main
+menu, Switch account and Watch accounts, a tick re-reads the snapshot and runs
+a usage pass in a worker. The store decides whether anything is fetched, so
+most ticks make no request. Only one pass runs at a time; while a slow pass
+runs, ticks still re-read the snapshot. The newest snapshot read wins. Watch
+shows "checking usage…" only while a request is out. `f` asks the next pass
+to also fetch readings older than 180 s before their plan; backoff and 429
+holds still apply. Auto-switch view re-reads only the snapshot and makes no
+usage request. Ticks stop when the dashboard quits and before it hands over
+to sign-in.
+
+Cards show the merged reading. They keep a usable prior reading, dimmed as
+stale, when a request fails.
 
 ## Dashboard
 
@@ -138,15 +212,58 @@ overrides of its built-in provider, and its API-key mode forces an onboarding
 that writes `auth.json`. Direct Codex sessions use the official CLI's own launch
 and authentication path.
 
+## Codex Swap's own files
+
+Codex Swap keeps its own state in its data root (`data_paths.py`, Claude
+Swap's layout): `~/.codex-swap/` on macOS and Windows, and
+`$XDG_DATA_HOME/codex-swap` (default `~/.local/share/codex-swap`) on Linux.
+The pool drops unknown top-level keys, and codex-multi-auth strips unknown row
+keys, so none of this lives in the pool.
+
+| File | Contents |
+| --- | --- |
+| `settings.json` | `schemaVersion` 1 and the `autoswitch`, `ui` and `updates` settings (`settings.py`). |
+| `cache/usage.json` | The usage store. |
+| `sessions/<pid>.json` | One entry per running `run` session. |
+| `codex-swap.log` | The log, rotated at 1 MB with three backups. |
+| `accounts.json`, `mappings.json`, `menubar_settings.json`, `autoswitch_state.json`, `cache/update_check.json` | Reserved for per-account metadata, run mappings, the menu bar, the auto-switch engine and the update check. |
+
+Everything there is written atomically with 0600 files in 0700 directories.
+A write through a symlinked file lands where the link points, and the link
+stays.
+
+**Settings.** Reading `settings.json` is forgiving: a missing or corrupt file
+gives defaults, and an out-of-range value is clamped. A write
+(`settings.set_setting`) is strict, changes only that key, and refuses to
+replace a corrupt file. Keys nothing reads are kept, and `unrecognized_keys`
+reports them with a "did you mean" suggestion. On the first load, while
+`settings.json` does not exist, the theme from the old
+`~/.config/codex-swap/preferences.json` (or under `XDG_CONFIG_HOME` or Windows
+`APPDATA`) is copied into `ui.theme`: System becomes auto, Dark becomes dark
+and Light becomes light. The old file is never deleted.
+
+**Session registry.** `run` writes `sessions/<pid>.json` (`pid`, `startedAt`,
+`cwd`, and an `account` field, null for now) before Codex starts. It removes
+the entry however the launch ends: a normal exit, Codex ending on a forwarded
+signal, a failed start or an exception. `sessions.live_sessions()` returns the
+entries whose process still exists, using `os.kill(pid, 0)` on POSIX and
+psutil on Windows, and deletes the rest, such as those left by a killed
+process.
+
+**Log.** `codex-swap.log` is created on the first record written; a command
+that logs nothing leaves no file. It records INFO and above, such as failed
+usage requests by slot and error kind. `--debug` adds DEBUG records and
+copies them to stderr. Records never contain a token, request headers, a
+response body or an email.
+
 ## Data boundaries
 
-The dashboard writes only the theme preference to its own config directory.
-It respects `XDG_CONFIG_HOME`, Windows `APPDATA`, or the default
-`~/.config/codex-swap/preferences.json`. Account edits, sign-in, refresh, and
-router write-backs go through the pool transaction. The CLI and Codex own the
-conversation files.
+The CLI and dashboard write their own files only in the data root. Account
+edits, sign-in, refresh, and router write-backs go through the pool
+transaction. The CLI and Codex own the conversation files.
 
 Use synthetic credentials and conversations for fixtures. Treat the native
 login, the pool and its backups, real account or workspace data, and user
 transcripts as private local state. The test suite refuses writes to the real
-Codex home and runs every oracle process in a temporary home.
+Codex home and to the real data root (every platform's layout), and runs
+every oracle process in a temporary home.
