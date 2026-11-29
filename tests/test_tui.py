@@ -91,14 +91,22 @@ def slots(app: CodexSwapApp) -> list[str]:
 
 
 async def settle(pilot: Pilot) -> None:
-    """Let worker threads finish and their callbacks redraw."""
-    for _ in range(20):
+    """Let worker threads finish and their callbacks redraw, until the screen stops changing.
+
+    Some redraws land a moment later on a slow machine (the footer's key hints, a list rebuilt
+    after a read), so one pause after the workers is not enough.
+    """
+    previous = None
+    for _ in range(50):
         await pilot.pause()
         running = [worker for worker in pilot.app.workers if not worker.is_finished]
-        if not running:
-            break
-        await pilot.app.workers.wait_for_complete(running)
-    await pilot.pause()
+        if running:
+            await pilot.app.workers.wait_for_complete(running)
+            continue
+        current = screen(pilot.app)
+        if current == previous:
+            return
+        previous = current
 
 
 @asynccontextmanager
