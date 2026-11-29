@@ -70,8 +70,9 @@ timeouts, and checks the response's user and workspace identity before
 accepting quota data. A disabled, invalidated, or expired credential produces
 an unavailable reading without a request. Auto-switch view re-reads only the
 snapshot, every five seconds. Polling stops when the dashboard quits and before
-it hands over to sign-in. Cards merge live readings over the cached quota and
-retain usable prior readings, dimmed as stale, when a refresh fails.
+it hands over to sign-in. Cards show the newer of the live reading and the
+cached quota (the routed Codex keeps the cache current), and retain usable
+prior readings, dimmed as stale, when a refresh fails.
 
 Readings are placed by the window length the workspace reports: up to six
 hours is the five-hour window and six days or more is the weekly window.

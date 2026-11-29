@@ -39,7 +39,7 @@ ModeRow {
 
 #accounts-panel {
     height: auto;
-    /* Capped so the menu below stays reachable; rows that do not fit are counted instead. */
+    /* Capped from the screen height (DashboardScreen.on_resize) so the whole main menu stays visible. */
     max-height: 50%;
     padding: 1 3;
     background: $background;

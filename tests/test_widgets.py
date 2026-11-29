@@ -1,6 +1,7 @@
 """Usage bars, cards, compact rows and the mode badge as pure renderers (no running app)."""
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
 
 import pytest
@@ -200,6 +201,16 @@ def test_a_live_miss_keeps_the_cached_reading_marked_stale() -> None:
     kept = shown_quota(Quota(observed_at=NOW, unavailable=True), cached)
     assert kept is not None and kept.unavailable and kept.five_hour == cached.five_hour
     assert shown_quota(Quota(observed_at=NOW, unavailable=True), None) == Quota(observed_at=NOW, unavailable=True)
+
+
+def test_a_newer_cached_reading_beats_an_older_live_one() -> None:
+    # The routed Codex keeps the cache current while the Auto-switch view makes no usage requests.
+    newer = fresh(observed=NOW)
+    older_live = fresh(10, 10, observed=NOW - 10 * MINUTE)
+    assert shown_quota(older_live, newer) is newer
+    assert shown_quota(replace(older_live, unavailable=True), newer) is newer  # a kept, stale live reading
+    assert shown_quota(older_live, replace(newer, unavailable=True)) is older_live
+    assert shown_quota(older_live, Quota(observed_at=NOW)) is older_live  # a newer cache without windows
 
 
 def test_panel_expands_the_selected_account_and_fits_a_large_pool() -> None:

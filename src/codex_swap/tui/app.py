@@ -49,6 +49,11 @@ CRUMBS = {"home": "menu", "add": "add account", "toggle": "disable / enable", "r
           "theme": "theme"}
 BACK = "← back"
 USAGE_SECONDS, AUTO_SECONDS = 60, 5
+# Rows the dashboard keeps beside the accounts panel so the whole main menu stays on screen: the badge
+# row with its margin (2), the menu title with its margin (2), the menu's top padding (1), the eight
+# entries and the footer (1). The panel keeps at least its padding, border, the card and a count line.
+MENU_ROWS = 2 + 2 + 1 + len(ROOT_MENU) + 1
+PANEL_MIN_ROWS = 3 + 3 + 1
 CHANGE_NOTICES = {"auto": "Automatic selection is on.", "remove": "Saved account removed. Its chats are still in Codex.",
                   "enable": "Account enabled.", "disable": "Account disabled."}
 CHANGE_FAILED = "Could not save the account change."
@@ -111,6 +116,11 @@ class DashboardScreen(CodexScreen):
     def on_mount(self) -> None:
         self.query_one("#menu", Choices).focus()
         self.watch(self.app, "revision", self._redraw)
+
+    def on_resize(self, event: events.Resize) -> None:
+        # The panel takes what the main menu leaves; rows that do not fit are counted instead.
+        panel = self.query_one(AccountsPanel)
+        panel.styles.max_height = max(PANEL_MIN_ROWS, event.size.height - MENU_ROWS)
 
     async def _redraw(self, _revision: int = 0) -> None:
         app = self.codex

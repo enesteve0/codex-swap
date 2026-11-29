@@ -133,10 +133,16 @@ EMPTY_HINT = "No saved accounts. Choose Add account."
 
 
 def shown_quota(live: Quota | None, cached: Quota | None) -> Quota | None:
-    """The reading to show: live when it has one; a live miss keeps the cached reading, marked stale."""
+    """The reading to show: the newer of live and cached (live on a tie); a live miss keeps the cached
+    reading, marked stale. Cached readings can be newer: the routed Codex keeps writing them while the
+    Auto-switch view, which makes no usage requests, is open."""
     if live is not None and live.unavailable and not live.five_hour and not live.weekly and cached is not None:
         return replace(cached, unavailable=True)
-    return live if live is not None else cached
+    if live is None:
+        return cached
+    if cached is not None and not cached.unavailable and _windows(cached) and cached.observed_at > live.observed_at:
+        return cached
+    return live
 
 
 def _windows(quota: Quota | None) -> list[Window]:

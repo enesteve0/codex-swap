@@ -15,9 +15,10 @@ from textual.pilot import Pilot
 from textual.widgets import ListView, Static
 
 from codex_swap.backend import BackendError, LoginRequest, Snapshot, Theme
+from codex_swap.format import clock_text
 from codex_swap.model import AccountRef, Operation, Quota, Row, Window, key
 from codex_swap.tui import CodexSwapApp
-from codex_swap.tui.app import UNREADABLE, USAGE_FAILED
+from codex_swap.tui.app import ROOT_MENU, UNREADABLE, USAGE_FAILED
 from codex_swap.tui.widgets import AccountItem, AccountList, MenuItem
 
 ROWS = [Row(ref=AccountRef(f"record-{i}", workspace), slot=i + 1, email="same@example.test", workspace=workspace,
@@ -239,11 +240,13 @@ async def test_an_empty_pool_points_to_add_account() -> None:
 
 async def test_watch_marks_stale_readings_missing_windows_and_whole_percent() -> None:
     now = time.time() * 1000
-    cached = {key(ROWS[0].ref): Quota(observed_at=now - 600_000,
-                                      five_hour=Window(12.6, now + 2 * 3600_000 + 60_000))}
+    reset = now + 2 * 3600_000 + 60_000
+    cached = {key(ROWS[0].ref): Quota(observed_at=now - 600_000, five_hour=Window(12.6, reset))}
+    # "21:50" on the same day, "Nov 30 00:14" after midnight, so the test holds at any hour.
+    clock = re.escape(clock_text(reset, now) or "")
     async with dashboard(FixtureBackend(replace(STATE, quotas=cached)), "watch") as (app, _):
         text = screen(app)
-        assert re.search(r"● active   · 10m ago\n\s+5h ━━━╸─{26}  13%  resets 2h[^·\n]* · \d\d:\d\d\n"
+        assert re.search(r"● active   · 10m ago\n\s+5h ━━━╸─{26}  13%  resets 2h[^·\n]* · " + clock + r"\n"
                          r"\s+7d ─{30}  usage unknown\n", text)
         quota = app.quota(ROWS[0])
         assert quota is not None and now - quota.observed_at > 300_000  # dimmed as stale (see test_widgets)
@@ -630,6 +633,7 @@ async def test_a_large_pool_on_a_small_terminal_keeps_the_menu_reachable() -> No
     async with dashboard(FixtureBackend(replace(STATE, accounts=rows)), size=(100, 24)) as (app, pilot):
         text = screen(app)
         assert "● active" in text and re.search(r"… \d+ more · w watches every account", text)
-        assert "Switch account…" in text
+        # The whole main menu is on screen at 24 rows, without scrolling.
+        assert all(re.search(rf"^\s+{re.escape(label)}$", text, re.M) for label, _ in ROOT_MENU)
         await press(pilot, "up")
         assert highlighted(app) == "Quit" and "Quit" in screen(app)
