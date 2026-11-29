@@ -4,13 +4,16 @@ An audit hook refuses any write, rename, removal or directory change under the r
 home, codex-multi-auth directory, Codex Swap data root (every platform's layout) or the old
 config directory, resolved before any test can change the environment. Every test also runs
 with HOME, CODEX_HOME, CODEX_MULTI_AUTH_DIR, XDG_CONFIG_HOME and XDG_DATA_HOME pointed at a
-fresh temporary home, and leaves no log handler behind.
+fresh temporary home, and leaves no log handler behind. A usage request to anything but a loopback
+fake fails the test: `list`, `status` and the switch strategies fetch through the usage store now,
+and a fixture token with real-looking claims must never reach chatgpt.com.
 """
 from __future__ import annotations
 
 import logging
 import os
 import sys
+import urllib.parse
 from pathlib import Path
 
 import pytest
@@ -92,3 +95,22 @@ def no_leftover_log_handlers() -> object:
         handler.close()
         logger.removeHandler(handler)
     logger.setLevel(logging.NOTSET)
+
+
+@pytest.fixture(autouse=True)
+def no_real_usage_requests(monkeypatch: pytest.MonkeyPatch) -> object:
+    """Refuse (and fail the test on) a usage request whose base is not a loopback fake."""
+    from codex_swap import usage
+    real = usage.fetch_usage
+    refused: list[str] = []
+
+    def guarded(account: dict, *, base: str = usage.CHATGPT_BASE, **options: object) -> object:
+        host = urllib.parse.urlsplit(base).hostname or ""
+        if host not in ("127.0.0.1", "localhost", "::1"):
+            refused.append(host)
+            raise AssertionError(f"test tried a real usage request to {host}")
+        return real(account, base=base, **options)
+
+    monkeypatch.setattr(usage, "fetch_usage", guarded)
+    yield
+    assert not refused, f"unstubbed usage request(s) to {sorted(set(refused))}"

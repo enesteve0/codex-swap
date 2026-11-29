@@ -359,6 +359,75 @@ whichever account holds that slot now, until the affinity entry expires
 (20 minutes) or is cleared. This happens with or without the bump, after
 codex-multi-auth's own delete too, and never in pinned mode.
 
+### P2b status (2026-11-29): CLI and account parity
+
+The command line is rewritten to Claude Swap's verb table (`cli.py` for the
+parsers, help and guards; `switcher.py` for the operations, messages and JSON
+shapes): `list`/`ls`, `status`, `switch` (bare rotates; `--strategy best` or
+`next-available`; `<num|email|alias>` with `--force`), `add` with `--slot` and
+`--alias`, `remove`/`rm` with its confirmation, `enable`, `disable`,
+`threshold`, `priority`, `alias`, `swap`, `move`, `config`, `tui`, `watch`,
+`theme`, `purge`, `help`, `--version`, `--debug` and the root guard.
+Per-account alias, threshold and priority live in `accounts.json`
+(`accounts_meta.py`), keyed by account identity. `list` and `status` read the
+usage store (closing P1's two open items: they no longer show only the cached
+quota, and a switch pulls the new account's poll plan forward). `auto` and
+`run` keep their earlier forms until P3 and P5.
+
+Deliberate differences from Claude Swap:
+- A usage error exits 1, not argparse's 2, and in JSON mode it prints the
+  error envelope: Codex Swap's exit statuses stay 0, 1 and 130. `--version`
+  prints `codex-swap X` for both commands. The hidden legacy flags Claude
+  Swap's parser keeps (`--list`, `--switch`, …) come along with its parser.
+- The active account is the selected one (the pin, else the router's
+  cursor), and a switch pins it through the pool transaction. `status` adds
+  the Codex-only mode and last routed account. Switching to the pinned
+  account is a no-op; `--force` pins it again and clears its rate-limit
+  markers, the Codex counterpart of rewriting the live login (Claude Swap's
+  other `--force` effect, skipping the backup, has none). An account must be
+  Ready, even with `--force`. Switching to the account automatic mode already
+  uses pins it (`reason: "pinned"` in JSON).
+- `add` is browser sign-in and also signs in again to a saved entry
+  (`add <num|email>`). The sign-in is saved first; `--slot N` then moves it,
+  asking before it removes another account at N. Declining, or having no
+  terminal and no `--yes`, leaves the sign-in where the login write put it.
+  `add` never changes the selection. Slots are dense, so `--slot N` accepts 1
+  to the count plus one, and `move a N` always trades places with the account
+  at N.
+- `remove` keeps `--yes` and refuses without a terminal (Claude Swap always
+  reads the answer from standard input). It ignores the session registry
+  until P5.
+- `list` marks weekly pace with the dashboard rows' `(ahead)` (Claude Swap's
+  `list` prints `(ahead of pace)`), shows the plan the usage endpoint named
+  (no lapsed-subscription highlight: the endpoint reports none), and prints a
+  sign-in hint instead of Claude Swap's first-run "add the current login?"
+  prompt. Percentages round halves up, as the dashboard does (Claude Swap's
+  `%.0f` rounds them to even); a window whose reset has passed shows `in 0m`,
+  as in Claude Swap. Duplicate logins are found by an identical refresh token
+  or the same user in the same workspace. The lockstep warning also skips
+  accounts at 0% in both windows, since an unused Codex window may report a
+  rolling reset.
+- `run` and `auto` keep their arguments, but share the new error output: an
+  `Error: ` prefix, argparse-style usage lines, and `coswap` in hints.
+- `add --slot` with the count plus one, for an account already saved, moves
+  it to the last slot (the rows after it shift up).
+- JSON keeps the earlier fields and adds Claude Swap's, without
+  `organizationUuid`, `isOrganization` and `loginExpiresAt` (script output
+  never carries workspace ids, and Codex exposes no refresh-token expiry);
+  `workspace` stands for `organizationName`, and a disabled entry, which Codex
+  Swap never reads, has `usageStatus: "disabled"`.
+- Emails match without regard to case. At a terminal, an email shared by two
+  workspaces asks which one for `switch` and `remove` only.
+- The command line's colors follow `ui.theme`, but `auto` uses the dark
+  colors without asking the terminal for its background.
+- `purge` removes the data root and the old preferences file (so the theme is
+  not migrated back), refuses when the Codex home or the pool lies inside the
+  data root (or the reverse), and needs `--yes` without a terminal.
+- `add --slot` over another account is one pool write. While the pin survives
+  it, the generation is left alone, as for a reorder, so a running
+  codex-multi-auth router keeps its pin (docs/ARCHITECTURE.md, "Pool
+  reorders").
+
 ### Not applicable to Codex
 
 These Claude Swap features depend on Claude-only internals and are left out:
@@ -375,7 +444,12 @@ These Claude Swap features depend on Claude-only internals and are left out:
   already share one `CODEX_HOME`);
 - the usage store's dead refresh-token quarantine and refused-credential
   stamps (Codex Swap never refreshes a token to read usage), and the
-  organization-policy 403 classification.
+  organization-policy 403 classification;
+- `add-token` and its `--email`, `unclaimed`, `list --token-status`, the
+  `--model` filter of `switch --strategy`, and the login-expiry row under
+  each account in `list` and `status`;
+- moving session profiles and credential backups with `swap` and `move`
+  (Codex Swap keeps neither; rows move whole in the pool).
 
 ## Risks, ranked, with mitigation
 1. **Pool interop** (lock, schema, pending-auth, recordId). Mitigated by

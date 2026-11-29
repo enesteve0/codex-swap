@@ -402,14 +402,37 @@ def _now_ms() -> int:
     return time.time_ns() // 1_000_000
 
 
-def sign_in(target: AccountRef | None = None, *, prompt: Callable[[str], str] = input, emit: Callable[[str], None] = print,
-            open_browser: Callable[[str], bool] = webbrowser.open, auth_base: str = oauth.AUTH_BASE,
-            chatgpt_base: str = oauth.CHATGPT_BASE, callback_port: int = oauth.CALLBACK_PORT,
-            timeout_s: float = 300) -> str:
+@dataclass(frozen=True)
+class SignInResult:
+    """What a sign-in did: the user-facing message and, unless it was cancelled, the entry written.
+
+    `ref` and `slot` (1-based) describe the written row as it stood in the saved pool; `outcome` is
+    apply_login's ("inserted", "updated" or "rebound").
+    """
+    message: str
+    ref: AccountRef | None = None
+    slot: int | None = None
+    outcome: str | None = None
+
+
+def sign_in(target: AccountRef | None = None, **options: Any) -> str:
     """Add a ChatGPT account, or sign in again to the saved entry `target`, in a plain terminal.
 
     Returns a user-facing result. Raises BackendError with a message safe to show (never
     tokens or server bodies). `callback_port=0` binds an ephemeral port (tests).
+    """
+    return sign_in_result(target, **options).message
+
+
+def sign_in_result(target: AccountRef | None = None, *, prompt: Callable[[str], str] = input,
+                   emit: Callable[[str], None] = print, open_browser: Callable[[str], bool] = webbrowser.open,
+                   auth_base: str = oauth.AUTH_BASE, chatgpt_base: str = oauth.CHATGPT_BASE,
+                   callback_port: int = oauth.CALLBACK_PORT, timeout_s: float = 300,
+                   check: Callable[[AccountRef, Pool], None] | None = None) -> SignInResult:
+    """`sign_in`, reporting the entry the login wrote.
+
+    `check` runs inside the pool transaction with the written row's reference and the pool about to
+    be saved; raising BackendError there saves nothing (the CLI's alias check for `add --alias`).
     """
     try:
         snapshot = store.read_pool()
@@ -429,14 +452,18 @@ def sign_in(target: AccountRef | None = None, *, prompt: Callable[[str], str] = 
         selection = resolve_login(tokens, expected, prompt=prompt, emit=emit,
                                   check_accounts=lambda token: oauth.fetch_authorized_accounts(token, chatgpt_base=chatgpt_base))
     except (_Cancelled, KeyboardInterrupt):
-        return CANCELLED
+        return SignInResult(CANCELLED)
 
     result: dict[str, Any] = {}
 
     def change(pool: Pool) -> Pool:
         revised, result["outcome"], index = apply_login(pool, tokens, selection, _now_ms(), target=target,
                                                         expected=expected, hint=hint)
-        result["enabled"] = revised["accounts"][index].get("enabled") is not False
+        written = revised["accounts"][index]
+        result["enabled"] = written.get("enabled") is not False
+        result["ref"], result["slot"] = ref(written), index + 1
+        if check is not None:
+            check(result["ref"], revised)
         return revised
 
     try:
@@ -447,6 +474,5 @@ def sign_in(target: AccountRef | None = None, *, prompt: Callable[[str], str] = 
         raise BackendError("Could not save the sign-in. Try again after other Codex account operations finish.") from None
     if not result["enabled"]:
         emit("This saved account is still disabled and stays out of rotation. Enable it from the dashboard to use it.")
-    if target is not None:
-        return REFRESHED
-    return ADDED if result["outcome"] == "inserted" else UPDATED
+    message = REFRESHED if target is not None else ADDED if result["outcome"] == "inserted" else UPDATED
+    return SignInResult(message, result["ref"], result["slot"], result["outcome"])

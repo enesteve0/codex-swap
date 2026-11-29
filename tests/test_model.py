@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import pytest
 
-from codex_swap.model import (SelectionError, Window, clean, move, mutate, place_windows, ref, rows,
-                              select_row, selected_index, swap)
+import dataclasses
+
+from codex_swap.model import (AmbiguousSelection, SelectionError, Window, clean, move, mutate, place_windows, ref,
+                              replace, rows, select_row, selected_index, swap)
 from codex_swap.pool.record_id import derive_record_id
 
 NOW = 1_800_000_000_000
@@ -27,14 +29,29 @@ def pool(accounts=None) -> dict:
 
 
 def test_duplicate_email_requires_a_slot_and_reordered_accounts_still_target_the_record() -> None:
-    with pytest.raises(SelectionError, match="multiple workspaces"):
-        select_row(rows([A, B], NOW), A["email"])
+    with pytest.raises(AmbiguousSelection) as ambiguous:
+        select_row(rows([A, B], NOW), A["email"].upper())
+    assert str(ambiguous.value) == ("Email 'SAME@EXAMPLE.TEST' is ambiguous — matches accounts: 1 [Personal], "
+                                    "2 [Business]. Use account number instead (e.g., coswap switch 1).")
+    assert [row.slot for row in ambiguous.value.rows] == [1, 2]
     selection = select_row(rows([A, B], NOW), "2")
     updated = mutate(pool([C, B, A]), "switch", selection.ref, NOW)
     assert updated["pinnedAccountIndex"] == 1
     assert updated["accounts"][1]["recordId"] == B["recordId"]
     assert updated["affinityGeneration"] == 8
     assert updated["activeIndexByFamily"] == {"codex": 1}
+
+
+def test_a_target_is_a_slot_then_an_alias_then_an_email() -> None:
+    """Claude Swap's resolution order and messages; an alias matches without regard to case."""
+    items = [dataclasses.replace(row, alias=alias) for row, alias in zip(rows([A, B, C], NOW), ["", "dev", "ops"])]
+    assert select_row(items, "3").slot == 3 and select_row(items, "03").slot == 3
+    assert select_row(items, "DEV").slot == 2
+    assert select_row(items, " other@example.test ").slot == 3
+    with pytest.raises(SelectionError, match="^Account-4 does not exist$"):
+        select_row(items, "4")
+    with pytest.raises(SelectionError, match="^No account found with identifier: nobody$"):
+        select_row(items, "nobody")
 
 
 def test_a_stale_workspace_or_removed_record_cannot_be_touched() -> None:
@@ -176,3 +193,19 @@ def test_a_reference_survives_the_router_assigning_a_record_id() -> None:
 
 def test_terminal_controls_are_stripped_from_untrusted_labels() -> None:
     assert clean("\x1b\u202ehello\n") == "  hello "
+
+
+def test_an_overwrite_keeps_the_generation_while_the_pin_survives() -> None:
+    """`add --slot` over another account (replace): a surviving pin keeps its account, so, like a
+    reorder, the generation stays (tests/test_reorder.py proves why against the real router).
+    Overwriting the pinned entry drops the pin and keeps the removal's bump."""
+    across = replace(pool_with(pinnedAccountIndex=1), ref(C), ref(A), 3, NOW)  # A to slot 3 over C, pin B
+    assert [a["recordId"] for a in across["accounts"]] == [B["recordId"], A["recordId"]]
+    assert (across["pinnedAccountIndex"], across["affinityGeneration"]) == (0, 7)
+    over_pin = replace(pool_with(pinnedAccountIndex=1), ref(B), ref(C), 2, NOW)
+    assert ("pinnedAccountIndex" in over_pin, over_pin["affinityGeneration"]) == (False, 8)
+    unpinned = replace(pool_with(), ref(B), ref(C), 2, NOW)
+    assert ("pinnedAccountIndex" in unpinned, unpinned["affinityGeneration"]) == (False, 8)
+    fresh = replace({k: v for k, v in pool_with(pinnedAccountIndex=0).items() if k != "affinityGeneration"},
+                    ref(B), ref(C), 2, NOW)
+    assert "affinityGeneration" not in fresh and fresh["pinnedAccountIndex"] == 0

@@ -297,6 +297,70 @@ def test_a_reordered_pool_loads_in_codex_multi_auth_with_the_same_identities(tem
     assert named(loaded, loaded["pinnedAccountIndex"]) == pinned
 
 
+# `add --slot N` over another account (model.replace): the occupant's removal and the move, in one
+# transaction. The pinned account, the writes, the order left, the pin after a pre-write manager's
+# stale save, and the generation left: unchanged whenever the pin survives, like a reorder.
+REPLACE_SCENARIOS: dict[str, tuple[str, list[Edit], str, str, int]] = {
+    # A new account over the occupant of slot 1, above the pin: no bump, and the pin keeps c.
+    "above-the-pin": ("c", [sign_in_d, lambda pool: model.replace(pool, ref_named(pool, "a"), ref_named(pool, "d"), 1,
+                                                                  now_ms())], "dbc", "c", 5),
+    # A new account over slot 2, below the pin: the pin survives, so no bump either.
+    "below-the-pin": ("a", [sign_in_d, lambda pool: model.replace(pool, ref_named(pool, "b"), ref_named(pool, "d"), 2,
+                                                                  now_ms())], "adc", "a", 5),
+}
+
+
+@oracle.requires_oracle
+@MODES
+@pytest.mark.parametrize("name", REPLACE_SCENARIOS)
+def test_an_add_slot_overwrite_survives_the_save_of_a_router_loaded_before_it(temp_home: Path, name: str,
+                                                                              native: bool) -> None:
+    pinned, edits, order, kept, generation = REPLACE_SCENARIOS[name]
+    write_pool(pinnedAccountIndex="abc".index(pinned), activeIndexByFamily={family: 0 for family in MODEL_FAMILIES})
+    run = run_router(temp_home, edits, reply="break", native=native)
+    save = stale_save(run)
+    assert saved_name(save, "pinnedAccountIndex") == kept == pinned
+    assert names(run.final) == order and named(run.final, run.final["pinnedAccountIndex"]) == pinned
+    assert run.final["affinityGeneration"] == generation
+    assert run.next == pinned
+
+
+@oracle.requires_oracle
+@MODES
+@pytest.mark.parametrize("bump", [False, True], ids=["no-bump", "bump"])
+def test_an_add_slot_overwrite_that_moves_an_account_across_the_pin_keeps_it(temp_home: Path, native: bool,
+                                                                              bump: bool) -> None:
+    """Signing in again to an account above the pin with `--slot` naming an account below it: the
+    occupant's removal and the move shift the pin's index, as a reorder does. Without a bump the pin
+    keeps its account; the control shows that a bump (the removal's own rule below the pin) would
+    let a manager loaded before the write re-apply the new index to its old list."""
+    write_pool(pinnedAccountIndex=1, activeIndexByFamily={family: 0 for family in MODEL_FAMILIES})
+    edit: Edit = lambda pool: model.replace(pool, model.ref(C), model.ref(A), 3, now_ms())  # noqa: E731
+    run = run_router(temp_home, [bumped(edit) if bump else edit], reply="break", native=native)
+    assert names(run.written) == "ba" and named(run.written, run.written["pinnedAccountIndex"]) == "b"
+    assert run.written["affinityGeneration"] == (6 if bump else 5)
+    save = stale_save(run)
+    kept = "a" if bump else "b"
+    assert saved_name(save, "pinnedAccountIndex") == kept
+    assert named(run.final, run.final["pinnedAccountIndex"]) == kept
+    assert run.next == kept
+
+
+@oracle.requires_oracle
+@pytest.mark.parametrize("name", REPLACE_SCENARIOS)
+def test_an_add_slot_overwrite_loads_in_codex_multi_auth(temp_home: Path, name: str) -> None:
+    pinned, edits, order, _, generation = REPLACE_SCENARIOS[name]
+    write_pool(pinnedAccountIndex="abc".index(pinned),
+               activeIndexByFamily={family: 0 for family in MODEL_FAMILIES} | {"codex": 2})
+    for edit in edits:
+        store.transaction(edit)
+    ours = store.read_pool()
+    loaded = oracle.call("load", temp_home)["result"]
+    assert loaded == oracle.call("normalize", temp_home, data=ours)["result"]
+    assert names(loaded) == order and record_ids(loaded) == record_ids(ours)
+    assert named(loaded, loaded["pinnedAccountIndex"]) == pinned and loaded["affinityGeneration"] == generation
+
+
 # The backend methods (the dashboard and CLI's entry points)
 
 def test_the_backend_reorders_through_the_transaction_and_re_matches_each_target() -> None:

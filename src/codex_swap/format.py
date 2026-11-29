@@ -117,3 +117,29 @@ def reset_parts(window: Window | None, now_ms: float | None = None) -> tuple[str
     short = f"resets {duration_text(left)}" if left > 0 else f"reset {duration_text(-left)} ago"
     clock = clock_text(window.reset_at_ms, now_ms)
     return short, f"{short} · {clock}" if clock else short
+
+
+# Command-line wording (Claude Swap's oauth.format_countdown and reset_clock_string, realiti4/claude-swap, MIT)
+
+def countdown_text(seconds: float) -> str:
+    """"5d 12h" / "1h 59m" / "45m": the grammar of every countdown `list` and `status` show."""
+    total = max(0, int(seconds))
+    days, remainder = divmod(total, 86400)
+    hours, remainder = divmod(remainder, 3600)
+    minutes = remainder // 60
+    if days > 0:
+        return f"{days}d {hours}h"
+    if hours > 0:
+        return f"{hours}h {minutes}m"
+    return f"{minutes}m"
+
+
+def reset_strings(reset_at_ms: float, now_ms: float | None = None) -> tuple[str, str] | None:
+    """``(countdown, clock)`` for a window's reset, recomputed at render time; None when unusable."""
+    if not _finite(reset_at_ms):
+        return None
+    now_ms = _now_ms() if now_ms is None else now_ms
+    clock = clock_text(reset_at_ms, now_ms)
+    if clock is None:
+        return None
+    return countdown_text((reset_at_ms - now_ms) / 1000), clock

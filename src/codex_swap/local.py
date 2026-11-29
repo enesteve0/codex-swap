@@ -1,21 +1,32 @@
 """The real backend: the shared pool, upstream's runtime files, live usage and sign-in."""
 from __future__ import annotations
 
+import dataclasses
+import hashlib
+import logging
 import math
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
+from dataclasses import dataclass
 from typing import Any, Mapping
 
 from . import model, settings
+from .accounts_meta import (AccountMeta, AccountsMeta, MetadataError, normalize_account_priority,
+                            normalize_account_threshold, normalize_alias)
 from .backend import BackendError, Snapshot, Theme
-from .model import AccountRef, Operation, Quota, SelectionError, key, mutate, place_windows, ref, rows, selected_index
+from .model import (AccountRef, Operation, Quota, Row, SelectionError, key, mutate, place_windows, ref, rows,
+                    selected_index)
 from .pool import store
 from .pool.lock import PoolLockError
 
 UNREADABLE = "Saved account storage could not be validated."
 BUSY = "Could not save the account change. Try again after other Codex account operations finish."
+NO_ACCOUNTS = "There are no saved accounts. Use Add account first."
+STALE = "The selected account or workspace has changed. Reopen the account list."
+
+_logger = logging.getLogger("codex-swap")
 
 
 def _now_ms() -> int:
@@ -47,13 +58,55 @@ def _cached_quota(entry: Mapping[str, Any] | None) -> Quota | None:
     return Quota(observed_at=observed, five_hour=windows.get("five_hour"), weekly=windows.get("weekly"))
 
 
+@dataclass(frozen=True)
+class AccountUsage:
+    """One account's usage for a listing: the usage store's entry and codex-multi-auth's cached quota."""
+
+    entry: Any  # usage_store.UsageEntry (imported lazily with the store)
+    cached: Quota | None = None
+
+    def display(self, now_s: float) -> Quota | None:
+        """What a listing shows: the newer of the stored reading and the cached quota, marked stale
+        after a failed request (the dashboard's merge)."""
+        from .usage_store import merge_quota
+        return merge_quota(self.entry.display_quota(now_s), self.cached)
+
+    def decision(self, now_s: float) -> tuple[Quota | str | None, float | None]:
+        """``(value, observed_s)`` for a decision or a script: the usage store's decision value (a
+        sentinel, a trusted reading, or None), unless codex-multi-auth's cached quota is newer and
+        still recent enough to trust."""
+        from .usage_store import STALE_OK_S
+        value = self.entry.decision_value()
+        if isinstance(value, str):
+            return value, None
+        observed = self.entry.fetched_at if value is not None else None
+        cached = self.cached
+        if (cached is not None and not cached.unavailable and (cached.five_hour or cached.weekly)
+                and now_s - cached.observed_at / 1000 <= STALE_OK_S
+                and (value is None or cached.observed_at > value.observed_at)):
+            return cached, cached.observed_at / 1000
+        return value, observed
+
+
+@dataclass(frozen=True)
+class DuplicateLogin:
+    """Two saved entries that provably authenticate as the same login (Claude Swap's duplicate
+    detection): the same refresh token ("credential"), or the same user in the same workspace
+    ("identity")."""
+
+    first: int
+    second: int
+    email: str
+    kind: str
+
+
 class LocalBackend:
     def snapshot(self) -> Snapshot:
         pool = _read()
         if not pool:
             return Snapshot(accounts=[], selected=None, last_routed=None, mode="automatic")
         now = _now_ms()
-        items = rows(pool["accounts"], now)
+        items = self._with_aliases(rows(pool["accounts"], now))
         index = selected_index(pool)
         selected = items[index] if index is not None and 0 <= index < len(items) else None
         mode = "pinned" if isinstance(pool.get("pinnedAccountIndex"), int) else "automatic"
@@ -71,10 +124,23 @@ class LocalBackend:
                 quotas[key(row.ref)] = quota
         return Snapshot(accounts=items, selected=selected, last_routed=last_routed, mode=mode, quotas=quotas)
 
-    def usage(self, cancel: threading.Event, *, force: bool = False,
-              on_fetch: Callable[[], None] | None = None) -> dict[str, Quota]:
+    @staticmethod
+    def _with_aliases(items: list[Row]) -> list[Row]:
+        """Rows carrying their alias from accounts.json (an unreadable file reads as no aliases)."""
+        meta = AccountsMeta().load(key(row.ref) for row in items)
+        return [dataclasses.replace(row, alias=meta[key(row.ref)].alias) if meta[key(row.ref)].alias else row
+                for row in items]
+
+    def metadata(self, items: list[Row]) -> dict[str, AccountMeta]:
+        """Alias, threshold and priority per row, keyed by model.key(row.ref)."""
+        return AccountsMeta().load(key(row.ref) for row in items)
+
+    # Usage
+
+    def _collect(self, cancel: threading.Event, *, force: bool = False, on_fetch: Callable[[], None] | None = None,
+                 only: Collection[str] | None = None) -> dict[str, AccountUsage]:
         from .runtime_state import read_runtime_state
-        from .usage_store import UsageStore, collect_usage, merge_quota
+        from .usage_store import UsageStore, collect_usage
         pool = _read()
         if not pool:
             return {}
@@ -84,19 +150,66 @@ class LocalBackend:
         policy = settings.load_settings()
         entries = collect_usage(UsageStore(), accounts, cancel, force=force, active_key=active,
                                 threshold=policy.threshold, weekly_threshold=policy.weekly_threshold,
-                                on_fetch=on_fetch)
-        now = _now_ms()
+                                on_fetch=on_fetch, only=only)
         cached = {key(ref(account)): _cached_quota(entry)
-                  for account, entry in zip(accounts, read_runtime_state(pool, now_ms=now).cached_quota)}
+                  for account, entry in zip(accounts, read_runtime_state(pool, now_ms=_now_ms()).cached_quota)}
+        return {account_key: AccountUsage(entry, cached.get(account_key)) for account_key, entry in entries.items()}
+
+    def usage(self, cancel: threading.Event, *, force: bool = False,
+              on_fetch: Callable[[], None] | None = None) -> dict[str, Quota]:
+        now = time.time()
         found = {}
-        for account_key, entry in entries.items():
-            quota = merge_quota(entry.display_quota(now / 1000), cached.get(account_key))
+        for account_key, account_usage in self._collect(cancel, force=force, on_fetch=on_fetch).items():
+            quota = account_usage.display(now)
             if quota is not None:
                 found[account_key] = quota
         return found
 
+    def account_usage(self, cancel: threading.Event | None = None, *,
+                      only: Collection[str] | None = None) -> dict[str, AccountUsage]:
+        """Every account's usage for `list`, `status` and the switch strategies, from one store pass
+        that fetches only what is due (``only`` limits what may be fetched)."""
+        return self._collect(cancel or threading.Event(), only=only)
+
+    # Edits
+
     def change(self, action: Operation, target: AccountRef | None) -> None:
         self._edit(lambda pool: mutate(pool, action, target, _now_ms()))
+        if action == "remove" and target is not None:
+            self._forget(target)
+        elif action == "switch" and target is not None:
+            self._replan_new_active(target)
+
+    @staticmethod
+    def _forget(target: AccountRef) -> None:
+        """Drop a removed account's metadata. Best-effort: the removal has already committed, and a
+        stale key only keeps an alias nobody can select."""
+        try:
+            AccountsMeta().drop(key(target))
+        except (MetadataError, OSError) as error:
+            _logger.warning("Could not drop the removed account's settings (%s)", type(error).__name__)
+
+    @staticmethod
+    def _replan_new_active(target: AccountRef) -> None:
+        """Pull the newly selected account's poll plan to the active floor (Claude Swap's
+        _replan_new_active). Its stored plan was computed while it was an idle candidate and may wait
+        up to ten minutes. The deadline anchors on the last reading (an old one comes due at once; a
+        never-read account keeps no plan) and only ever moves earlier. Best-effort: the switch has
+        already committed."""
+        from .poll_policy import MIN_INTERVAL_S
+        from .usage_store import UsageStore
+        try:
+            usage_store = UsageStore()
+            account_key = key(target)
+            entry = usage_store.entries([account_key])[account_key]
+            if entry.fetched_at is None:
+                return
+            next_poll = max(usage_store.clock(), entry.fetched_at + MIN_INTERVAL_S)
+            if entry.next_poll_at is not None and entry.next_poll_at <= next_poll:
+                return
+            usage_store.set_poll_plan({account_key: (next_poll, MIN_INTERVAL_S)})
+        except Exception as error:  # noqa: BLE001 - never turn a committed switch into a failure
+            _logger.warning("Post-switch poll re-plan failed (switch itself succeeded): %s", type(error).__name__)
 
     def swap(self, first: AccountRef, second: AccountRef) -> None:
         """Exchange two saved entries' slots, re-matching both inside the transaction."""
@@ -106,11 +219,19 @@ class LocalBackend:
         """Move one saved entry to `slot` (1-based), re-matching it inside the transaction."""
         self._edit(lambda pool: model.move(pool, target, slot))
 
+    def replace(self, occupant: AccountRef, target: AccountRef, slot: int) -> None:
+        """`add --slot`'s overwrite, in one transaction: remove ``occupant`` (``mutate("remove")``,
+        whose rules decide the generation bump), then move ``target`` to ``slot``, or to the last slot
+        when the removal left fewer. The occupant's metadata is dropped."""
+
+        self._edit(lambda pool: model.replace(pool, occupant, target, slot, _now_ms()))
+        self._forget(occupant)
+
     @staticmethod
     def _edit(edit: Callable[[dict[str, Any]], dict[str, Any]]) -> None:
         """Apply a pure pool edit in one transaction, with every failure as a BackendError."""
         if _read() is None:
-            raise BackendError("There are no saved accounts. Use Add account first.")
+            raise BackendError(NO_ACCOUNTS)
         try:
             store.transaction(edit)
         except SelectionError as error:
@@ -120,11 +241,121 @@ class LocalBackend:
         except (PoolLockError, OSError) as error:
             raise BackendError(BUSY) from error
 
+    # Per-account metadata (accounts.json), checked against the current pool
+
+    def _live_rows(self, target: AccountRef) -> list[Row]:
+        pool = _read()
+        if not pool or not pool["accounts"]:
+            raise BackendError(NO_ACCOUNTS)
+        items = rows(pool["accounts"], _now_ms())
+        if target not in [row.ref for row in items]:
+            raise BackendError(STALE)
+        return items
+
+    def set_alias(self, target: AccountRef, alias: str | None) -> tuple[bool, str | None]:
+        """Set (or with None clear) an account's alias. Returns (changed, the normalized alias).
+
+        The alias must be unique among the current pool's accounts, checked under the metadata lock.
+        """
+        normalized = None
+        if alias is not None:
+            try:
+                normalized = normalize_alias(alias)
+            except ValueError as error:
+                raise BackendError(str(error)) from error
+        items = self._live_rows(target)
+        target_key = key(target)
+        others = {key(row.ref): row.slot for row in items if row.ref != target}
+
+        def apply(records: dict[str, dict[str, Any]]) -> bool:
+            if normalized is not None:
+                for other_key, slot in others.items():
+                    other = records.get(other_key) or {}
+                    stored = other.get("alias")
+                    if isinstance(stored, str) and stored.strip().lower() == normalized:
+                        raise MetadataError(f"Alias '{normalized}' is already used by account {slot}")
+            record = records.setdefault(target_key, {})
+            if normalized is None:
+                return record.pop("alias", None) is not None
+            if record.get("alias") == normalized:
+                return False
+            record["alias"] = normalized
+            return True
+
+        return AccountsMeta().update(apply), normalized
+
+    def alias_holder(self, alias: str, items: list[Row]) -> Row | None:
+        """The current row holding ``alias`` (normalized), if any."""
+        meta = self.metadata(items)
+        return next((row for row in items if meta[key(row.ref)].alias == alias), None)
+
+    def set_threshold(self, target: AccountRef, value: object | None) -> tuple[bool, AccountMeta]:
+        """Set (or with None clear) the per-account switch-away threshold, validated before any
+        write. Returns (changed, the metadata before the change)."""
+        normalized = None if value is None else self._validated(normalize_account_threshold, value)
+        self._live_rows(target)
+        before = AccountsMeta().load([key(target)])[key(target)]
+        return AccountsMeta().set_field(key(target), "threshold", normalized), before
+
+    def set_priority(self, target: AccountRef, value: object | None) -> tuple[bool, int]:
+        """Set a priority tier; None or 0 removes it. Returns (changed, the tier now in effect)."""
+        normalized = 0 if value is None else self._validated(normalize_account_priority, value)
+        self._live_rows(target)
+        return AccountsMeta().set_field(key(target), "priority", normalized or None), normalized
+
+    @staticmethod
+    def _validated(normalize: Callable[[object], Any], value: object) -> Any:
+        try:
+            return normalize(value)
+        except ValueError as error:
+            raise BackendError(str(error)) from error
+
+    # Duplicate logins
+
+    def duplicate_logins(self) -> list[DuplicateLogin]:
+        """Entries that provably authenticate as the same login: an identical refresh token, or the
+        same user and workspace on two entries. Tokens are compared by hash and never returned."""
+        from .usage import _claims, workspace_id
+        pool = _read()
+        if not pool:
+            return []
+        found: list[DuplicateLogin] = []
+        by_token: dict[str, int] = {}
+        by_identity: dict[tuple[str, str], int] = {}
+        for slot, account in enumerate(pool["accounts"], start=1):
+            email = model.clean(account.get("email") or "Saved account")
+            token = account.get("refreshToken")
+            if isinstance(token, str) and token.strip():
+                digest = hashlib.sha256(token.strip().encode()).hexdigest()
+                if digest in by_token:
+                    found.append(DuplicateLogin(by_token[digest], slot, email, "credential"))
+                else:
+                    by_token[digest] = slot
+            claims = _claims(account.get("accessToken"))
+            user = claims.get("chatgpt_user_id") or claims.get("user_id")
+            workspace = workspace_id(account)
+            if isinstance(user, str) and user and workspace:
+                identity = (user, workspace)
+                if identity in by_identity:
+                    found.append(DuplicateLogin(by_identity[identity], slot, email, "identity"))
+                else:
+                    by_identity[identity] = slot
+        return found
+
+    # Sign-in
+
     def add(self, target: AccountRef | None) -> str:
+        return self.sign_in(target).message
+
+    def sign_in(self, target: AccountRef | None, *,
+                check: Callable[[AccountRef, dict[str, Any]], None] | None = None) -> Any:
+        """Browser sign-in in the terminal; returns auth.login.SignInResult (the entry written)."""
         if not sys.stdin.isatty():
             raise BackendError("Sign-in requires an interactive terminal.")
-        from .auth import sign_in
-        return sign_in(target)
+        from .auth.login import sign_in_result
+        return sign_in_result(target, check=check)
+
+    # Theme
 
     def theme(self) -> Theme:
         """``ui.theme`` in the dashboard's names (auto is System) until the UI adopts dark/light/auto."""

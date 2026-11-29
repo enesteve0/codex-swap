@@ -19,6 +19,14 @@ class SelectionError(Exception):
     """A user-facing selection problem; the message is safe to display."""
 
 
+class AmbiguousSelection(SelectionError):
+    """An email that names more than one saved workspace; ``rows`` are the candidates."""
+
+    def __init__(self, message: str, rows: list[Row]) -> None:
+        super().__init__(message)
+        self.rows = rows
+
+
 @dataclass(frozen=True)
 class AccountRef:
     """A saved entry's record identity plus its selected workspace."""
@@ -34,6 +42,8 @@ class Row:
     workspace: str
     health: Health
     enabled: bool
+    # The account's alias from Codex Swap's own accounts.json (not the pool); "" when none.
+    alias: str = ""
 
     @property
     def label(self) -> str:
@@ -117,17 +127,31 @@ def selected_index(pool: Mapping[str, Any] | None) -> int | None:
 
 
 def select_row(items: list[Row], selector: str) -> Row:
-    if re.fullmatch(r"[1-9]\d*", selector):
+    """The row a command-line target names: a slot number, then an alias, then an email.
+
+    Claude Swap's _resolve_account_identifier order and messages (realiti4/claude-swap, MIT). An
+    alias can never be all digits, so it never shadows a slot; aliases and emails match without
+    regard to case. An email shared by several workspaces raises AmbiguousSelection.
+    """
+    selector = selector.strip()
+    if selector.isascii() and selector.isdigit():
+        slot = int(selector)
         for row in items:
-            if row.slot == int(selector):
+            if row.slot == slot:
                 return row
-    else:
-        hits = [row for row in items if row.email.lower() == selector.lower()]
-        if len(hits) == 1:
-            return hits[0]
-        if len(hits) > 1:
-            raise SelectionError("That email has multiple workspaces. Use the account slot from codex-swap list.")
-    raise SelectionError("No matching saved account.")
+        raise SelectionError(f"Account-{slot} does not exist")
+    lowered = selector.lower()
+    for row in items:
+        if row.alias and row.alias.lower() == lowered:
+            return row
+    hits = [row for row in items if row.email.lower() == lowered]
+    if len(hits) == 1:
+        return hits[0]
+    if len(hits) > 1:
+        details = ", ".join(f"{row.slot} [{row.workspace}]" for row in hits)
+        raise AmbiguousSelection(f"Email '{selector}' is ambiguous — matches accounts: {details}. "
+                                 f"Use account number instead (e.g., coswap switch {hits[0].slot}).", hits)
+    raise SelectionError(f"No account found with identifier: {selector}")
 
 
 def place_windows(readings: list[Mapping[str, Any] | None]) -> dict[str, Window]:
@@ -209,6 +233,27 @@ def move(pool: Mapping[str, Any] | None, target: AccountRef, slot: int) -> dict[
     order = [i for i in range(count) if i != index]
     order.insert(slot - 1, index)
     return _reorder(pool, order)
+
+
+def replace(pool: Mapping[str, Any] | None, occupant: AccountRef, target: AccountRef, slot: int,
+            now_ms: float) -> dict[str, Any]:
+    """`add --slot`'s overwrite: remove ``occupant`` by ``mutate``'s rules, then move ``target`` to
+    ``slot``, or to the last slot when the removal left fewer.
+
+    When a pin survives (the occupant was not the pinned entry), the pin keeps its account and only
+    its index can move, so, like a reorder, the generation is left as it was. A bump would make a
+    router loaded before this write apply the pin's new index to its old account list
+    (docs/ARCHITECTURE.md, "Pool reorders"). Removing the pinned occupant drops the pin and keeps
+    the removal's bump.
+    """
+    removed = mutate(pool, "remove", occupant, now_ms)
+    revised = move(removed, target, min(slot, len(removed["accounts"])))
+    if pool and "pinnedAccountIndex" in revised:
+        if "affinityGeneration" in pool:
+            revised["affinityGeneration"] = pool["affinityGeneration"]
+        else:
+            revised.pop("affinityGeneration", None)
+    return revised
 
 
 def mutate(pool: Mapping[str, Any] | None, operation: Operation, target: AccountRef | None, now_ms: float) -> dict[str, Any]:

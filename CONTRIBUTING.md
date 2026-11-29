@@ -36,18 +36,19 @@ uv run python scripts/verify_python_package.py
 | Area | Verification |
 | --- | --- |
 | Shared pool | `tests/test_paths.py`, `test_record_id.py`, `test_schema.py`, `test_lock.py` and `test_store.py` check path resolution, normalization, serialization, the cross-process lock, and transactions against the codex-multi-auth oracle, including concurrent Python and Node writers. |
-| Account identity and edits | `tests/test_model.py` and `test_cli.py` exercise duplicate-email workspaces, stale references, pinning, enabling, disabling, removal, and the swap and move reorders. `test_cli.py` also covers `--debug`, the JSON `schemaVersion` and error envelope, and the exit statuses. |
-| Pool reorders | `tests/test_reorder.py` runs codex-multi-auth's real router on the fixture pool, in its provider and native modes, with a request held at a fake upstream across a swap, move, insert or removal. It checks the router's save log for the stale save, and shows the pin and cursors keep their accounts without a generation bump and move with one. `test_proxy.py` covers the same reorders against Codex Swap's router, between requests and during one. |
+| Account identity and edits | `tests/test_model.py` and `test_cli.py` exercise duplicate-email workspaces, target resolution by slot, alias and email, stale references, pinning, enabling, disabling, removal, and the swap and move reorders. `test_cli.py` covers every command's arguments, messages, prompts with and without a terminal, `--yes`, JSON shapes, `--debug`, the root guard, the error envelope and the exit statuses; `add` runs the real login write with the OAuth step stubbed. `test_accounts_meta.py` covers the alias, threshold and priority rules and `accounts.json`'s forgiving reads and strict writes, and `test_printer.py` the command line's colors. |
+| Pool reorders | `tests/test_reorder.py` runs codex-multi-auth's real router on the fixture pool, in its provider and native modes, with a request held at a fake upstream across a swap, move, insert, removal or `add --slot` overwrite. It checks the router's save log for the stale save, and shows the pin and cursors keep their accounts without a generation bump and move with one. `test_proxy.py` covers the same reorders against Codex Swap's router, between requests and during one. |
 | Terminal interactions | `tests/test_tui.py`, `test_widgets.py`, `test_appearance.py` and `test_format.py` exercise the screens, keyboard navigation, the remove confirmation, cancellation, themes and the background probe, usage bars and cards, Watch, and the three-second tick. |
 | Usage and runtime state | `tests/test_usage.py` and `test_runtime_state.py` cover usage requests and their failure kinds against a local fake, and cached state against the oracle's `status --json`. `test_usage_store.py`, `test_poll_policy.py` and `test_pace.py` cover the shared usage cache (serving, backoff, 429 holds, trust, claims), its cadence, and weekly pace. |
-| Codex Swap's own files | `tests/test_data_paths.py`, `test_settings.py` and `test_sessions.py` cover the data root on each platform, settings validation, clamping, unknown keys and the theme migration, and the session registry with both platforms' liveness checks. |
+| Codex Swap's own files | `tests/test_data_paths.py`, `test_settings.py`, `test_accounts_meta.py` and `test_sessions.py` cover the data root on each platform, settings validation, clamping, unknown keys and the theme migration, and the session registry with both platforms' liveness checks. |
 | Sign-in and refresh | `tests/test_auth_*.py` and `test_refresh*.py` use fake OAuth endpoints and the oracle for pool writes, the refresh lease, and pending credentials. |
 | Launcher and router | `tests/test_launcher.py`, `test_proxy*.py` and `test_e2e.py` cover the argument guard, resume lookup, signals, the session entry on every exit path, routing, failure policy, and streaming against fake upstreams. |
 | Installable package | `scripts/verify_python_package.py` builds the wheel and sdist, checks both against allowlists, installs into a private environment, and runs both commands. |
 
 The oracle tests skip when Node or `compat/node_modules` is missing; CI always
 runs them. A test hook refuses writes to the real Codex home and to the real
-Codex Swap data root, and every oracle process runs in a temporary home with
+Codex Swap data root, a test that would send a usage request anywhere but a
+loopback fake fails, and every oracle process runs in a temporary home with
 codex-multi-auth's side effects switched off.
 
 CI runs the tests and the package check on macOS, Linux, and Windows with

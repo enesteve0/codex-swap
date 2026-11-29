@@ -8,7 +8,10 @@ files in their exact format, so both can run at the same time.
 
 | Module | Responsibility |
 | --- | --- |
-| [`cli.py`](../src/codex_swap/cli.py) | Command parsing, script output, dashboard entry, and the terminal handoff for sign-in. |
+| [`cli.py`](../src/codex_swap/cli.py) | Command parsing (Claude Swap's verb table, help and guards), the error contract, dashboard entry, and the terminal handoff for sign-in. |
+| [`switcher.py`](../src/codex_swap/switcher.py) | The commands' operations, messages and JSON payloads: list, status, switch and its strategies, add, remove, enable/disable, the per-account settings, swap/move and purge. |
+| [`accounts_meta.py`](../src/codex_swap/accounts_meta.py) | Per-account alias, threshold and priority in `accounts.json`, with Claude Swap's validators. |
+| [`printer.py`](../src/codex_swap/printer.py) | Command-line colors (plain text without a terminal or with `NO_COLOR`). |
 | [`tui/`](../src/codex_swap/tui) | The Textual dashboard, styled after Claude Swap's terminal UI: `app.py` holds the screens, navigation, worker threads and polling; `widgets.py` the palette, usage bars, account cards and rows; `appearance.py` the terminal background probe for the System theme; `codex_swap.tcss` the layout. |
 | [`model.py`](../src/codex_swap/model.py) | Workspace labels, exact account references, selection rules, and pure pool edits. |
 | [`backend.py`](../src/codex_swap/backend.py), [`local.py`](../src/codex_swap/local.py) | The interface the dashboard and CLI share, and its real implementation. |
@@ -25,8 +28,9 @@ files in their exact format, so both can run at the same time.
 | [`logging_config.py`](../src/codex_swap/logging_config.py), [`json_output.py`](../src/codex_swap/json_output.py) | The rotating log and `--debug`; the `--json` envelope. |
 | [`fsutil.py`](../src/codex_swap/fsutil.py), [`locking.py`](../src/codex_swap/locking.py) | Atomic 0600 writes and the file lock for those own files. |
 
-The data root, settings, usage store, poll policy, pace, logging and JSON
-envelope are ported from Claude Swap 1.2.0 with the closest Codex equivalent;
+The data root, settings, usage store, poll policy, pace, logging, JSON
+envelope, command line and per-account metadata are ported from Claude Swap
+1.2.0 with the closest Codex equivalent;
 each ported module names its source. The dashboard and CLI use the same backend
 interface, so dashboard tests substitute a fixture backend. Pool, runtime, sign-in, refresh, and router tests
 run against a temporary home. Compatibility tests also run the pinned
@@ -66,8 +70,12 @@ projections.
 
 `model.swap` exchanges two entries' slots and `model.move` moves one entry to
 a slot, shifting the entries between. Inserting a new entry at a slot is the
-login write's append followed by a move. Each write goes through the pool
-transaction and re-matches every target by its reference first. The rows move
+login write's append followed by a move. `coswap move a N` is a swap with the
+entry at N, since every slot from 1 to the pool's length is taken.
+`add --slot N` over another account (`model.replace`) removes that account by
+`mutate`'s rules and moves the signed-in entry to N in one write. Each write
+goes through the pool transaction and re-matches every target by its
+reference first. The rows move
 whole, with their record identity and rate-limit markers. The pin, the active
 index and every family cursor are remapped so they name the same entries as
 before.
@@ -100,6 +108,15 @@ generation. Within one request it follows each account by identity: the
 cursor move after an account serves out of turn, every marker, and the skip
 reasons a 429 reports, which are placed at each account's slot in the latest
 read.
+
+`add --slot` over another account (`model.replace`) removes the occupant and
+moves the signed-in entry in one write. While a pin survives it, the pin keeps
+its account and only its index can move, so the write leaves the generation
+alone, as a reorder does. Without that, signing in again to an account above
+the pin with `--slot` naming an account below it would advance the generation
+(the removal's own rule below the pin) and shift the pin's index, and a manager
+loaded before the write would pin the account that sat there. Overwriting the
+pinned entry drops the pin and keeps the removal's bump.
 
 `tests/test_reorder.py` checks this against codex-multi-auth's real router, in
 the provider mode `codex-multi-auth codex` uses and in the app router's native
@@ -183,6 +200,13 @@ cursor).
 
 `Backend.usage` runs one pass and returns, per account, the stored reading
 merged with codex-multi-auth's cached quota by the newer observation time.
+`list`, `status` and the switch strategies read the same pass
+(`LocalBackend.account_usage`); `status` lets only the selected account be
+fetched. Their decisions and `--json` use the store's decision value (a reading
+recent enough to trust, or the cached quota when that is newer and recent),
+and the plan badge is the stored reading's `plan_type`. A switch pulls the new
+account's next reading forward to the selected account's floor (Claude Swap's
+`_replan_new_active`).
 Only codex-multi-auth writes `quota-cache.json`, while it routes; Codex Swap's
 own router never does. A reading whose latest request failed is marked stale.
 `pace.py` computes weekly pace from a stored reading at its own observation
@@ -275,10 +299,11 @@ keys, so none of this lives in the pool.
 | File | Contents |
 | --- | --- |
 | `settings.json` | `schemaVersion` 1 and the `autoswitch`, `ui` and `updates` settings (`settings.py`). |
+| `accounts.json` | `schemaVersion` 1 and each account's `alias`, `threshold` and `priority` (`accounts_meta.py`). |
 | `cache/usage.json` | The usage store. |
 | `sessions/<pid>.json` | One entry per running `run` session. |
 | `codex-swap.log` | The log, rotated at 1 MB with three backups. |
-| `accounts.json`, `mappings.json`, `menubar_settings.json`, `autoswitch_state.json`, `cache/update_check.json` | Reserved for per-account metadata, run mappings, the menu bar, the auto-switch engine and the update check. |
+| `mappings.json`, `menubar_settings.json`, `autoswitch_state.json`, `cache/update_check.json` | Reserved for run mappings, the menu bar, the auto-switch engine and the update check. |
 
 Everything there is written atomically with 0600 files in 0700 directories.
 A write through a symlinked file lands where the link points, and the link
@@ -293,6 +318,19 @@ reports them with a "did you mean" suggestion. On the first load, while
 `~/.config/codex-swap/preferences.json` (or under `XDG_CONFIG_HOME` or Windows
 `APPDATA`) is copied into `ui.theme`: System becomes auto, Dark becomes dark
 and Light becomes light. The old file is never deleted.
+
+**Per-account metadata.** Claude Swap keeps an account's alias, switch-away
+threshold and priority on its own account record. codex-multi-auth strips
+unknown row keys, so Codex Swap keeps them in `accounts.json`, keyed like the
+usage store by `model.key(ref)`. A swap, move or token refresh keeps them, and
+removing the account through Codex Swap drops its key. Keys of accounts missing
+from the current pool are never pruned, because the pool's location can change
+while the data root does not. Aliases are unique among the current pool's
+accounts, checked under `.accounts.lock`. Reads are forgiving (an unusable
+value reads as its default). Writes validate first and refuse to replace a
+corrupt or newer file. A slot number, an alias or an email selects an account
+everywhere a command takes one (slot first, then alias, then email, as Claude
+Swap resolves them).
 
 **Session registry.** `run` writes `sessions/<pid>.json` (`pid`, `startedAt`,
 `cwd`, and an `account` field, null for now) before Codex starts. It removes
