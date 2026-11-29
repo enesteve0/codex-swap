@@ -1,0 +1,718 @@
+"""The router end to end, against a fake chatgpt.com backend on 127.0.0.1 (no real network).
+
+The fake upstream decides per account, keyed by the bearer token the router presents. Token
+refresh is stubbed: each test's pool holds unexpired access tokens.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import faulthandler
+import gzip
+import http.client
+import json
+import threading
+import time
+import urllib.parse
+import zlib
+from pathlib import Path
+from typing import Any, Awaitable, Callable
+
+import brotli
+import pytest
+from aiohttp import web
+
+try:
+    from compression import zstd
+except ImportError:  # Python 3.12 and 3.13
+    from backports import zstd  # type: ignore[no-redef]
+
+from codex_swap import model
+from codex_swap.auth import refresh
+from codex_swap.pool import store
+from codex_swap.proxy import policy, start_proxy, wire
+from codex_swap.runtime_state import read_runtime_state
+
+A, B = "access-fixture-a", "access-fixture-b"
+QUOTA_KEY_A = '["workspace","fixture-a","gpt-5.2"]'
+Behavior = Callable[[web.Request], Awaitable[web.StreamResponse]]
+
+
+def now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def event(payload: dict) -> bytes:
+    return f"data: {json.dumps(payload)}\n\n".encode()
+
+
+CREATED = event({"type": "response.created", "response": {"id": "resp_fixture", "status": "in_progress"}})
+DELTA = event({"type": "response.output_text.delta", "delta": "Hello"})
+COMPLETED = event({"type": "response.completed", "response": {"id": "resp_fixture", "status": "completed"}})
+JSON_REPLY = {"id": "fixture", "status": "completed", "output": []}
+
+
+# The fake backend
+
+def reply(status: int, payload: Any, headers: dict[str, str] | None = None) -> Behavior:
+    async def behavior(request: web.Request) -> web.StreamResponse:
+        return web.json_response(payload, status=status, headers=headers)
+    return behavior
+
+
+QUOTA = reply(429, {"error": {"type": "usage_limit_reached", "message": "Fixture is at quota"}}, {"retry-after": "60"})
+
+
+async def answer(request: web.Request) -> web.StreamResponse:
+    """A completed turn: SSE when the request asks to stream, JSON otherwise."""
+    if json.loads(await request.read() or b"{}").get("stream") is not True:
+        return web.json_response(JSON_REPLY)
+    return await stream([CREATED, DELTA, COMPLETED])(request)
+
+
+async def drop(request: web.Request) -> web.StreamResponse:
+    """Close the connection before any response header."""
+    assert request.transport
+    request.transport.abort()
+    return web.Response()
+
+
+def stream(steps: list[Any], upstream: FakeUpstream | None = None) -> Behavior:
+    """SSE built from steps: bytes are sent, a threading.Event is awaited, "abort" breaks the
+    connection, "hang" waits (recording a cancellation on `upstream`)."""
+    async def behavior(request: web.Request) -> web.StreamResponse:
+        response = web.StreamResponse(headers={"content-type": "text/event-stream"})
+        await response.prepare(request)
+        for step in steps:
+            if isinstance(step, bytes):
+                await response.write(step)
+            elif isinstance(step, threading.Event):
+                await asyncio.get_running_loop().run_in_executor(None, step.wait, 10)
+            elif step == "abort":
+                assert request.transport
+                request.transport.abort()
+                return response
+            elif step == "hang":
+                try:
+                    await asyncio.sleep(30)
+                except asyncio.CancelledError:
+                    assert upstream
+                    upstream.cancelled.set()
+                    raise
+        await response.write_eof()
+        return response
+    return behavior
+
+
+class FakeUpstream:
+    """chatgpt.com/backend-api on 127.0.0.1, in its own thread like the router."""
+
+    def __init__(self) -> None:
+        self.requests: list[dict[str, Any]] = []
+        self.behaviors: dict[str, Behavior] = {}
+        self.cancelled = threading.Event()
+        self._loop = asyncio.new_event_loop()
+        self._ready = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self.port = 0
+
+    def _run(self) -> None:
+        asyncio.set_event_loop(self._loop)
+        app = web.Application()
+        app.router.add_route("*", "/{tail:.*}", self._handle)
+        runner = web.AppRunner(app, access_log=None, handler_cancellation=True, shutdown_timeout=0.5)
+        self._loop.run_until_complete(runner.setup())
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        self._loop.run_until_complete(site.start())
+        self.port = runner.addresses[0][1]
+        self._ready.set()
+        self._loop.run_forever()
+        self._loop.run_until_complete(runner.cleanup())
+        self._loop.close()
+
+    async def _handle(self, request: web.Request) -> web.StreamResponse:
+        token = request.headers.get("authorization", "").removeprefix("Bearer ")
+        self.requests.append({"method": request.method, "path": request.path, "query": request.query_string,
+                              "headers": dict(request.headers), "body": await request.read(), "token": token})
+        return await self.behaviors.get(token, answer)(request)
+
+    def start(self) -> None:
+        self._thread.start()
+        assert self._ready.wait(5)
+
+    def stop(self) -> None:
+        self._loop.call_soon_threadsafe(self._loop.stop)
+        self._thread.join(5)
+
+    @property
+    def base_url(self) -> str:
+        return f"http://127.0.0.1:{self.port}/backend-api"
+
+    @property
+    def tokens(self) -> list[str]:
+        """The account each Responses request reached, in order."""
+        return [r["token"] for r in self.requests if r["path"] == "/backend-api/codex/responses"]
+
+
+# Pool fixtures and a Codex stand-in
+
+def account(name: str, **extra: Any) -> dict[str, Any]:
+    return {"accountId": f"fixture-{name}", "recordId": f"fixture-{name}", "email": f"fixture-{name}@example.test",
+            "refreshToken": f"refresh-fixture-{name}", "accessToken": f"access-fixture-{name}",
+            "expiresAt": now_ms() + 3_600_000, "lastUsed": 0, "addedAt": 100, "enabled": True, **extra}
+
+
+def write_pool(path: str, accounts: list[dict], **extra: Any) -> None:
+    Path(path).write_text(json.dumps({"version": 3, "accounts": accounts, "activeIndex": 0, **extra}), encoding="utf-8")
+
+
+def read_pool(path: str) -> dict:
+    pool = store.read_pool(path)
+    assert pool
+    return pool
+
+
+def change(path: str, action: model.Operation, target: dict | None = None) -> None:
+    """A dashboard edit, through the same transaction the dashboard uses."""
+    store.transaction(lambda current: model.mutate(current, action, target and model.ref(target), now_ms()), path)
+
+
+def jwt(claims: dict) -> str:
+    encode = lambda part: base64.urlsafe_b64encode(json.dumps(part).encode()).rstrip(b"=").decode()  # noqa: E731
+    return f"{encode({'alg': 'none'})}.{encode(claims)}.signature"
+
+
+class Reply:
+    def __init__(self, response: http.client.HTTPResponse, body: bytes) -> None:
+        self.status, self.headers, self.body = response.status, response.headers, body
+
+    def json(self) -> Any:
+        return json.loads(self.body)
+
+
+def connect(handle: Any, method: str, path: str, *, body: bytes | None = None, headers: dict | None = None,
+            auth: str | None = "key", timeout: float = 10) -> tuple[http.client.HTTPConnection, http.client.HTTPResponse]:
+    parts = urllib.parse.urlsplit(handle.base_url)
+    connection = http.client.HTTPConnection(parts.hostname, parts.port, timeout=timeout)
+    sent = {"content-type": "application/json"}
+    if auth is not None:
+        sent["authorization"] = f"Bearer {handle.client_key if auth == 'key' else auth}"
+    connection.request(method, path, body=body, headers={**sent, **(headers or {})})
+    return connection, connection.getresponse()
+
+
+def call(handle: Any, path: str = "/responses", *, method: str = "POST", payload: Any = None, **options: Any) -> Reply:
+    if payload is not None:
+        options["body"] = json.dumps(payload).encode()
+    connection, response = connect(handle, method, path, **options)
+    try:
+        return Reply(response, response.read())
+    finally:
+        connection.close()
+
+
+def turn(handle: Any, text: str, *, stream_reply: bool = False) -> Reply:
+    return call(handle, payload={"model": "gpt-6.2-sol", "input": text, "stream": stream_reply, "session_id": "same-thread"})
+
+
+@pytest.fixture(autouse=True)
+def bounded():
+    """A hung test dumps every thread's stack and ends the run instead of stalling it."""
+    faulthandler.dump_traceback_later(60, exit=True)
+    yield
+    faulthandler.cancel_dump_traceback_later()
+
+
+@pytest.fixture
+def upstream():
+    fake = FakeUpstream()
+    fake.start()
+    yield fake
+    fake.stop()
+
+
+@pytest.fixture
+def refreshes(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    calls: dict[str, Any] = {"fresh": [], "sync": 0, "fail": {}}
+
+    def ensure_fresh(saved: dict, *, pool_path: str | None = None, **_: Any) -> dict:
+        calls["fresh"].append(saved["accessToken"])
+        if saved["accessToken"] in calls["fail"]:
+            raise calls["fail"][saved["accessToken"]]
+        return saved
+
+    def sync_native_login(*, pool_path: str | None = None, codex_home: str | None = None) -> bool:
+        calls["sync"] += 1
+        return False
+
+    monkeypatch.setattr(refresh, "ensure_fresh", ensure_fresh)
+    monkeypatch.setattr(refresh, "sync_native_login", sync_native_login)
+    return calls
+
+
+@pytest.fixture
+def pool_path(temp_home: Path) -> str:
+    return str(temp_home / ".codex" / "multi-auth" / "openai-codex-accounts.json")
+
+
+@pytest.fixture
+def proxy(upstream: FakeUpstream, refreshes: dict, pool_path: str, temp_home: Path, monkeypatch: pytest.MonkeyPatch):
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    handle = start_proxy(upstream_base=upstream.base_url, pool_path=pool_path, codex_home=str(temp_home / ".codex"))
+    yield handle
+    handle.stop()
+
+
+@pytest.fixture
+def two(pool_path: str) -> list[dict]:
+    accounts = [account("a"), account("b")]
+    write_pool(pool_path, accounts)
+    return accounts
+
+
+# Routing between accounts (port of the TypeScript routing test)
+
+def test_a_switch_applies_between_turns_and_a_quota_rejection_falls_back(proxy, upstream, pool_path, two, refreshes):
+    first = turn(proxy, "first")
+    assert (first.status, first.json()) == (200, JSON_REPLY)  # a JSON reply gets nothing appended
+    change(pool_path, "switch", two[1])
+    assert turn(proxy, "same thread, switched").status == 200
+    assert upstream.tokens == [A, B]
+
+    change(pool_path, "switch", two[0])
+    change(pool_path, "auto")
+    upstream.behaviors[A] = QUOTA
+    generation = read_pool(pool_path)["affinityGeneration"]
+    before = now_ms()
+    assert turn(proxy, "same thread, quota failure").status == 200
+    assert upstream.tokens[2:] == [A, B]
+
+    saved = read_pool(pool_path)
+    deadline = saved["accounts"][0]["rateLimitResetTimes"][QUOTA_KEY_A]
+    assert before + 60_000 <= deadline <= now_ms() + 60_000
+    # The account that served out of turn becomes the cursor of the request's family (gpt-5.2,
+    # like upstream); activeIndex follows the codex family, and the generation is left alone.
+    families = saved["activeIndexByFamily"]
+    assert (families["gpt-5.2"], families["codex"], saved["activeIndex"]) == (1, 0, 0)
+    assert saved["accounts"][1]["lastSwitchReason"] == "rotation"
+    assert saved["affinityGeneration"] == generation
+    assert refreshes["sync"] == 0, "the router never copies Codex's own login into the pool"
+
+
+def test_the_next_request_skips_a_rate_limited_account_without_asking_upstream(proxy, upstream, two):
+    upstream.behaviors[A] = QUOTA
+    assert turn(proxy, "one").status == 200
+    assert turn(proxy, "two").status == 200
+    assert upstream.tokens == [A, B, B]
+
+
+def test_a_generation_bump_between_requests_changes_the_account(proxy, upstream, pool_path, two):
+    assert turn(proxy, "before").status == 200
+
+    def external_switch(pool: dict) -> dict:  # what codex-multi-auth's own `switch 2` writes
+        pool.update(pinnedAccountIndex=1, affinityGeneration=pool.get("affinityGeneration", 0) + 1)
+        return pool
+
+    store.transaction(external_switch, pool_path)
+    assert turn(proxy, "after").status == 200
+    assert upstream.tokens == [A, B]
+    assert read_pool(pool_path)["affinityGeneration"] == 1
+
+
+def test_each_route_starts_at_its_familys_cursor(proxy, upstream, pool_path):
+    write_pool(pool_path, [account("a"), account("b")], activeIndexByFamily={"codex": 0, "gpt-5.2": 1})
+    assert turn(proxy, "turn").status == 200  # Responses: the gpt-5.2 cursor
+    assert call(proxy, "/models", method="GET").status == 200  # other routes: the codex cursor
+    assert [r["token"] for r in upstream.requests] == [B, A]
+
+
+def test_the_cursor_is_not_rewritten_when_the_cursor_account_serves(proxy, pool_path, two):
+    text = Path(pool_path).read_text(encoding="utf-8")
+    assert turn(proxy, "turn").status == 200
+    assert Path(pool_path).read_text(encoding="utf-8") == text
+
+
+# Pinned mode and exhaustion: always a 429, never a 503
+
+def test_a_pin_never_rotates_and_reports_the_pinned_account(proxy, upstream, pool_path, two):
+    change(pool_path, "switch", two[0])
+    upstream.behaviors[A] = QUOTA
+    rejected = turn(proxy, "pinned")
+    error = rejected.json()["error"]
+    assert rejected.status == 429
+    assert (error["code"], error["reason"], error["pinnedAccountIndex"]) == ("codex_pinned_account_unavailable", "rate-limited", 0)
+    assert "Pinned account 1 is currently unavailable (rate-limited)" in error["message"]
+    assert error["retry_after_ms"] > 50_000
+    assert upstream.tokens == [A]
+    assert QUOTA_KEY_A in read_pool(pool_path)["accounts"][0]["rateLimitResetTimes"]
+
+    again = turn(proxy, "still pinned")
+    assert (again.status, again.json()["error"]["code"]) == (429, "codex_pinned_account_unavailable")
+    assert upstream.tokens == [A]
+
+
+def test_a_pinned_account_that_cannot_serve_is_reported_without_an_upstream_request(proxy, upstream, pool_path):
+    write_pool(pool_path, [account("a", enabled=False), account("b")], pinnedAccountIndex=0)
+    rejected = turn(proxy, "pinned")
+    error = rejected.json()["error"]
+    assert (rejected.status, error["code"], error["reason"], error["reset_at"]) == (
+        429, "codex_pinned_account_unavailable", "disabled", None)
+    assert upstream.requests == []
+
+
+def test_an_exhausted_pool_answers_429_with_the_skip_reasons(proxy, upstream, pool_path):
+    later = now_ms() + 120_000
+    write_pool(pool_path, [account("a", rateLimitResetTimes={QUOTA_KEY_A: later}),
+                           account("b", coolingDownUntil=later, cooldownReason="auth-failure")])
+    rejected = turn(proxy, "nobody")
+    error = rejected.json()["error"]
+    assert (rejected.status, error["code"], error["reason"]) == (429, "codex_runtime_rotation_pool_exhausted", "no-account")
+    assert error["account_skip_reasons"] == {"0": "rate-limited", "1": "cooling-down:auth-failure"}
+    assert 100_000 < error["retry_after_ms"] <= 120_000
+    assert upstream.requests == []
+
+
+def test_without_a_pool_the_request_is_refused_with_429(proxy, upstream):
+    rejected = turn(proxy, "empty")
+    assert (rejected.status, rejected.json()["error"]["code"]) == (429, "codex_runtime_rotation_pool_exhausted")
+    assert upstream.requests == []
+
+
+def test_at_most_four_accounts_are_tried(proxy, upstream, pool_path):
+    names = "abcde"
+    write_pool(pool_path, [account(name) for name in names])
+    for name in names:
+        upstream.behaviors[f"access-fixture-{name}"] = QUOTA
+    rejected = turn(proxy, "everyone is out")
+    assert (rejected.status, rejected.json()["error"]["reason"]) == (429, "budget")
+    assert upstream.tokens == [f"access-fixture-{name}" for name in "abcd"]
+
+
+# Failures before the response: what moves and what passes through
+
+@pytest.mark.parametrize("status, payload", [
+    (429, {"error": {"code": "rate_limit_exceeded", "message": "Model is at capacity. Please slow down."}}),
+    (503, {"error": {"message": "Service temporarily unavailable"}}),
+    (400, {"error": {"message": "Unsupported parameter"}}),
+])
+def test_capacity_429s_server_errors_and_client_errors_pass_through_unmarked(proxy, upstream, pool_path, two, status, payload):
+    upstream.behaviors[A] = reply(status, payload, {"retry-after": "7"})
+    saved = Path(pool_path).read_text(encoding="utf-8")
+    passed = turn(proxy, "turn")
+    assert (passed.status, passed.json(), passed.headers["retry-after"]) == (status, payload, "7")
+    assert upstream.tokens == [A]
+    assert Path(pool_path).read_text(encoding="utf-8") == saved
+
+
+def test_an_invalidated_token_marks_the_account_and_reaches_codex(proxy, upstream, pool_path, two):
+    upstream.behaviors[A] = reply(401, {"error": {"message": "Your authentication token has been invalidated.",
+                                                  "code": "token_invalidated"}})
+    before = now_ms()
+    rejected = turn(proxy, "turn")
+    assert (rejected.status, rejected.json()) == (401, {"error": {
+        "message": "Your authentication token has been invalidated.", "code": "token_invalidated"}})
+    assert upstream.tokens == [A]
+    saved = read_pool(pool_path)["accounts"][0]
+    assert saved["authInvalidationErrorCode"] == "token_invalidated"
+    assert before <= saved["authInvalidatedAt"] <= now_ms()
+    assert (saved["cooldownReason"], saved["coolingDownUntil"] - saved["authInvalidatedAt"]) == ("auth-failure", 300_000)
+    assert model.health(saved, now_ms()) == "Needs sign-in"
+
+
+def test_a_plain_401_cools_the_account_down_and_moves_on(proxy, upstream, pool_path, two):
+    upstream.behaviors[A] = reply(401, {"error": {"message": "Unauthorized"}})
+    before = now_ms()
+    assert turn(proxy, "turn").status == 200
+    assert upstream.tokens == [A, B]
+    saved = read_pool(pool_path)["accounts"][0]
+    assert saved["cooldownReason"] == "auth-failure"
+    assert before + 30_000 <= saved["coolingDownUntil"] <= now_ms() + 30_000
+    assert "authInvalidatedAt" not in saved
+
+
+def test_a_transport_error_before_headers_cools_down_and_moves_on(proxy, upstream, pool_path, two):
+    upstream.behaviors[A] = drop
+    before = now_ms()
+    assert turn(proxy, "turn").status == 200
+    assert upstream.tokens == [A, B]
+    saved = read_pool(pool_path)["accounts"][0]
+    assert saved["cooldownReason"] == "network-error"
+    assert before + 6_000 <= saved["coolingDownUntil"] <= now_ms() + 6_000
+
+
+@pytest.mark.parametrize("invalidated", [True, False])
+def test_a_failed_refresh_moves_on_and_leaves_the_pool_to_ensure_fresh(proxy, upstream, pool_path, two, refreshes,
+                                                                      invalidated):
+    # ensure_fresh saves its own failure markers, and none when another router holds the lease.
+    refreshes["fail"][A] = refresh.RefreshError("refresh failed", invalidated=invalidated)
+    saved = Path(pool_path).read_text(encoding="utf-8")
+    assert turn(proxy, "turn").status == 200
+    assert upstream.tokens == [B]
+    assert read_pool(pool_path)["accounts"][0] == json.loads(saved)["accounts"][0]
+
+
+@pytest.mark.parametrize("invalidated, reason", [(True, policy.AUTH_INVALIDATION_MARKER), (False, "auth-failure")])
+def test_a_failed_refresh_of_the_pinned_account_is_reported_not_rotated(proxy, upstream, pool_path, two, refreshes,
+                                                                        invalidated, reason):
+    change(pool_path, "switch", two[0])
+    refreshes["fail"][A] = refresh.RefreshError("refresh failed", invalidated=invalidated)
+    rejected = turn(proxy, "turn")
+    assert (rejected.status, rejected.json()["error"]["code"], rejected.json()["error"]["reason"]) == (
+        429, "codex_pinned_account_unavailable", reason)
+    assert upstream.requests == []
+
+
+def test_a_redirect_is_refused_without_following_it_or_blaming_the_account(proxy, upstream, pool_path, two):
+    upstream.behaviors[A] = reply(302, {}, {"location": "https://elsewhere.example/steal"})
+    saved = Path(pool_path).read_text(encoding="utf-8")
+    refused = turn(proxy, "turn")
+    assert (refused.status, refused.json()["error"]["code"]) == (502, "upstream_redirect_rejected")
+    assert "location" not in refused.headers
+    assert upstream.tokens == [A]
+    assert Path(pool_path).read_text(encoding="utf-8") == saved
+
+
+# Streaming: incremental, never replayed once started
+
+def test_sse_chunks_reach_codex_as_they_arrive(proxy, upstream, two):
+    release = threading.Event()
+    upstream.behaviors[A] = stream([CREATED, release, DELTA, COMPLETED])
+    payload = {"model": "gpt-6.2-sol", "input": "hi", "stream": True}
+    connection, response = connect(proxy, "POST", "/responses", body=json.dumps(payload).encode(), timeout=5)
+    try:
+        assert response.status == 200
+        assert response.headers["content-type"].startswith("text/event-stream")
+        # Upstream holds the rest until this test has the first event: buffering would time out.
+        assert response.readline() + response.readline() == CREATED
+        release.set()
+        assert response.read() == DELTA + COMPLETED
+    finally:
+        release.set()
+        connection.close()
+
+
+def test_a_stream_that_breaks_after_headers_is_never_replayed(proxy, upstream, two, capfd):
+    release = threading.Event()
+    upstream.behaviors[A] = stream([CREATED, release, "abort"])
+    payload = {"model": "gpt-6.2-sol", "input": "hi", "stream": True}
+    connection, response = connect(proxy, "POST", "/responses", body=json.dumps(payload).encode())
+    try:
+        assert response.status == 200
+        assert response.readline() + response.readline() == CREATED
+        release.set()  # upstream breaks the connection only once Codex holds output
+        with pytest.raises((http.client.IncompleteRead, ConnectionError)):
+            response.read()
+    finally:
+        release.set()
+        connection.close()
+    time.sleep(0.3)
+    assert upstream.tokens == [A]
+    assert capfd.readouterr().err == ""
+
+
+def test_a_stream_without_a_terminal_event_ends_with_upstreams_error_event(proxy, upstream, two):
+    upstream.behaviors[A] = stream([CREATED, DELTA])
+    reply_ = turn(proxy, "turn", stream_reply=True)
+    assert reply_.body == CREATED + DELTA + wire.MISSING_TERMINAL_EVENT
+    assert json.loads(wire.MISSING_TERMINAL_EVENT[6:])["error"]["code"] == "upstream_missing_terminal"
+
+
+def test_a_codex_disconnect_cancels_the_upstream_request(proxy, upstream, two, capfd):
+    upstream.behaviors[A] = stream([CREATED, "hang"], upstream)
+    payload = {"model": "gpt-6.2-sol", "input": "hi", "stream": True}
+    connection, response = connect(proxy, "POST", "/responses", body=json.dumps(payload).encode())
+    assert response.readline() + response.readline() == CREATED
+    response.close()
+    connection.close()
+    assert upstream.cancelled.wait(5)
+    assert upstream.tokens == [A]
+    assert capfd.readouterr().err == ""
+
+
+# Request handling
+
+@pytest.mark.parametrize("coding, compress", [
+    ("zstd", zstd.compress), ("br", brotli.compress), ("gzip", gzip.compress), ("deflate", zlib.compress)])
+def test_compressed_request_bodies_reach_upstream_decoded(proxy, upstream, two, coding, compress):
+    plain = json.dumps({"model": "gpt-6.2-sol", "input": "x" * 5000, "stream": False}).encode()
+    assert call(proxy, body=compress(plain), headers={"content-encoding": coding}).status == 200
+    sent = upstream.requests[-1]
+    assert sent["body"] == plain
+    headers = {name.lower(): value for name, value in sent["headers"].items()}
+    assert "content-encoding" not in headers
+    assert headers["content-length"] == str(len(plain))
+
+
+@pytest.mark.parametrize("coding, body, status, code", [
+    ("compress", b"x", 415, "unsupported_content_encoding"),
+    ("zstd", b"not zstd", 400, "invalid_request_body"),
+])
+def test_undecodable_request_bodies_are_refused(proxy, upstream, two, coding, body, status, code):
+    refused = call(proxy, body=body, headers={"content-encoding": coding})
+    assert (refused.status, refused.json()["error"]["code"]) == (status, code)
+    assert upstream.requests == []
+
+
+def test_a_responses_request_without_a_model_is_refused(proxy, upstream, two):
+    refused = call(proxy, payload={"input": "hi"})
+    assert (refused.status, refused.json()["error"]["code"]) == (400, "invalid_request_body")
+    assert upstream.requests == []
+
+
+def test_upstream_gets_the_accounts_credentials_and_none_of_codexs(proxy, upstream, two):
+    payload = json.dumps({"model": "gpt-6.2-sol", "input": "hi"}).encode()
+    assert call(proxy, "/v1/responses", body=payload, auth=None, headers={
+        "x-api-key": proxy.client_key, "cookie": "session=local", "proxy-authorization": "Basic local",
+        "x-openai-actor-authorization": "local-capability", "chatgpt-account-id": "codex-own",
+        "OpenAI-Beta": "responses_websockets=2026-02-06", "session_id": "thread-1"}).status == 200
+    sent = {name.lower(): value for name, value in upstream.requests[-1]["headers"].items()}
+    assert upstream.requests[-1]["path"] == "/backend-api/codex/responses"
+    assert (sent["authorization"], sent["chatgpt-account-id"]) == (f"Bearer {A}", "fixture-a")
+    assert (sent["openai-beta"], sent["originator"], sent["session_id"]) == ("responses=experimental", "codex_cli_rs", "thread-1")
+    assert not {"x-api-key", "cookie", "proxy-authorization", "x-openai-actor-authorization"} & set(sent)
+
+
+def test_a_websocket_upgrade_is_answered_with_426(proxy, upstream, two):
+    refused = call(proxy, method="GET", headers={
+        "upgrade": "websocket", "connection": "Upgrade", "sec-websocket-version": "13",
+        "sec-websocket-key": base64.b64encode(b"0123456789abcdef").decode()})
+    assert (refused.status, refused.json()["error"]["code"]) == (426, "runtime_rotation_proxy_http_required")
+    assert upstream.requests == []
+
+
+def test_models_come_from_the_selected_account_as_is(proxy, upstream, pool_path, two):
+    catalog = {"models": [{"slug": "gpt-6.2-sol", "display_name": "Fixture Sol"}]}
+    upstream.behaviors[B] = reply(200, catalog, {"etag": '"catalog-1"'})
+    change(pool_path, "switch", two[1])
+    listed = call(proxy, "/models?client_version=0.172.0", method="GET")
+    assert (listed.status, listed.json(), listed.headers["etag"]) == (200, catalog, '"catalog-1"')
+    sent = upstream.requests[-1]
+    assert (sent["method"], sent["path"], sent["query"], sent["token"]) == (
+        "GET", "/backend-api/codex/models", "client_version=0.172.0", B)
+
+
+def test_other_codex_paths_pass_through_once_with_the_selected_account(proxy, upstream, pool_path, two):
+    upstream.behaviors[A] = QUOTA
+    passed = call(proxy, "/v1/images/generations", payload={"prompt": "a fixture"})
+    assert (passed.status, passed.json()["error"]["type"]) == (429, "usage_limit_reached")
+    assert call(proxy, "/alpha/search", payload={"q": "fixture"}).status == 429
+    assert call(proxy, "/thread/goal/get?thread_id=t1", method="GET").status == 429
+    assert [(r["path"], r["token"]) for r in upstream.requests] == [
+        ("/backend-api/codex/images/generations", A), ("/backend-api/codex/alpha/search", A),
+        ("/backend-api/codex/thread/goal/get", A)]
+    assert "rateLimitResetTimes" not in read_pool(pool_path)["accounts"][0]
+
+
+# Client authentication
+
+def test_codex_is_accepted_with_the_client_key_a_live_pool_token_or_its_own_login(proxy, upstream, pool_path, temp_home):
+    write_pool(pool_path, [account("a"), account("b", enabled=False), account("c", expiresAt=now_ms() - 1),
+                           account("d", authInvalidatedAt=now_ms())])
+    native, stale = jwt({"exp": time.time() + 600}), jwt({"exp": time.time() - 1})
+    (temp_home / ".codex" / "auth.json").write_text(json.dumps({"tokens": {"access_token": native}}), encoding="utf-8")
+    status = lambda **options: call(proxy, "/models", method="GET", **options).status  # noqa: E731
+    assert status() == 200
+    assert status(auth=None, headers={"x-api-key": proxy.client_key}) == 200
+    assert status(auth=A) == 200
+    assert status(auth=native) == 200
+    for rejected in ("access-fixture-b", "access-fixture-c", "access-fixture-d", "someone-else", stale):
+        assert status(auth=rejected) == 401, rejected
+    assert status(auth=None) == 401
+    assert status(auth=None, headers={"x-api-key": "wrong"}) == 401
+    (temp_home / ".codex" / "auth.json").write_text(json.dumps({"tokens": {"access_token": stale}}), encoding="utf-8")
+    assert status(auth=stale) == 401
+
+
+def test_unknown_callers_get_401_before_any_path_is_revealed(proxy, two):
+    unknown = call(proxy, "/nowhere", method="GET", auth="someone-else")
+    assert (unknown.status, unknown.json()["error"]["code"]) == (401, "runtime_rotation_proxy_unauthorized")
+    missing = call(proxy, "/nowhere", method="GET")
+    assert (missing.status, missing.json()["error"]["code"]) == (404, "runtime_rotation_proxy_not_found")
+    assert call(proxy, "/responses", method="GET").status == 404
+
+
+# Bookkeeping for the dashboard and lifecycle
+
+def test_the_serving_account_is_recorded_for_last_routed(proxy, upstream, pool_path, temp_home, two):
+    upstream.behaviors[A] = QUOTA
+    before = now_ms()
+    assert turn(proxy, "turn").status == 200
+    pool = read_pool(pool_path)
+    routed = read_runtime_state(pool, str(temp_home / ".codex" / "multi-auth")).last_inference_at
+    assert routed[0] is None
+    assert before <= routed[1] <= now_ms()
+
+
+def test_the_real_refresh_functions_plug_in(upstream, pool_path, temp_home, monkeypatch):
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    errors: list[BaseException] = []
+
+    def spy(function: Callable[..., Any]) -> Callable[..., Any]:
+        def wrapped(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return function(*args, **kwargs)
+            except BaseException as error:
+                errors.append(error)
+                raise
+        return wrapped
+
+    monkeypatch.setattr(refresh, "ensure_fresh", spy(refresh.ensure_fresh))
+    monkeypatch.setattr(refresh, "sync_native_login", spy(refresh.sync_native_login))
+    accounts = [account("a"), account("b")]
+    write_pool(pool_path, accounts)
+    unrelated = jwt({"exp": time.time() + 600, "https://api.openai.com/auth": {"chatgpt_account_id": "someone-else"}})
+    (temp_home / ".codex" / "auth.json").write_text(json.dumps(
+        {"tokens": {"access_token": unrelated, "refresh_token": "refresh-someone-else", "account_id": "someone-else"}}),
+        encoding="utf-8")
+    handle = start_proxy(upstream_base=upstream.base_url, pool_path=pool_path, codex_home=str(temp_home / ".codex"))
+    try:
+        assert turn(handle, "turn").status == 200
+    finally:
+        handle.stop()
+    assert upstream.tokens == [A]
+    assert errors == []
+    assert read_pool(pool_path)["accounts"][0]["accessToken"] == A  # unexpired: no refresh
+
+
+def test_stop_is_idempotent_and_closes_the_port(upstream, pool_path, monkeypatch, refreshes):
+    handle = start_proxy(upstream_base=upstream.base_url, pool_path=pool_path)
+    try:
+        assert handle.base_url.startswith("http://127.0.0.1:") and len(handle.client_key) >= 32
+    finally:
+        handle.stop()  # straight after startup: a stop must never be lost
+    handle.stop()
+    with pytest.raises(OSError):
+        call(handle, "/models", method="GET", timeout=2)
+
+
+def test_credentials_only_go_to_https_or_a_loopback_test_server():
+    with pytest.raises(ValueError):
+        start_proxy(upstream_base="http://chatgpt.com/backend-api")
+
+
+def test_codex_own_newer_login_is_never_copied_into_the_pool(upstream, pool_path, temp_home):
+    """Codex's login and a pool row for the same workspace stay independent token families.
+
+    The tokens are shaped so upstream's native-login sync would adopt Codex's newer login
+    (same account id and email, later iat), which is exactly what the router must not do.
+    """
+    now = time.time()
+    claims = lambda issued, expires: {"iat": issued, "exp": expires, "email": "fixture-a@example.test",  # noqa: E731
+                                      "https://api.openai.com/auth": {"chatgpt_account_id": "fixture-a"}}
+    pooled = jwt(claims(now - 3_600, now + 3_600))
+    write_pool(pool_path, [account("a", accessToken=pooled), account("b")])
+    newer = jwt(claims(now, now + 86_400 * 9))
+    (temp_home / ".codex" / "auth.json").write_text(json.dumps(
+        {"auth_mode": "chatgpt", "tokens": {"access_token": newer, "refresh_token": "refresh-native-newer",
+                                            "account_id": "fixture-a"}}), encoding="utf-8")
+    assert refresh._native_match(read_pool(pool_path), refresh._native_tokens(  # sync WOULD adopt it
+        (temp_home / ".codex" / "auth.json").read_text())) is not None
+    handle = start_proxy(upstream_base=upstream.base_url, pool_path=pool_path, codex_home=str(temp_home / ".codex"))
+    try:
+        assert turn(handle, "turn").status == 200
+    finally:
+        handle.stop()
+    after = read_pool(pool_path)["accounts"][0]
+    assert (after["accessToken"], after["refreshToken"]) == (pooled, "refresh-fixture-a")

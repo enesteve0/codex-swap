@@ -7,42 +7,51 @@ with the [user guide](docs/USAGE.md).
 
 ## Development
 
-Use Node.js 22.19 or later and npm. Install the locked dependencies with
-lifecycle scripts skipped, then compile the TypeScript sources:
+Use Python 3.12 or later and [uv](https://docs.astral.sh/uv/). The
+compatibility tests also need Node.js 22, which runs only the pinned
+codex-multi-auth oracle in `compat/`:
 
 ```sh
-npm ci --ignore-scripts
-npm run build
-node dist/cli.js --help
-node dist/cli.js
+uv sync
+npm ci --ignore-scripts --prefix compat
+uv run coswap --help
+uv run coswap
 ```
 
 The last command opens the dashboard with the account pool for your current
-environment. For development with account edits, use temporary
-`CODEX_HOME` and `CODEX_MULTI_AUTH_DIR` directories with fixture entries.
-The storage tests show how to set this up. Use synthetic account labels,
-tokens, and conversations in committed files and bug reports.
+environment. For development with account edits, point `CODEX_HOME` and
+`CODEX_MULTI_AUTH_DIR` at temporary directories with fixture entries. The test
+fixtures show how to set this up. Use synthetic account labels, tokens, and
+conversations in committed files and bug reports.
 
 ## Verify a change
 
 ```sh
-npm test
-node scripts/verify-package.mjs
+uv run pytest -q
+uv run python scripts/verify_python_package.py
 ```
 
 | Area | Verification |
 | --- | --- |
-| Account identity and edits | [Model tests](test/model.test.mjs) and [CLI lifecycle tests](test/cli.test.mjs) exercise duplicate-email workspaces, stale references, pinning, enabling, disabling, and removal. |
-| Terminal interactions | [Dashboard tests](test/dashboard.test.mjs) exercise the menu, keyboard navigation, confirmation, cancellation, and theme preview. |
-| Session launcher and routing | [Routing tests](test/rotation.test.mjs) exercise the version-checked launcher and sign-in adapters, the skipped install setup, a manual switch in one thread, and quota fallback with synthetic upstream responses. |
-| Installable package | [Package verification](scripts/verify-package.mjs) checks allowed files, installs into a temporary prefix, and exercises the installed command. |
+| Shared pool | `tests/test_paths.py`, `test_record_id.py`, `test_schema.py`, `test_lock.py` and `test_store.py` check path resolution, normalization, serialization, the cross-process lock, and transactions against the codex-multi-auth oracle, including concurrent Python and Node writers. |
+| Account identity and edits | `tests/test_model.py` and `test_cli.py` exercise duplicate-email workspaces, stale references, pinning, enabling, disabling, and removal. |
+| Terminal interactions | `tests/test_tui.py` and `test_format.py` exercise the menu, keyboard navigation, confirmation, cancellation, theme preview, and Watch. |
+| Usage and runtime state | `tests/test_usage.py` and `test_runtime_state.py` cover live usage against a local fake and cached state against the oracle's `status --json`. |
+| Sign-in and refresh | `tests/test_auth_*.py` and `test_refresh*.py` use fake OAuth endpoints and the oracle for pool writes, the refresh lease, and pending credentials. |
+| Launcher and router | `tests/test_launcher.py`, `test_proxy*.py` and `test_e2e.py` cover the argument guard, resume lookup, signals, routing, failure policy, and streaming against fake upstreams. |
+| Installable package | `scripts/verify_python_package.py` builds the wheel and sdist, checks both against allowlists, installs into a private environment, and runs both commands. |
 
-CI runs the portable build, tests, and package verification on macOS, Linux,
-and Windows. For terminal handoff or compatibility changes, also follow
-the [manual release checks](docs/RELEASING.md#manual-platform-checks). When
-changing Codex or codex-multi-auth versions, recheck the compatibility
-adapter and preserve shared history, account identity, and native login
-behavior.
+The oracle tests skip when Node or `compat/node_modules` is missing; CI always
+runs them. A test hook refuses writes to the real Codex home, and every oracle
+process runs in a temporary home with codex-multi-auth's side effects switched
+off.
+
+CI runs the tests and the package check on macOS, Linux, and Windows with
+Python 3.12 and 3.14. For terminal handoff, routing, or compatibility changes,
+also follow the [manual release checks](docs/RELEASING.md#manual-platform-checks).
+When changing the supported Codex or codex-multi-auth version, update the
+oracle in `compat/`, recheck the routing contract, and preserve shared
+history, account identity, and native login behavior.
 
 Keep fixes focused. Update the relevant docs when commands, menu behavior,
 storage assumptions, or release requirements change. Include test evidence

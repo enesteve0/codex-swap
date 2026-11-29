@@ -1,0 +1,9 @@
+{
+  "name": "codex-swap-compat-oracle",
+  "private": true,
+  "description": "Test-only oracle: the exact codex-multi-auth release whose pool format and locks Codex Swap must interoperate with.",
+  "type": "module",
+  "dependencies": {
+    "codex-multi-auth": "2.26.2"
+  }
+}

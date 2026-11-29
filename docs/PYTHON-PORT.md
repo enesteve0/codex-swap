@@ -1,0 +1,332 @@
+# Python port plan
+
+Codex Swap is being rewritten in pure Python, following Claude Swap's
+conventions, without the codex-multi-auth runtime dependency. The
+TypeScript implementation on `master` stays the behavioral reference until
+the Python version reaches parity.
+
+## Why this is a large change
+
+The TypeScript app is about 840 lines. It delegates three hard parts to
+codex-multi-auth (about 79k lines of JavaScript): ChatGPT sign-in, the
+shared account pool with its cross-process lock, and the routing proxy that
+switches accounts between turns. A Python version must own all three.
+
+People may keep running codex-multi-auth's own router (including vendored
+copies) against the same pool. The Python app therefore uses the exact pool
+file format and lock protocol, with no migration, and codex-multi-auth stays
+in the repository only as a test oracle.
+
+| Area | Python lines (est.) |
+|---|---|
+| Storage, lock, sign-in | 1,400-1,800 |
+| TUI and CLI | ~1,000-1,500 |
+| Phase 2 launcher and proxy (essential subset) | 1,500-3,000 |
+| **Total** | **~4-6k, plus tests** |
+
+## Verified before starting (2026-11-28)
+
+- Python's stdlib `urllib` and aiohttp 3.14.5 both receive normal JSON
+  responses from the read-only usage endpoint. codex-multi-auth's fetch
+  wrapper adds no extra headers.
+- codex-multi-auth's router re-reads `pinnedAccountIndex` and
+  `affinityGeneration` from the pool on every request, so pins written by
+  Python steer running router sessions.
+- Codex 0.172 sends its own bearer token and `chatgpt-account-id` to the
+  configured `openai_base_url`, and, before any prompt, runs
+  workspace-routing discovery against `chatgpt_base_url`
+  (`/wham/accounts/check`, with a per-workspace `backend_origin`).
+
+## Phase 0 gate result (2026-11-28): go
+
+Real Codex 0.172 was launched from a temporary Codex home with only
+`openai_base_url` pointed at a logging stub. The stub answered every model
+request, so no model request reached OpenAI.
+
+- **Transport:** Codex first opens a WebSocket on `GET /responses`
+  (`OpenAI-Beta: responses_websockets=2026-02-06`). After an HTTP 426 it
+  falls back to `POST /responses` with SSE and renders the streamed reply.
+  The proxy answers WebSocket upgrades with 426, so no WebSocket gateway is
+  needed.
+- **Request bodies are zstd-compressed** (`Content-Encoding: zstd`,
+  30-190 KB) with `stream: true` and `store: false`. The proxy must decode
+  zstd: stdlib `compression.zstd` on Python 3.14+, `backports.zstd` below.
+- **503 is retried hard:** about 30 attempts in 25 seconds, same body. A
+  usage-limit 429 was sent once and not retried. The proxy therefore answers
+  "no eligible account" and "pinned account unavailable" with a 429 error
+  body, never a 503.
+- **Background requests:** Codex also sends requests on small models (for
+  example `gpt-5.6-luna`), so routing must not assume one model per session.
+- **Not captured:** how Codex renders a usage-limit 429 on the main turn
+  (the 429 landed on a background request). A Phase 2 test covers it.
+
+## Package layout (src/codex_swap/)
+Mirrors Claude Swap's conventions:
+- hatchling build, `requires-python>=3.12`, uv with a committed lock
+- distribution name `codex-swap-tui` (`codex-swap` is taken on PyPI), commands
+  `codex-swap` and the short alias `coswap` (Claude Swap's `cswap` is taken)
+- Phase 1 dependencies: `textual>=8.2.8,<9`, `truststore`, and `psutil` (Windows
+  only)
+
+| Module | Responsibility | Ported from |
+|---|---|---|
+| `cli.py` | argparse; same commands, flags, messages, exit codes and JSON shapes as docs/USAGE.md and `list/status --json` | `src/cli.tsx` |
+| `model.py` | rows, ref/key, health, selectRow, mutate, placeWindows, clean (pure) | `src/model.ts` |
+| `pool/paths.py` | pool dir probing | upstream `runtime-paths.js:176-211` |
+| `pool/schema.py` | V3 normalize, 4-tier dedupe, V1 migration, serialization rules (omit keys, never null, int ms, 2-space) | `storage.js:1352-1470`, `schemas.js` |
+| `pool/lock.py` | `<path>.write-lock` directory protocol (owner file, rename publish, dead-owner recovery, backoff) | `storage/file-lock.js` |
+| `pool/store.py` | in-lock read (`.reset-intent`, WAL only on ENOENT, `.pending-auth.json` overlay, fail closed) → mutate → WAL → temp → rename → cleanup; `.bak` rotation | `storage.js:2037-2196` |
+| `pool/record_id.py` | `record:`+sha256 with JS number formatting | `record-identity.js` |
+| `runtime_state.py` | read-only quota-cache.json, reset-credits.json, runtime-observability.json, the app-bind and app-helper status files, and inference-activity/ for cached quota and "Last routed" | replaces the `status --json` call |
+| `auth/oauth.py`, `auth/claims.py`, `auth/login.py` | PKCE, callback on ::1+127.0.0.1:1455, manual paste, exchange, workspaces + `/wham/accounts/check`, add vs. re-sign-in writes that preserve selection | `auth/*`, `login-oauth.js`, `account-pool-write.js` |
+| `usage.py` | `wham/usage` GET with identity check, ≤3 concurrent, 5 s timeout | `fetchQuotas` |
+| `prefs.py` | theme file (same XDG/APPDATA path) | `backend.ts` |
+| `tui/` | Textual app: 8-action menu, pickers, confirm, theme preview, watcher worker | `src/dashboard.tsx` |
+
+## Phase 0: go/no-go gate + compatibility harness (before features)
+**Gate (needs a maintainer's approval because it uses a real ChatGPT login).**
+Launch real Codex 0.172 the way managed mode does. Override only
+`openai_base_url`, pointing it at a logging stub, so account checks still go
+to chatgpt.com. Send one prompt; the stub answers it, so no model request
+reaches OpenAI.
+- **What to record:**
+  - whether it tries a WebSocket first and falls back to SSE on 426
+  - request paths, headers and compression
+  - how it reacts to 429 and 503
+- **Run it in a temporary Codex home.** Copy only auth.json, delete it right
+  afterwards, and never commit it. That keeps the test thread out of the
+  maintainer's history.
+- **Outcome:**
+  - If the fallback works, Phase 2 stays as sized.
+  - If it doesn't, Phase 2 adds an aiohttp WebSocket gateway (+~800 lines).
+    Revisit whether to continue before starting Phase 1.
+
+**Compatibility harness.** Upstream becomes a **dev-only test oracle**: Node
+and pinned codex-multi-auth 2.26.2 run only in tests, under `compat/` with
+their own lockfile. pytest runs these against the real upstream:
+1. **Round trips.** A pool written by Python normalizes identically in
+   upstream. Upstream fixtures read identically in Python:
+   - V1 files
+   - duplicate rows
+   - workspaces
+   - WAL, reset-intent and pending-auth
+2. **Lock interop.** Python blocks Node and Node blocks Python.
+   - Dead-owner recovery works both ways.
+   - Stress test: concurrent Python and Node writers, with no lost write.
+3. **Derivations match upstream.** recordId, path probing (env and directory
+   permutations), and the OAuth authorize URL.
+4. **Snapshot oracle.** Python's snapshot (selected, last routed, cached quota)
+   equals upstream `status --json` on the same fixtures.
+5. **Safety guard.** A `conftest.py` audit hook refuses writes outside temp
+   homes, as Claude Swap does. That hook doesn't cover Node children, so every
+   oracle spawn goes through one helper that sets:
+   - a temp `CODEX_HOME` and `CODEX_MULTI_AUTH_DIR`
+   - `CODEX_MULTI_AUTH_SYNC_CODEX_CLI=0`
+   - `npm_config_ignore_scripts=true`
+   - `CODEX_MULTI_AUTH_APP_BIND=0` and `..._APP_LAUNCHER_INSTALL=0`
+   - cwd set to the temp dir
+
+   This matters because the install-setup gate depends on cwd. Without it, a
+   test run could bind Codex.app on a dev Mac.
+6. **CI matrix.** ubuntu, macos and windows × Python 3.12 and 3.14, with
+   Node 22 for the oracle jobs only.
+
+## Phase 1: Python dashboard + CLI (shippable)
+- **Parity with PR #1 for everything except `run`:**
+  - all 8 actions, keyboard-operable
+  - duplicate-email targeting
+  - stale-selection reload
+  - empty-pool path to Add account
+  - Watch: whole %, countdowns, stale and Not reported markers
+  - theme preview with Esc restore
+- **Sign-in.** It runs outside Textual. We keep today's exit-and-relaunch,
+  because `App.suspend()` has an open hang bug (Textual #6692).
+  - Browser and manual paste are both supported. Device auth comes later.
+  - Cancel returns to the dashboard with a notice.
+- **Not in Phase 1, by design:**
+  - token refresh (avoids the refresh-lease risk until Phase 2)
+  - writing `~/.codex/auth.json`
+  - upstream's recommendation text
+- **`run` until Phase 2.** It prints a clear "not yet available" message.
+  **Phase 1 is only useful alongside an existing codex-multi-auth router.**
+  - A router's sessions follow Python pins (it re-reads the pin and
+    generation on each request), and its refreshes keep access tokens fresh
+    for Watch.
+  - Without a router: no `run`, no refresh. Tokens age out and Watch shows
+    "Quota unavailable".
+  - So Phase 1 is a private milestone, not a general release.
+- **Tests:**
+  - port the intent of all 22 TS tests to pytest
+  - Textual pilot tests for the dashboard
+  - a fake OAuth server and a fake usage server, through injectable base URLs
+  - oracle interop tests
+  - packaging check: build, install into a temp venv, then `--version` and
+    `list --json` on an empty home, plus a wheel/sdist allowlist
+
+### Phase 1 status (2026-11-29)
+Built and tested on the `python-port` branch: the pool layer, `runtime_state.py`, `usage.py`,
+`auth/`, `prefs.py`, `local.py` (the real backend), `cli.py` and the Textual dashboard (`tui/`).
+`codex-swap run` reports that managed launches are not in the Python version yet.
+
+Deliberate differences from codex-multi-auth, all compatible with its router:
+- Unknown pool fields from a newer upstream are preserved on Python writes; upstream drops
+  them on its own next save.
+- `.pending-auth.json` entries are applied on every read but pruned only by upstream's saves.
+- Reads never write: a V1 pool is migrated in memory and saved as V3 on the next edit.
+- Sign-in uses Codex Swap's own prompt (open the browser, paste the redirect URL, or go back)
+  instead of upstream's menu, and prints the link rather than copying it to the clipboard.
+- New rows store the `recordId` upstream's router would derive, so references stay stable.
+
+Still to check by hand: a real browser sign-in against auth.openai.com (the token request uses
+urllib's default User-Agent), and the dashboard in Windows Terminal.
+
+## Phase 2: Python router for `codex-swap run`
+1. **Spike first: capture Codex 0.172.0 against a logging stub.** Check:
+   - which paths it calls
+   - whether it tries WebSocket first, and whether a 426 makes it fall back to
+     SSE
+   - auth header and other headers
+   - zstd request bodies
+   - how it reacts to 429/503
+   - whether `/wham/usage` bypasses the proxy
+
+   This gate decides whether a WebSocket gateway is required. Without one,
+   `/responses` WebSocket upgrades are answered with 426.
+2. **Launcher.**
+   - Resolve the Codex binary (override env var, PATH, npm global; Windows:
+     `.cmd` → `bin/codex.js`).
+   - Allow only run/resume/fork arguments.
+   - Pass `--no-daemon`, plus `-c openai_base_url=…`, `model_provider="openai"`
+     and `cli_auth_credentials_store="file"`.
+   - Scrub the env and set NO_PROXY.
+   - Run the proxy in-process: no helper, shim or reaper.
+   - Resume:
+     - read-only SQLite provider lookup
+     - legacy proxy-provider table
+     - `resume --all` passed to native Codex
+   - Ignore SIGINT while Codex runs, and pass its exit code through.
+3. **Proxy** (aiohttp on 127.0.0.1:0):
+   - client auth: client key, a live pool token, or the auth.json token hash
+   - `/responses` pass-through, with SSE via `iter_any`, no default timeout,
+     header filtering, and body decode (gzip, deflate, br, zstd)
+   - WebSocket upgrades on `/responses` answered with 426 (verified fallback)
+   - "no eligible account" and "pinned account unavailable" answered with a
+     429 error body; Codex retries 503 about 30 times
+   - simplified `/models`
+   - generic pass-through for other paths
+4. **Selection, re-read on every request:**
+   - pin plus `affinityGeneration` semantics
+   - eligibility: enabled, workspace, invalidated, `rateLimitResetTimes`,
+     cooldown
+   - sticky cursor
+5. **Failure policy (PRODUCT.md).**
+   - Rotate on a confirmed quota 429, and on transport errors, only before
+     headers.
+   - On a capacity 429, back off.
+   - On a token-invalidation 401, mark the account and surface the error.
+   - Once the response has started (`prepare()` called), never replay.
+   - Pinned mode never rotates.
+6. **Tokens.**
+   - Refresh with upstream's exact cross-process lease (lock and result file
+     names, 20 s result lifetime, never steal).
+   - Native-login sync: adopt a newer `auth.json` token pair into its matching
+     pool row, as upstream does. Otherwise Codex's own refresh and ours spend
+     the same single-use refresh token.
+   - Per-workspace backend origins: Codex 0.172 discovers a
+     `backend_origin` per workspace (data residency). Default to
+     chatgpt.com, as upstream does. The capture spike decides whether an
+     account with a non-default origin needs routing to it.
+   - Write a pending-auth entry when the pool is locked.
+   - Write back `rateLimitResetTimes` (same key format), cooldown and cursor in
+     transactions.
+7. **Tests:**
+   - port `test/rotation.test.mjs` (switch between turns plus quota fallback)
+     against a fake upstream
+   - SSE tests: chunk timing, client disconnect, no replay after headers
+   - refresh-lease interop against the Node oracle
+
+### Phase 2 status (2026-11-29)
+Built and tested on `python-port`: `launcher.py`, `proxy/` (aiohttp router in a background
+thread) and `auth/refresh.py`. `codex-swap run` / `coswap run` launch Codex through it.
+
+Matches upstream (oracle-checked): rate-limit marker keys and the per-model cursor family
+(every Responses model maps to `gpt-5.2`; other routes use `codex`), cursor write fields,
+retry-after and quota detection, the refresh lease in both directions (one token request,
+no lock stealing), pending-auth journals and native-login sync.
+
+Deliberate differences, following PRODUCT.md:
+- Rotation only before any response byte, on a confirmed quota 429, a 401 without an
+  invalidation phrase, a transport error, or a refresh failure; capacity 429s and 5xx pass
+  through for Codex's own retries. Pinned mode never rotates.
+- No usable account and an unreadable pool answer 429 (upstream 503; Codex retries 503 about
+  30 times).
+- `/models` returns the selected account's catalog without merging accounts; voice calls are
+  forwarded without upstream's translation, so voice is not supported through the router.
+- The router never copies Codex's own login (`~/.codex/auth.json`) into the pool, unlike
+  upstream's native-login sync. Codex Swap never writes auth.json either, so Codex's login and
+  a pool entry for the same workspace stay independent instead of sharing a single-use refresh
+  token. (`refresh.sync_native_login` remains ported and tested, unused by the router.)
+- Managed launches use Codex's native mode, so conversations stay under the `openai` provider
+  and Codex's own ChatGPT login must be valid. Codex refuses overrides of its built-in provider,
+  and API-key mode forces an onboarding that writes auth.json, so there is no login-free native
+  launch. Nothing else in Codex Swap uses Codex's own login.
+- The launcher refuses `-c` overrides of the router settings, forwards SIGTERM/SIGHUP to Codex,
+  and resolves Codex from CODEX_SWAP_REAL_CODEX_BIN or PATH only.
+
+Still to verify: the launch in a real terminal against a real home, one real model turn
+through the router (needs approval), and Windows.
+
+### Phase 3 status (2026-11-29)
+Prepared on `python-port`: the TypeScript implementation, its tests, npm packaging and the
+Node CI workflow are removed; README, the user guide, architecture, contributing, release
+checklist, AGENTS.md and NOTICE.md describe the Python version. The merge to `master` and
+the release wait for one real `coswap run` turn, which needs Codex's own login to be valid.
+
+## Phase 3: cutover
+- Delete the TS (`src/`, package.json, the Node build). Keep `compat/` as the
+  test oracle.
+- Rewrite README, USAGE, ARCHITECTURE, CONTRIBUTING, RELEASING and AGENTS.md
+  for Python.
+- Switch CI to Python.
+- Ship a private GitHub release (PyPI is a separate decision).
+
+## Risks, ranked, with mitigation
+1. **Pool interop** (lock, schema, pending-auth, recordId). Mitigated by
+   oracle tests against real upstream in CI, plus a concurrent stress test.
+2. **Refresh-token races** (Phase 2). Mitigated by the exact lease protocol
+   and an oracle interop test. Phase 1 never refreshes.
+3. **Codex client contract drift** (Phase 2), including WebSocket transport
+   and workspace backend origins. Mitigated by the Phase 0 capture gate, a
+   supported-version check at launch, and a WebSocket gateway only if the 426
+   fallback fails.
+4. **SSE correctness and the replay boundary.** Mitigated by dedicated tests;
+   `prepare()` is called only after the upstream status is known.
+5. **Windows:**
+   - `os.kill` kills processes, so liveness uses psutil
+   - renaming onto an existing directory raises FileExistsError
+   - Textual on conhost
+
+   Mitigated by Windows CI and the oracle lock tests on Windows.
+6. **Upstream moving past 2.26.2.** Mitigated by refusing writes on an unknown
+   pool `version` (read-only mode) and keeping the oracle pinned.
+7. **Python TLS and edge filtering on `/codex/responses`.** The usage
+   endpoint is verified (200 from urllib and aiohttp), but the inference
+   endpoint is not. Verified in Phase 2 by one approved real turn.
+
+## Verification
+- **Every phase:**
+  - `uv run pytest` passes on the 3-OS matrix, including the oracle jobs.
+  - Each new test fails without its change.
+- **Phase 1, macOS:**
+  - pty keyboard walk of all 8 actions on a fixture home
+  - no-write proof (checksums)
+  - real pool, read-only: list, status and Watch
+  - interop: after a fixture-home `switch`, upstream `status --json` (the
+    oracle) shows the pin and the bumped generation
+  - any write to a real pool needs its owner's go-ahead at that time
+- **Phase 2:**
+  - the capture spike
+  - the ported rotation test
+  - stub-binary launcher checks
+  - a real-home launch smoke that quits before any prompt
+  - a switch between turns of a live thread (manual)

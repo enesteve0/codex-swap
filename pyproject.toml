@@ -1,0 +1,46 @@
+[project]
+name = "codex-swap-tui"
+version = "0.2.0.dev0"
+description = "Terminal account switcher and usage dashboard for Codex"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE", "NOTICE.md"]
+requires-python = ">=3.12"
+dependencies = [
+  "textual>=8.2.8,<9",
+  # The OS trust store for HTTPS (Windows' bundled store can be stale).
+  "truststore>=0.10.4",
+  # The loopback router behind `codex-swap run`: SSE pass-through and streaming upstream client.
+  "aiohttp>=3.14.5,<4",
+  # Codex compresses request bodies; the router decodes br and zstd (stdlib zstd from 3.14).
+  "Brotli>=1.1",
+  "backports.zstd>=1.0; python_version < '3.14'",
+  # Process liveness for the shared pool lock; os.kill(pid, 0) terminates processes on Windows.
+  "psutil>=7; sys_platform == 'win32'",
+]
+
+[project.scripts]
+codex-swap = "codex_swap.cli:main"
+# Short alias, like Claude Swap's cswap (which is taken by claude-swap).
+coswap = "codex_swap.cli:main"
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/codex_swap"]
+
+# An explicit list: local notes and caches must never ship, whatever ignore files say.
+[tool.hatch.build.targets.sdist]
+include = ["src/codex_swap", "tests", "compat/driver.mjs", "compat/package.json", "compat/package-lock.json",
+           "pyproject.toml", "uv.lock", "README.md", "LICENSE", "NOTICE.md"]
+
+[dependency-groups]
+dev = ["pytest>=8.3", "pytest-xdist>=3.5", "pytest-asyncio>=0.24"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
