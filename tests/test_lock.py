@@ -355,7 +355,8 @@ def test_in_process_wait_is_bounded_by_the_timeout(pool: str) -> None:
         with pytest.raises(PoolLockTimeout, match="in this process"):
             with pool_lock(pool, timeout=0.2):
                 pass
-        assert 0.2 <= time.monotonic() - started < 1
+        # Gave up near the timeout. Windows timers can wake about one tick (15.6 ms) early.
+        assert 0.17 <= time.monotonic() - started < 1
         assert _candidates(pool) == []
     finally:
         done.set()
