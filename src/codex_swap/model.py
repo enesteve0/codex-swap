@@ -1,4 +1,4 @@
-"""Account rows, exact references, selection rules and pure pool edits (port of src/model.ts)."""
+"""Account rows, exact references, selection rules and pure pool edits (ported from the TypeScript version)."""
 from __future__ import annotations
 
 import copy

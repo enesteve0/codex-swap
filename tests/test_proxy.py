@@ -271,7 +271,7 @@ def two(pool_path: str) -> list[dict]:
     return accounts
 
 
-# Routing between accounts (port of test/rotation.test.mjs)
+# Routing between accounts (port of the TypeScript routing test)
 
 def test_a_switch_applies_between_turns_and_a_quota_rejection_falls_back(proxy, upstream, pool_path, two, refreshes):
     first = turn(proxy, "first")

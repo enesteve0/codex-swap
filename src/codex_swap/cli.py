@@ -1,4 +1,4 @@
-"""Command parsing, script output, dashboard entry and the sign-in handoff (port of src/cli.tsx)."""
+"""Command parsing, script output, dashboard entry and the sign-in handoff (ported from the TypeScript CLI)."""
 from __future__ import annotations
 
 import json

@@ -1,4 +1,4 @@
-"""CLI lifecycle against the real pool layer in a temporary home (ported from test/cli.test.mjs)."""
+"""CLI lifecycle against the real pool layer in a temporary home (ported from the TypeScript CLI test)."""
 from __future__ import annotations
 
 import json

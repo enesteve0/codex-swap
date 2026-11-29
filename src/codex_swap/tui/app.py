@@ -1,6 +1,6 @@
 """The Textual dashboard: the eight-action menu, pickers, confirm, theme preview and watcher.
 
-A port of src/dashboard.tsx. All state lives on the app and one Static redraws from it, so
+A port of the TypeScript dashboard. All state lives on the app and one Static redraws from it, so
 labels, paging and notices match the TypeScript screen line for line. Backend calls block,
 so they run in Textual thread workers and hand results back with `call_from_thread`.
 """

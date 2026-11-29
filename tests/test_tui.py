@@ -1,4 +1,4 @@
-"""Dashboard behavior through Textual's pilot (ports test/dashboard.test.mjs, plus Python-only checks)."""
+"""Dashboard behavior through Textual's pilot (ports the TypeScript dashboard tests, plus Python-only checks)."""
 from __future__ import annotations
 
 import re
@@ -83,7 +83,7 @@ async def press(pilot: Pilot, *keys: str) -> None:
         await settle(pilot)
 
 
-# Ported from test/dashboard.test.mjs
+# Ported from the TypeScript dashboard tests
 
 async def test_main_menu_exposes_all_eight_actions() -> None:
     async with dashboard(FixtureBackend()) as (app, _):

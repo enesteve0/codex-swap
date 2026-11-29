@@ -1,4 +1,4 @@
-"""The interactive dashboard (port of src/dashboard.tsx)."""
+"""The interactive dashboard (ported from the TypeScript dashboard)."""
 from __future__ import annotations
 
 from ..backend import Backend, LoginRequest

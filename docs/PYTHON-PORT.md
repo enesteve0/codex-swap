@@ -276,6 +276,12 @@ Deliberate differences, following PRODUCT.md:
 Still to verify: the launch in a real terminal against a real home, one real model turn
 through the router (needs approval), and Windows.
 
+### Phase 3 status (2026-11-29)
+Prepared on `python-port`: the TypeScript implementation, its tests, npm packaging and the
+Node CI workflow are removed; README, the user guide, architecture, contributing, release
+checklist, AGENTS.md and NOTICE.md describe the Python version. The merge to `master` and
+the release wait for one real `coswap run` turn, which needs Codex's own login to be valid.
+
 ## Phase 3: cutover
 - Delete the TS (`src/`, package.json, the Node build). Keep `compat/` as the
   test oracle.

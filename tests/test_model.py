@@ -1,4 +1,4 @@
-"""Pure selection and edit rules (ported from test/model.test.mjs, plus Python-only checks)."""
+"""Pure selection and edit rules (ported from the TypeScript model tests, plus Python-only checks)."""
 from __future__ import annotations
 
 import pytest

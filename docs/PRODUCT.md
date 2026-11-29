@@ -10,7 +10,9 @@ same local conversation.
 
 The product is a reusable terminal application for macOS, Linux, and Windows.
 Codex remains the agent. Codex Swap supplies account selection, quota display,
-and a managed launch path. A macOS menu bar app, web dashboard, and account
+and a managed launch path. It is written in Python and shares the codex-multi-auth
+account pool, so an existing pool and router keep working alongside it. The
+commands are `codex-swap` and the short alias `coswap`. A macOS menu bar app, web dashboard, and account
 import or export are outside the first release. Scheduled greetings and
 synchronized warmups are handled separately.
 
@@ -24,7 +26,7 @@ keys, Enter, Escape, and the main menu's `q` shortcut.
 | Switch account | List saved entries by slot, email, and workspace. Pin the exact selected entry for the next request in a managed session. Surface an unavailable entry clearly. |
 | Watch accounts | Show five-hour and weekly usage, reported reset times, and account health. Mark unavailable readings, missing individual windows, and stale cached readings separately. Use read-only quota requests. |
 | Auto-switch view | Show automatic or pinned mode, the selected entry, the last routed entry when known, and relevant availability information. Offer a path back to automatic mode. |
-| Add account | Start the backend's browser sign-in flow for a new account or a selected saved entry. Return to the dashboard after sign-in finishes or is cancelled. |
+| Add account | Start browser sign-in for a new account or a selected saved entry. Return to the dashboard after sign-in finishes or is cancelled. |
 | Disable / enable account | Take the selected saved entry out of routing or return it to the pool while preserving its login. Clearing the pin on a disabled entry restores automatic selection. |
 | Remove account | Ask for confirmation using the exact label and workspace. Remove the saved entry from the pool, preserve local history, and clear its pin if selected. |
 | Theme | Preview System, Dark, or Light as the highlight moves. Enter saves the choice. Escape restores the previously saved theme. |
@@ -43,7 +45,7 @@ to choose again.
   available.
 - **Pinned mode** directs managed requests to the selected account. If it
   cannot serve a request, the user can switch or return to automatic mode.
-- **Automatic mode** gives the backend responsibility for eligibility and
+- **Automatic mode** gives the router responsibility for eligibility and
   retry decisions. A confirmed quota rejection before output can move a
   request to another eligible account. Once output may have started, preserve
   the interruption as a user-visible failure.
@@ -53,7 +55,8 @@ to choose again.
   Codex recorded.
 - Use plain, distinct states for missing data, stale data, disabled accounts,
   and invalid credentials. A local **Ready** label means the entry passes
-  local checks. The backend evaluates live availability and model access.
+  local checks. The router and the workspace evaluate live availability and
+  model access.
 
 ## Acceptance criteria
 
@@ -69,6 +72,6 @@ operable, and:
 4. An account can change between turns in one managed conversation. An
    eligible fallback can handle a confirmed quota rejection without creating
    a new conversation. A partial response is never replayed across accounts.
-5. The packed command installs and the terminal, login, and resume workflows
-   pass on all three target platforms. See the
+5. The package installs and the terminal, login, and resume workflows pass on
+   all three target platforms. See the
    [release checklist](RELEASING.md) for automated and manual checks.

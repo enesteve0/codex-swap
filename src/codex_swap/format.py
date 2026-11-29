@@ -1,4 +1,4 @@
-"""Quota and reset wording shared by the dashboard and `codex-swap list` (port of src/dashboard.tsx)."""
+"""Quota and reset wording shared by the dashboard and `codex-swap list` (ported from the TypeScript dashboard)."""
 from __future__ import annotations
 
 import math

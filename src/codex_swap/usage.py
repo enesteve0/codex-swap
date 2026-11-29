@@ -1,4 +1,4 @@
-"""Read-only live usage for saved entries (port of fetchQuotas in src/backend.ts).
+"""Read-only live usage for saved entries (ported from the TypeScript version's fetchQuotas).
 
 One GET per entry to the workspace usage endpoint with the entry's saved access token:
 never a model request. At most three requests run at once, each bounded by a timeout,

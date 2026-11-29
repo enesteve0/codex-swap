@@ -1,4 +1,4 @@
-name: Verify
+name: CI
 on:
   push:
   pull_request:
@@ -13,15 +13,21 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-latest, ubuntu-latest, windows-latest]
+        python: ['3.12', '3.14']
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      # Node runs only the pinned codex-multi-auth test oracle in compat/.
       - uses: actions/setup-node@v4
         with:
           node-version: '22.23.2'
           cache: npm
-      - run: npm ci --ignore-scripts --no-fund
-      - run: npm test
-      - run: npm pack --ignore-scripts --dry-run
-      - name: Verify pack and install the bin in an isolated prefix
-        run: node scripts/verify-package.mjs
+          cache-dependency-path: compat/package-lock.json
+      - run: npm ci --ignore-scripts --no-fund --prefix compat
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - run: uv sync --locked
+      - run: uv run pytest -q
+      - name: Build, check and privately install the package
+        run: uv run python scripts/verify_python_package.py

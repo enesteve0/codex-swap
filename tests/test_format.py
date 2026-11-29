@@ -1,4 +1,4 @@
-"""Quota wording shared by the dashboard and `list` (ports src/dashboard.tsx resetText/windowText/quotaText)."""
+"""Quota wording shared by the dashboard and `list` (ported from the TypeScript dashboard helpers)."""
 from __future__ import annotations
 
 from datetime import datetime

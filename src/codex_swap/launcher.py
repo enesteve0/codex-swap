@@ -1,7 +1,7 @@
 """`codex-swap run`: launch the official Codex through the loopback router (Phase 2).
 
-Ports the TypeScript `run` (src/backend.ts) and the parts of codex-multi-auth's launcher it
-relied on: the argument guard and read-only resume lookup that src/launcher-hook.ts added,
+Ports the TypeScript version's `run` and the parts of codex-multi-auth's launcher it
+relied on: the argument guard and read-only resume lookup that its launcher hook added,
 the argv walk from scripts/codex.js, and binary resolution from scripts/codex-bin-resolver.js.
 The router runs in this process, so Codex is an ordinary blocking child with inherited stdio.
 """
@@ -54,7 +54,7 @@ _CONSUMES_NEXT = frozenset({
     "--add-dir", "--output-schema", "--color", "-o", "--output-last-message",
 })
 # A positional is a command only when it names one; otherwise it is the TUI's initial prompt.
-# The last three are the ones src/launcher-hook.ts added for Codex 0.172.
+# The last three are the ones the TypeScript launcher hook added for Codex 0.172.
 _ROOT_COMMANDS = frozenset({
     "exec", "review", "login", "logout", "mcp", "plugin", "mcp-server", "app-server", "remote-control",
     "app", "completion", "update", "doctor", "sandbox", "debug", "apply", "resume", "archive", "delete",
@@ -67,7 +67,7 @@ _SESSION_COMMANDS = ("resume", "fork")
 # launcher flag, which the TypeScript adapter also refused.
 _REJECTED_OPTION = re.compile(r"(?:--remote(?:-auth-token-env)?|--oss|--local-provider|--account)(?:=|\Z)")
 _THREAD_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f-]{27,}", re.IGNORECASE)
-# Credentials and routing overrides that must not reach Codex (backendEnv in src/backend.ts).
+# Credentials and routing overrides that must not reach Codex (the TypeScript version's backendEnv).
 _SCRUBBED = re.compile(
     r"OPENAI_API_KEY|OPENAI_BASE_URL|CODEX_SWAP_LAUNCH|CODEX_API_KEY|CODEX_ACCESS_TOKEN|NODE_OPTIONS"
     r"|CODEX_MULTI_AUTH_BYPASS|CODEX_MULTI_AUTH_FORCE_ACCOUNT(?:_INDEX)?"
