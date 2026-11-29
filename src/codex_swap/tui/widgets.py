@@ -134,8 +134,8 @@ EMPTY_HINT = "No saved accounts. Choose Add account."
 
 def shown_quota(live: Quota | None, cached: Quota | None) -> Quota | None:
     """The reading to show: the newer of live and cached (live on a tie); a live miss keeps the cached
-    reading, marked stale. Cached readings can be newer: the routed Codex keeps writing them while the
-    Auto-switch view, which makes no usage requests, is open."""
+    reading, marked stale. Cached readings can be newer: codex-multi-auth refreshes its quota cache
+    while it routes, even when the Auto-switch view (which makes no usage requests) is open."""
     if live is not None and live.unavailable and not live.five_hour and not live.weekly and cached is not None:
         return replace(cached, unavailable=True)
     if live is None:
