@@ -250,6 +250,200 @@ Object.assign(ops, {
   },
 });
 
+// Token refresh (src/codex_swap/auth/refresh.py). Upstream's own TOKEN_URL is fixed to
+// auth.openai.com, so its fetch seam (request/proxy-fetch.js setProxyFetchImpl) sends that exact
+// URL to the test's local fake endpoint and refuses every other URL: nothing reaches OpenAI.
+{
+  const {createHash} = await import("node:crypto");
+  const fs = await import("node:fs");
+  const {basename, dirname, join: joinPath} = await import("node:path");
+  const redirectTokenEndpoint = async (fakeBase) => {
+    const auth = await lib("auth/auth.js");
+    const proxyFetch = await lib("request/proxy-fetch.js");
+    proxyFetch.setProxyFetchImpl(async (input, init) => {
+      const url = typeof input === "string" ? input : String(input?.url ?? input);
+      if (url !== auth.TOKEN_URL) throw Error(`oracle refused a request to ${url}`);
+      return fetch(`${fakeBase}/oauth/token`, init);
+    });
+  };
+  const leaseDir = async () => {
+    const m = await lib("runtime-paths.js");
+    return (process.env.CODEX_AUTH_REFRESH_LEASE_DIR ?? "").trim() || joinPath(m.getCodexMultiAuthDir(), "refresh-leases");
+  };
+  const clearPoolFiles = (path) => {
+    fs.mkdirSync(dirname(path), {recursive: true});
+    for (const name of fs.readdirSync(dirname(path))) {
+      if (name.startsWith(basename(path))) fs.rmSync(joinPath(dirname(path), name), {force: true, recursive: true});
+    }
+  };
+  const readText = (path) => { try { return fs.readFileSync(path, "utf8"); } catch { return null; } };
+  Object.assign(ops, {
+    // RefreshQueue.refresh(token) with the real lease (refresh-queue.js + refresh-lease.js) and
+    // the real refreshAccessToken. `lockAtStart` says whether another holder's lock already existed.
+    async refresh_queue({token, fakeBase}) {
+      await redirectTokenEndpoint(fakeBase);
+      const {RefreshQueue} = await lib("refresh-queue.js");
+      const {RefreshLeaseCoordinator} = await lib("refresh-lease.js");
+      const hash = createHash("sha256").update(token).digest("hex");
+      const lockAtStart = fs.existsSync(joinPath(await leaseDir(), `${hash}.lock`));
+      process.stdout.write("READY\n");
+      const started = Date.now();
+      const result = await new RefreshQueue(30_000, RefreshLeaseCoordinator.fromEnvironment()).refresh(token);
+      return {result, elapsedMs: Date.now() - started, lockAtStart};
+    },
+    // ensureFreshAccessToken (rotation-token-refresh.js) on a freshly loaded AccountManager per
+    // scenario, as the router calls it, then the pool file it left (debounced saves flushed).
+    async refresh_ensure_many({scenarios, fakeBase}) {
+      await redirectTokenEndpoint(fakeBase);
+      const s = await storage();
+      const {AccountManager} = await lib("accounts.js");
+      const {ensureFreshAccessToken} = await lib("runtime/rotation-token-refresh.js");
+      const {resetRefreshQueue} = await lib("refresh-queue.js");
+      const path = s.getStoragePath();
+      const results = [];
+      for (const sc of scenarios) {
+        clearPoolFiles(path);
+        fs.rmSync(await leaseDir(), {force: true, recursive: true});
+        resetRefreshQueue();
+        fs.writeFileSync(path, sc.poolText);
+        const restore = fixedNow(sc.now);
+        try {
+          const manager = await AccountManager.loadFromDisk();
+          const fresh = await ensureFreshAccessToken({
+            accountManager: manager, account: manager.getAccountByIndex(sc.index), family: "codex", model: null,
+            now: sc.now, tokenRefreshSkewMs: 60_000, tokenInvalidationCooldownMs: 300_000,
+          });
+          await manager.flushPendingSave();
+          results.push({ok: fresh.ok, invalidated: fresh.invalidated ?? null, retryable: fresh.retryable ?? null,
+            accessToken: fresh.accessToken ?? null, text: readText(path)});
+        } catch (error) {
+          results.push({error: error.name, message: error.message, text: readText(path)});
+        } finally {
+          restore();
+        }
+      }
+      return {results};
+    },
+    // recordPendingAuth per case on a given journal (or none), returning the journal afterwards.
+    async pending_record_many({cases}) {
+      const s = await storage();
+      const pending = await lib("storage/pending-auth.js");
+      const path = s.getStoragePath();
+      const journal = pending.getPendingAuthPath(path);
+      const results = [];
+      for (const c of cases) {
+        clearPoolFiles(path);
+        if (c.journalText !== null) fs.writeFileSync(journal, c.journalText);
+        if (c.resetMarker) fs.writeFileSync(`${path}.reset-intent`, "");
+        try {
+          await pending.recordPendingAuth(path, c.auth);
+          results.push({text: readText(journal)});
+        } catch (error) {
+          results.push({error: error.code ?? error.name, text: readText(journal)});
+        }
+      }
+      return {results};
+    },
+    // syncNativeLogin (runtime/native-login-sync.js) per scenario, given the pool as the
+    // runtime reader passes it (pending credentials applied) and the real auth.json file.
+    async native_sync_many({scenarios}) {
+      const s = await storage();
+      const {syncNativeLogin} = await lib("runtime/native-login-sync.js");
+      const {getCodexCliAuthPath} = await lib("codex-cli/state.js");
+      const path = s.getStoragePath();
+      const results = [];
+      for (const sc of scenarios) {
+        clearPoolFiles(path);
+        fs.writeFileSync(path, sc.poolText);
+        if (sc.pendingText) fs.writeFileSync(`${path}.pending-auth.json`, sc.pendingText);
+        fs.rmSync(getCodexCliAuthPath(), {force: true});
+        if (sc.authText !== null) fs.writeFileSync(getCodexCliAuthPath(), sc.authText);
+        try {
+          const adopted = await syncNativeLogin(await s.loadAccounts());
+          results.push({adopted, text: readText(path)});
+        } catch (error) {
+          results.push({error: error.name, message: error.message, text: readText(path)});
+        }
+      }
+      return {results};
+    },
+  });
+}
+
+// Router rules (src/codex_swap/proxy): upstream's own rate-limit bookkeeping and rejection
+// parsers, with Date.now fixed per case.
+Object.assign(ops, {
+  // A confirmed quota 429 as runtime-rotation-proxy.js records it: the family upstream derives
+  // from the request's model, markRateLimitedWithReason(..., "quota", model, scope, {workspaceId}),
+  // then the skip reason the next selection sees for `checkModel` at `checkAt`.
+  async proxy_rate_limits({cases}) {
+    const {AccountManager} = await lib("accounts.js");
+    const {getModelFamily} = await lib("prompts/codex.js");
+    const results = [];
+    for (const {account, model, retryAfterMs, workspaceId, now, checkModel, checkAt} of cases) {
+      const family = getModelFamily(model);
+      let restore = fixedNow(now);
+      let manager, live, times, reason;
+      try {
+        manager = new AccountManager(undefined, {version: 3, accounts: [account], activeIndex: 0});
+        live = manager.getAccountByIndex(0);
+        if (retryAfterMs !== null) {
+          manager.markRateLimitedWithReason(live, retryAfterMs, family, "quota", model, "scope", {workspaceId});
+        }
+        times = {...live.rateLimitResetTimes};
+      } finally {
+        restore();
+      }
+      restore = fixedNow(checkAt ?? now);
+      try {
+        reason = manager.getAccountRuntimeSkipReason(0, family, checkModel === undefined ? model : checkModel);
+      } finally {
+        restore();
+      }
+      results.push({family, times, reason: reason ?? null});
+    }
+    return {results};
+  },
+  // Retry-after, error-code and token-invalidation parsing of upstream rejections.
+  async proxy_decisions({cases, now}) {
+    const d = await lib("request/rate-limit-decision.js");
+    return {results: cases.map(({headers, body}) => ({
+      headerMs: d.parseRetryAfterHeaderMs(new Headers(headers), now),
+      bodyMs: d.parseRetryAfterBodyMs(body, now),
+      code: d.extractErrorCodeFromBody(body),
+      invalidation: d.isTokenInvalidationError(body),
+      invalidationBody: d.buildTokenInvalidationBody(body),
+    }))};
+  },
+});
+
+// The router's selection cursor: which family a Responses request uses (buildResponsesRequestContext:
+// getModelFamily(model ?? CURRENT_CODEX_MODEL)), where AccountManager starts that family's cursor
+// from a saved pool, and what buildStorageSnapshot saves after markSwitched(account, "rotation", family).
+Object.assign(ops, {
+  async proxy_cursor({models, cases}) {
+    const {AccountManager} = await lib("accounts.js");
+    const {getModelFamily} = await lib("prompts/codex.js");
+    const map = await lib("request/helpers/model-map.js");
+    const familyOf = (model) => getModelFamily(model ?? map.CURRENT_CODEX_MODEL);
+    const results = [];
+    for (const {pool, family, servedIndex} of cases) {
+      const manager = new AccountManager(undefined, pool);
+      const start = manager.currentAccountIndexByFamily[family];
+      manager.markSwitched(manager.getAccountByIndex(servedIndex), "rotation", family);
+      const saved = manager.buildStorageSnapshot();
+      results.push({start, activeIndex: saved.activeIndex, activeIndexByFamily: saved.activeIndexByFamily,
+        lastSwitchReasons: saved.accounts.map((account) => account.lastSwitchReason ?? null)});
+    }
+    return {
+      families: models.map(familyOf),
+      profileFamilies: [...new Set(Object.values(map.MODEL_PROFILES).map((profile) => profile.promptFamily))],
+      mappedFamilies: [...new Set(Object.keys(map.MODEL_MAP).map(familyOf))],
+      results,
+    };
+  },
+});
+
 let input = "";
 for await (const chunk of process.stdin) input += chunk;
 const request = JSON.parse(input);

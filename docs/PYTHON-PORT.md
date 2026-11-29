@@ -245,6 +245,29 @@ urllib's default User-Agent), and the dashboard in Windows Terminal.
    - SSE tests: chunk timing, client disconnect, no replay after headers
    - refresh-lease interop against the Node oracle
 
+### Phase 2 status (2026-11-29)
+Built and tested on `python-port`: `launcher.py`, `proxy/` (aiohttp router in a background
+thread) and `auth/refresh.py`. `codex-swap run` / `coswap run` launch Codex through it.
+
+Matches upstream (oracle-checked): rate-limit marker keys and the per-model cursor family
+(every Responses model maps to `gpt-5.2`; other routes use `codex`), cursor write fields,
+retry-after and quota detection, the refresh lease in both directions (one token request,
+no lock stealing), pending-auth journals and native-login sync.
+
+Deliberate differences, following PRODUCT.md:
+- Rotation only before any response byte, on a confirmed quota 429, a 401 without an
+  invalidation phrase, a transport error, or a refresh failure; capacity 429s and 5xx pass
+  through for Codex's own retries. Pinned mode never rotates.
+- No usable account and an unreadable pool answer 429 (upstream 503; Codex retries 503 about
+  30 times).
+- `/models` returns the selected account's catalog without merging accounts; voice calls are
+  forwarded without upstream's translation, so voice is not supported through the router.
+- The launcher refuses `-c` overrides of the router settings, forwards SIGTERM/SIGHUP to Codex,
+  and resolves Codex from CODEX_SWAP_REAL_CODEX_BIN or PATH only.
+
+Still to verify: the launch in a real terminal against a real home, one real model turn
+through the router (needs approval), and Windows.
+
 ## Phase 3: cutover
 - Delete the TS (`src/`, package.json, the Node build). Keep `compat/` as the
   test oracle.

@@ -32,8 +32,6 @@ Set up the official Codex CLI first. If two accounts share an email, use the
 slot shown by list. Managed selection applies to Codex routed through the pool.
 """
 
-RUN_UNAVAILABLE = ("Managed Codex launches are not in the Python version yet. "
-                   "Keep using your codex-multi-auth router for codex-swap run.")
 GENERIC_ERROR = "Codex Swap could not complete that operation. Check the local Codex setup."
 
 
@@ -113,7 +111,8 @@ def _ui(backend: Backend, view: str) -> None:
         view = "home"
 
 
-def run(argv: list[str], backend: Backend) -> None:
+def run(argv: list[str], backend: Backend) -> int | None:
+    """Run one command. Returns an exit code when the command has its own (Codex's, for run)."""
     command, args = (argv[0], argv[1:]) if argv else (None, [])
     if command is None:
         return _ui(backend, "home")
@@ -126,7 +125,8 @@ def run(argv: list[str], backend: Backend) -> None:
     if command == "run":
         if args and args[0] != "--":
             raise _usage("run [-- codex arguments]")
-        raise BackendError(RUN_UNAVAILABLE)
+        from .launcher import launch
+        return launch(args[1:])
     if command in ("list", "status"):
         if len(args) > 1 or (args and args[0] != "--json"):
             raise _usage(command + " [--json]")
@@ -180,8 +180,8 @@ def main(argv: list[str] | None = None, backend: Backend | None = None) -> int:
         from .local import LocalBackend
         backend = LocalBackend()
     try:
-        run(sys.argv[1:] if argv is None else argv, backend)
-        return 0
+        code = run(sys.argv[1:] if argv is None else argv, backend)
+        return 0 if code is None else code
     except (UsageError, BackendError, SelectionError) as error:
         print(str(error), file=sys.stderr)
     except KeyboardInterrupt:

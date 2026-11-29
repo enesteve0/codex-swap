@@ -81,7 +81,7 @@ def redirect_uri(port: int = CALLBACK_PORT) -> str:
     return f"http://localhost:{port}{CALLBACK_PATH}"
 
 
-def _form(pairs: list[tuple[str, str]]) -> str:
+def form_encode(pairs: list[tuple[str, str]]) -> str:
     """application/x-www-form-urlencoded as URLSearchParams serializes it."""
     def encode(text: str) -> str:
         return urllib.parse.quote_plus(text, safe="*").replace("~", "%7E")
@@ -97,7 +97,7 @@ def authorize_url(code_challenge: str, state: str, *, force_new_login: bool, red
               ("originator", "codex_cli_rs")]
     if force_new_login:
         params.append(("prompt", "login"))
-    return f"{auth_base.rstrip('/')}/oauth/authorize?{_form(params)}"
+    return f"{auth_base.rstrip('/')}/oauth/authorize?{form_encode(params)}"
 
 
 # --- What the user pastes ------------------------------------------------------------------
@@ -315,7 +315,7 @@ class CallbackServer:
 _context: ssl.SSLContext | None = None
 
 
-def _ssl_context() -> ssl.SSLContext:
+def ssl_context() -> ssl.SSLContext:
     """The OS trust store via truststore when installed, without patching ssl globally."""
     global _context
     if _context is None:
@@ -329,7 +329,7 @@ def _ssl_context() -> ssl.SSLContext:
 
 def _request(url: str, *, headers: dict[str, str], data: bytes | None = None, timeout: float) -> tuple[int, bytes]:
     """(status, body); raises OSError (including URLError and timeouts) when no response arrives."""
-    handlers: list[urllib.request.BaseHandler] = [urllib.request.HTTPSHandler(context=_ssl_context())]
+    handlers: list[urllib.request.BaseHandler] = [urllib.request.HTTPSHandler(context=ssl_context())]
     if urllib.parse.urlsplit(url).hostname in ("127.0.0.1", "::1", "localhost"):
         handlers.append(urllib.request.ProxyHandler({}))
     request = urllib.request.Request(url, data=data, headers=headers, method="POST" if data is not None else "GET")
@@ -341,7 +341,7 @@ def _request(url: str, *, headers: dict[str, str], data: bytes | None = None, ti
         return error.code, b""
 
 
-def _json(body: bytes) -> Any:
+def parse_response_json(body: bytes) -> Any:
     """response.json(): UTF-8 with the BOM dropped, then JSON.parse (no NaN/Infinity)."""
     def reject(literal: str) -> Any:
         raise ValueError(f"invalid JSON literal {literal}")
@@ -351,7 +351,7 @@ def _json(body: bytes) -> Any:
 # --- Code exchange -------------------------------------------------------------------------
 
 def token_request_body(code: str, verifier: str, redirect: str) -> str:
-    return _form([("grant_type", "authorization_code"), ("client_id", CLIENT_ID), ("code", code),
+    return form_encode([("grant_type", "authorization_code"), ("client_id", CLIENT_ID), ("code", code),
                   ("code_verifier", verifier), ("redirect_uri", redirect)])
 
 
@@ -364,7 +364,7 @@ def token_result(status: int, body: bytes, now_ms: int) -> Tokens | None:
     if not 200 <= status < 300:
         return None
     try:
-        data = _json(body)
+        data = parse_response_json(body)
     except ValueError:
         return None
     if not isinstance(data, dict):
@@ -420,6 +420,6 @@ def fetch_authorized_accounts(access_token: str, *, chatgpt_base: str = CHATGPT_
     try:
         status, body = _request(f"{chatgpt_base.rstrip('/')}/wham/accounts/check", timeout=ACCOUNTS_CHECK_TIMEOUT_S,
                                 headers={"authorization": f"Bearer {token}", "accept": "application/json"})
-        return parse_authorized_accounts(_json(body)) if 200 <= status < 300 else None
+        return parse_authorized_accounts(parse_response_json(body)) if 200 <= status < 300 else None
     except (OSError, ValueError, http.client.HTTPException):
         return None

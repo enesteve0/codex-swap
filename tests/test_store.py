@@ -125,3 +125,31 @@ def test_concurrent_python_and_upstream_writers_lose_nothing(pool_path: str, tem
         assert process.returncode == 0, err[-2000:]
     assert store.read_pool()["affinityGeneration"] == 2 * workers * times
     assert oracle.call("load", temp_home)["result"]["affinityGeneration"] == 2 * workers * times
+
+
+@oracle.requires_oracle
+@pytest.mark.parametrize("change", [{"recordId": None}, {"recordId": "  "}, {"version": True}, {"expiresAt": "soon"}],
+                         ids=["null recordId", "blank recordId", "version true", "string expiresAt"])
+def test_an_invalid_pending_journal_is_ignored_whole_like_upstream(pool_path: str, temp_home: Path, change: dict) -> None:
+    oracle.call("save", temp_home, data=_pool(ACCOUNT, SECOND))
+    good = {"prior": hashlib.sha256(b"rt-a").hexdigest(), "refreshToken": "rt-a2", "accessToken": "at-a2", "expiresAt": 9, "at": 1}
+    bad = {"prior": hashlib.sha256(b"rt-b").hexdigest(), "refreshToken": "rt-b2", "accessToken": "at-b2", "expiresAt": 9, "at": 1}
+    journal = {"version": 1, "entries": [good, bad]}
+    if "version" in change:
+        journal["version"] = change["version"]
+    else:
+        bad.update(change)
+    Path(store.pending_auth_path(pool_path)).write_text(json.dumps(journal) + "\n")
+    python_tokens = [a["refreshToken"] for a in store.read_pool()["accounts"]]
+    upstream_tokens = [a["refreshToken"] for a in oracle.call("load", temp_home)["result"]["accounts"]]
+    assert python_tokens == upstream_tokens == ["rt-a", "rt-b"], "the valid entry is ignored too"
+
+
+@oracle.requires_oracle
+def test_a_pending_record_id_is_applied_trimmed_like_upstream(pool_path: str, temp_home: Path) -> None:
+    legacy = {k: v for k, v in ACCOUNT.items()}
+    oracle.call("save", temp_home, data=_pool(legacy))
+    entry = {"prior": hashlib.sha256(b"rt-a").hexdigest(), "recordId": "  record:x  ", "refreshToken": "rt-a2",
+             "accessToken": "at-a2", "expiresAt": 9, "at": 1}
+    Path(store.pending_auth_path(pool_path)).write_text(json.dumps({"version": 1, "entries": [entry]}) + "\n")
+    assert store.read_pool()["accounts"][0]["recordId"] == oracle.call("load", temp_home)["result"]["accounts"][0]["recordId"] == "record:x"

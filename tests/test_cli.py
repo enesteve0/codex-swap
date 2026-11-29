@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 import oracle
-from codex_swap.cli import RUN_UNAVAILABLE, main
+from codex_swap.cli import main
 from codex_swap.local import LocalBackend
 from codex_swap.pool import paths
 
@@ -66,7 +66,8 @@ def test_empty_home_and_command_errors(capsys) -> None:
     assert cli(capsys, "switch", "1")[2] == "No matching saved account.\n"
     assert cli(capsys, "bogus")[2] == "Unknown command. Run codex-swap --help.\n"
     assert cli(capsys, "theme", "purple")[2] == "Usage: codex-swap theme [system|dark|light]\n"
-    assert cli(capsys, "run")[2] == RUN_UNAVAILABLE + "\n"
+    assert cli(capsys, "run")[2] == "Managed Codex requires an interactive terminal.\n"
+    assert cli(capsys, "run", "resume")[2] == "Usage: codex-swap run [-- codex arguments]\n"
     assert cli(capsys, "add")[2] == "Sign-in requires an interactive terminal.\n"
     assert "codex-swap run" in cli(capsys, "--help")[1]
 

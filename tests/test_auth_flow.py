@@ -421,5 +421,5 @@ def test_the_callback_listener_is_not_ready_when_its_port_is_taken() -> None:
 
 def test_https_uses_the_os_trust_store_without_patching_ssl() -> None:
     truststore = pytest.importorskip("truststore")
-    assert isinstance(oauth._ssl_context(), truststore.SSLContext)
+    assert isinstance(oauth.ssl_context(), truststore.SSLContext)
     assert ssl.SSLContext is not truststore.SSLContext

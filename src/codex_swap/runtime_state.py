@@ -162,7 +162,7 @@ def _selected_workspace(account: Account) -> dict | None:
     return workspaces[int(index)]
 
 
-def _inference_key(account: Account) -> str:
+def inference_key(account: Account) -> str:
     """inferenceAccountKey: sha256 of getAccountIdentityKey (storage/identity.js)."""
     account_id, email = _trimmed(account.get("accountId")), _email(account.get("email"))
     refresh = _trimmed(account.get("refreshToken"))
@@ -321,7 +321,7 @@ def _snapshot_times(snapshot: dict | None) -> dict[str, int | float]:
     return dict(sorted(valid, key=lambda item: -item[1])[:MAX_ACTIVITY_KEYS])
 
 
-def _persisted_time(directory: str, key: str) -> int | float | None:
+def persisted_inference_time(directory: str, key: str) -> int | float | None:
     """readTimestamp (runtime/inference-activity.js): a file of 64 bytes or more is not a timestamp."""
     try:
         with open(os.path.join(directory, "inference-activity", key[len("sha256:"):] + ".json"), "rb") as handle:
@@ -335,10 +335,10 @@ def _persisted_time(directory: str, key: str) -> int | float | None:
 
 
 def _inference_times(accounts: list[Account], directory: str, snapshot: dict | None) -> list[int | None]:
-    keys = [_inference_key(account) for account in accounts]
+    keys = [inference_key(account) for account in accounts]
     times = _snapshot_times(snapshot)
     for key in list(dict.fromkeys(keys))[:MAX_ACTIVITY_KEYS]:
-        at = _persisted_time(directory, key)
+        at = persisted_inference_time(directory, key)
         if at is not None:
             times[key] = max(times.get(key, 0), at)
     return [times.get(key) for key in keys]  # type: ignore[misc]

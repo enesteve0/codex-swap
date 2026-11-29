@@ -18,6 +18,7 @@ import time
 from typing import Any, Callable
 
 from . import paths
+from ._js import is_number, js_trim
 from .lock import pool_lock
 from .schema import normalize, serialize
 
@@ -55,7 +56,7 @@ def _now_ms() -> int:
     return int(time.time() * 1000)
 
 
-def _parse_json(text: str) -> Any:
+def parse_json(text: str) -> Any:
     """json.loads with JSON.parse's strictness: NaN and Infinity literals are invalid."""
     def reject(literal: str) -> Any:
         raise ValueError(f"invalid JSON literal {literal}")
@@ -70,7 +71,7 @@ def _temp_path(path: str) -> str:
     return f"{path}.{os.getpid()}.{_now_ms()}.{secrets.token_hex(4)}.tmp"
 
 
-def _retry(operation: Callable[[], Any], attempts: int = 5, base_ms: int = 10) -> Any:
+def retry_transient(operation: Callable[[], Any], attempts: int = 5, base_ms: int = 10) -> Any:
     """Retry transient Windows sharing errors (EPERM/EBUSY), as upstream does around renames."""
     for attempt in range(1, attempts + 1):
         try:
@@ -82,7 +83,7 @@ def _retry(operation: Callable[[], Any], attempts: int = 5, base_ms: int = 10) -
             time.sleep(base_ms * 2 ** (attempt - 1) / 1000)
 
 
-def _write_private(path: str, content: str) -> None:
+def write_private(path: str, content: str) -> None:
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as handle:
         handle.write(content)
@@ -101,25 +102,27 @@ def _read_journal(path: str) -> Pool | None:
         return None
     try:
         with open(wal_path(path), encoding="utf-8") as handle:
-            entry = _parse_json(handle.read())
+            entry = parse_json(handle.read())
         if os.path.exists(reset_marker_path(path)):
             return None
         content = entry["content"]
         if not isinstance(content, str) or _sha256(content) != entry.get("checksum"):
             return None
-        return normalize(_parse_json(content))
+        return normalize(parse_json(content))
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
 
 def _valid_pending_entry(entry: object) -> bool:
+    """storage/pending-auth.js entrySchema. Any invalid entry makes upstream ignore the whole journal."""
     if not isinstance(entry, dict):
         return False
-    prior = entry.get("prior")
+    prior, record_id = entry.get("prior"), entry.get("recordId", "absent")
     return (isinstance(prior, str) and len(prior) == 64 and all(c in "0123456789abcdef" for c in prior)
             and all(isinstance(entry.get(k), str) and entry[k] for k in ("refreshToken", "accessToken"))
-            and all(isinstance(entry.get(k), (int, float)) and not isinstance(entry.get(k), bool) for k in ("expiresAt", "at"))
-            and (entry.get("recordId") is None or (isinstance(entry["recordId"], str) and entry["recordId"].strip() != "")))
+            and all(is_number(entry.get(k)) for k in ("expiresAt", "at"))
+            # Optional means absent: null is invalid. The value is trimmed and must stay non-empty.
+            and (record_id == "absent" or (isinstance(record_id, str) and js_trim(record_id) != "")))
 
 
 def apply_pending_auth(path: str, pool: Pool | None) -> Pool | None:
@@ -128,9 +131,10 @@ def apply_pending_auth(path: str, pool: Pool | None) -> Pool | None:
         return pool
     try:
         with open(pending_auth_path(path), encoding="utf-8") as handle:
-            data = _parse_json(handle.read())
+            data = parse_json(handle.read())
         entries = data["entries"]
-        if data.get("version") != 1 or not isinstance(entries, list) or not all(map(_valid_pending_entry, entries)):
+        version_ok = is_number(data.get("version")) and data["version"] == 1  # z.literal(1); true is not 1
+        if not version_ok or not isinstance(entries, list) or not all(map(_valid_pending_entry, entries)):
             return pool
     except FileNotFoundError:
         return pool
@@ -141,8 +145,8 @@ def apply_pending_auth(path: str, pool: Pool | None) -> Pool | None:
         entry = next((e for e in entries if token and e["prior"] == _sha256(token)), None)
         if not entry:
             continue
-        if account.get("recordId") is None and entry.get("recordId") is not None:
-            account["recordId"] = entry["recordId"]
+        if account.get("recordId") is None and "recordId" in entry:
+            account["recordId"] = js_trim(entry["recordId"])
         account.update(refreshToken=entry["refreshToken"], accessToken=entry["accessToken"], expiresAt=entry["expiresAt"])
         account.pop("authInvalidatedAt", None)
         account.pop("authInvalidationErrorCode", None)
@@ -164,7 +168,7 @@ def _load_primary(path: str) -> Pool:
     except OSError as error:
         raise PoolUnreadable(f"Account storage could not be read ({error.errno}); nothing was saved.") from error
     try:
-        pool = normalize(_parse_json(raw))
+        pool = normalize(parse_json(raw))
     except ValueError as error:
         raise PoolUnreadable("Account storage could not be read; nothing was saved.") from error
     if pool is None:
@@ -223,7 +227,7 @@ def _rotate_backups(path: str, next_accounts: list[Any]) -> None:
         shutil.copyfile(path, stage)
         staged.append((stage, latest))
         for stage, target in staged:
-            _retry(lambda: os.replace(stage, target))
+            retry_transient(lambda: os.replace(stage, target))
     finally:
         for stage, _ in staged:
             _unlink_quietly(stage)
@@ -244,13 +248,13 @@ def _save(path: str, pool: Pool) -> None:
         except OSError:
             pass  # Upstream logs a warning and still saves.
     journal = {"version": 1, "createdAt": _now_ms(), "path": path, "checksum": _sha256(content), "content": content}
-    _retry(lambda: _write_private(wal_path(path), json.dumps(journal, ensure_ascii=False, separators=(",", ":"))))
+    retry_transient(lambda: write_private(wal_path(path), json.dumps(journal, ensure_ascii=False, separators=(",", ":"))))
     temp = _temp_path(path)
     try:
-        _retry(lambda: _write_private(temp, content))
+        retry_transient(lambda: write_private(temp, content))
         if os.path.getsize(temp) == 0:
             raise OSError(errno.EIO, "File written but size is 0", temp)
-        _retry(lambda: os.replace(temp, path))
+        retry_transient(lambda: os.replace(temp, path))
     except BaseException:
         _unlink_quietly(temp)
         raise

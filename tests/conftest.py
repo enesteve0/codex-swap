@@ -70,4 +70,5 @@ def temp_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "APPDATA": home / "AppData",
     }.items():
         monkeypatch.setenv(variable, str(value))
+    monkeypatch.delenv("CODEX_SQLITE_HOME", raising=False)
     return home
