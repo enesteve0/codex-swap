@@ -10,7 +10,10 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
+import sys
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -378,23 +381,34 @@ def test_purge_takes_mappings_with_the_data_root(capsys, tmp_path) -> None:
 # `list`: running sessions with their account (Claude Swap's "Running instances" lines)
 
 
-def test_list_names_each_running_sessions_account(capsys, temp_home: Path) -> None:
+@pytest.fixture
+def live_pid() -> Iterator[int]:
+    """A third live process id, besides this process and its parent (pid 1 is live only on POSIX)."""
+    process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    try:
+        yield process.pid
+    finally:
+        process.kill()
+        process.wait()
+
+
+def test_list_names_each_running_sessions_account(capsys, temp_home: Path, live_pid: int) -> None:
     accounts = three()
     sessions.register(str(temp_home / "project"))
     sessions.register(str(temp_home / "project"), identity(accounts[1]), pid=os.getppid())
-    sessions.register(str(temp_home / "work"), identity(accounts[1]), pid=1)
+    sessions.register(str(temp_home / "work"), identity(accounts[1]), pid=live_pid)
     out = cli(capsys, "list")[1]
     tail = lines(out)[lines(out).index("Running instances:"):]
-    assert sorted(tail[1:]) == sorted(["  ● coswap run   ~/project  (1 session)",
-                                       "  ● coswap run → Account-2 (b@example.test)   ~/project  (1 session)",
-                                       "  ● coswap run → Account-2 (b@example.test)   ~/work  (1 session)"])
+    assert sorted(tail[1:]) == sorted([f"  ● coswap run   ~{os.sep}project  (1 session)",
+                                       f"  ● coswap run → Account-2 (b@example.test)   ~{os.sep}project  (1 session)",
+                                       f"  ● coswap run → Account-2 (b@example.test)   ~{os.sep}work  (1 session)"])
     assert "sessions" not in json.loads(cli(capsys, "list", "--json")[1]), "Claude Swap's list --json carries none"
 
 
 def test_list_says_when_a_sessions_account_was_removed(capsys, temp_home: Path) -> None:
     three()
     sessions.register(str(temp_home / "x"), '["record-gone", "ws-gone"]')
-    assert lines(cli(capsys, "list")[1])[-1] == "  ● coswap run → (account removed)   ~/x  (1 session)"
+    assert lines(cli(capsys, "list")[1])[-1] == f"  ● coswap run → (account removed)   ~{os.sep}x  (1 session)"
 
 
 def test_no_running_sessions_no_section(capsys) -> None:

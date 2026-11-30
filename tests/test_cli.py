@@ -423,7 +423,7 @@ def test_list_names_the_running_coswap_run_sessions(capsys, temp_home: Path) -> 
     sessions.register(str(temp_home / "project"))
     sessions.register(str(temp_home / "project"), pid=os.getppid())
     out = cli(capsys, "list")[1]
-    assert lines(out)[-2:] == ["Running instances:", "  ● coswap run   ~/project  (2 sessions)"]
+    assert lines(out)[-2:] == ["Running instances:", f"  ● coswap run   ~{os.sep}project  (2 sessions)"]
 
 
 def test_list_json_keeps_the_old_fields_and_adds_claude_swaps(capsys) -> None:
@@ -1003,8 +1003,8 @@ def test_purge_refuses_without_confirmation_a_live_session_or_an_overlap(capsys,
 
 @pytest.mark.parametrize("platform", [
     pytest.param("darwin", marks=pytest.mark.skipif(sys.platform != "darwin", reason="launchd is macOS-only")),
-    "linux"])
-def test_purge_refuses_while_another_live_auto_switch_engine_runs(capsys, platform: str, monkeypatch: pytest.MonkeyPatch,
+    "elsewhere"])
+def test_purge_refuses_while_another_live_auto_switch_engine_runs(capsys, platform: str, request: pytest.FixtureRequest,
                                                                   no_real_menubar_service: Any) -> None:
     """Codex: purge deletes a live engine's ownership record, after which that engine no longer hands
     its pin back. A live `coswap auto` loop (or the dashboard's live view, or a foreground menu bar)
@@ -1012,7 +1012,8 @@ def test_purge_refuses_while_another_live_auto_switch_engine_runs(capsys, platfo
     bar is one that purge stops itself."""
     from autoswitch_fixtures import pinned_name, write_pool
     from test_autoswitch_owner import owner_record, write_owner
-    monkeypatch.setattr(sys, "platform", platform)
+    if platform == "elsewhere":
+        request.getfixturevalue("off_macos")
     write_pool("abc", pinnedAccountIndex=1, activeIndex=1)
     write_owner(owner_record("b", before={"mode": "automatic"}, pid=os.getppid(), beat=time.time()))
     code, out, err = cli(capsys, "purge", "--yes")

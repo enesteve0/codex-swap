@@ -148,9 +148,8 @@ def test_json_mode_is_refused_as_plain_text(capfd) -> None:
 @pytest.mark.parametrize("argv", [["menubar"], ["menubar", "--auto-switch"], ["menubar", "--install-service"],
                                   ["menubar", "--uninstall-service"], ["menubar", "--service-status"],
                                   ["menubar", "--foreground"], ["--menubar"]])
-def test_off_macos_the_menu_bar_is_refused(capfd, monkeypatch: pytest.MonkeyPatch,
-                                           no_real_menubar_service: FakeLaunchd, argv: list[str]) -> None:
-    monkeypatch.setattr(sys, "platform", "linux")
+def test_off_macos_the_menu_bar_is_refused(capfd, off_macos: None, no_real_menubar_service: FakeLaunchd,
+                                           argv: list[str]) -> None:
     assert cli(capfd, *argv) == (1, "", "The menu bar is only available on macOS.\n")
     assert no_real_menubar_service.calls == [] and settings() is None
 
@@ -647,9 +646,7 @@ def test_purge_says_so_when_the_worker_never_hands_back(capfd, monkeypatch: pyte
     assert pinned_name() == "b" and not data_paths.data_root().exists()
 
 
-def test_off_macos_purge_never_asks_launchd(capfd, monkeypatch: pytest.MonkeyPatch,
-                                           no_real_menubar_service: FakeLaunchd) -> None:
-    monkeypatch.setattr(sys, "platform", "linux")
+def test_off_macos_purge_never_asks_launchd(capfd, off_macos: None, no_real_menubar_service: FakeLaunchd) -> None:
     assert cli(capfd, "purge", "--yes")[0] == 0
     assert no_real_menubar_service.calls == []
 

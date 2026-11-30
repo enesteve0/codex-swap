@@ -203,6 +203,16 @@ def temp_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return home
 
 
+@pytest.fixture
+def off_macos(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run the test as on a platform other than macOS. Only a macOS host needs faking (as Linux); a
+    Linux or Windows host already is one, and faking Linux on Windows would send it down POSIX-only
+    paths: `os.geteuid` does not exist there, and `os.kill(pid, 0)` is CTRL_C_EVENT, which interrupts
+    the whole console, pytest included."""
+    if sys.platform == "darwin":
+        monkeypatch.setattr(sys, "platform", "linux")
+
+
 @pytest.fixture(autouse=True)
 def no_refused_operations() -> object:
     """Fail a test on anything the audit hook refused, even when the code swallowed the error."""
