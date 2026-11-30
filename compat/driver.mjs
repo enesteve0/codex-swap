@@ -451,9 +451,11 @@ Object.assign(ops, {
 // saves or reconciles for the router: the only additions are observers. Every save the router
 // makes is recorded (the manager's own snapshot, the disk state it merged with under the lock,
 // and what it wrote), so a test can prove a pre-write manager saved after Python's write, and so
-// is every change to its session affinity. `nativeOpenai` selects the app router's mode.
+// is every change to its session affinity. `nativeOpenai` selects the app router's mode, and
+// `forcedAccountIndex` starts it with upstream's ephemeral per-invocation pin (issue #623), which
+// Codex Swap's `coswap run <account>` ports by account identity.
 Object.assign(ops, {
-  async router_session({nativeOpenai}, io) {
+  async router_session({nativeOpenai, forcedAccountIndex}, io) {
     const http = await import("node:http");
     const {AccountManager} = await lib("accounts.js");
     const ids = await lib("storage/record-identity.js");
@@ -578,7 +580,7 @@ Object.assign(ops, {
     });
     // `nativeOpenai` is the app router's mode (scripts/codex-app-router.js); the default is scripts/codex.js's.
     const proxy = await startRuntimeRotationProxy({clientApiKey: key, upstreamBaseUrl: base, host: "127.0.0.1", port: 0,
-      nativeOpenai: nativeOpenai === true});
+      nativeOpenai: nativeOpenai === true, forcedAccountIndex: forcedAccountIndex ?? undefined});
 
     const inflight = new Map();
     const send = (id, kind, session) => {

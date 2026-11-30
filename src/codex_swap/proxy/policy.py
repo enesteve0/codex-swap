@@ -6,6 +6,11 @@ request/rate-limit-decision.js), so both routers read and write the same markers
 Codex Swap's product rules are simpler (docs/PRODUCT.md), the simpler rule wins: selection
 starts at the request family's saved cursor, and only a confirmed quota 429, a plain 401 or a transport error
 moves a request to another account.
+
+A ``coswap run`` session's account is upstream's ephemeral per-invocation pin (``forcedAccountIndex``,
+issue #623): it takes precedence over the stored pin for that router and never writes the selection.
+Upstream names it by index; Codex Swap names it by account identity (``model.identity``) and resolves
+it in each read of the pool, because a swap, move, insert or removal renumbers the slots.
 """
 from __future__ import annotations
 
@@ -13,10 +18,11 @@ import email.utils
 import json
 import math
 import re
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
-from ..model import key, ref
+from ..model import index_of, key, ref
 from ..pool._js import is_finite_number, js_to_number, js_trim
 from ..pool.schema import MODEL_FAMILIES
 from ..usage import workspace_id
@@ -36,7 +42,9 @@ TOKEN_INVALIDATION_COOLDOWN_MS = 5 * 60_000
 NETWORK_ERROR_COOLDOWN_MS = 6_000
 MAX_ATTEMPTS = 4  # DEFAULT_MAX_RUNTIME_ACCOUNT_ATTEMPTS
 AUTH_INVALIDATION_MARKER = "token-invalid — re-login needed"
-PERMANENT_REASONS = frozenset({"disabled", "workspace-disabled", AUTH_INVALIDATION_MARKER})
+# A forced pin whose account has left the pool (upstream's out-of-range pin).
+MISSING = "missing"
+PERMANENT_REASONS = frozenset({"disabled", "workspace-disabled", AUTH_INVALIDATION_MARKER, MISSING})
 
 _TOKEN_INVALIDATION_PHRASES = ("invalidated oauth token", "authentication token has been invalidated",
                                "oauth token has been invalidated", "token has been invalidated")
@@ -133,9 +141,28 @@ def pin_skip_reason(account: Mapping[str, Any], now: float) -> str | None:
 
 
 def pinned_index(pool: Pool | None) -> int | None:
-    """The pin; the pool reader already drops one that is out of range."""
+    """The stored pin; the pool reader already drops one that is out of range."""
     pin = pool.get("pinnedAccountIndex") if pool else None
     return pin if isinstance(pin, int) and not isinstance(pin, bool) and 0 <= pin < len(pool["accounts"]) else None
+
+
+@dataclass(frozen=True)
+class Pin:
+    """The pin a request is routed under. ``index`` is its slot in this read of the pool, None when a
+    forced account has left it; ``forced`` says whether it is a ``coswap run`` session's account."""
+
+    index: int | None
+    forced: bool = False
+
+
+def effective_pin(pool: Pool | None, forced: str | None = None) -> Pin | None:
+    """``state.forcedAccountIndex ?? storageMeta.pinnedAccountIndex``: a session's account (by identity)
+    over the stored pin; None in automatic mode. A forced account that has left the pool is still a
+    pin, with no index, so the request fails closed instead of falling back to another account."""
+    if forced is not None:
+        return Pin(index_of(pool["accounts"] if pool else [], forced), forced=True)
+    index = pinned_index(pool)
+    return None if index is None else Pin(index)
 
 
 def _clamp(value: object, fallback: int) -> int:
@@ -155,32 +182,35 @@ def cursor(pool: Pool, family: str) -> int:
     return _clamp(families.get(family), _clamp(pool.get("activeIndex"), 0) % count) % count
 
 
-def _order(pool: Pool | None, family: str) -> list[tuple[int, Account]]:
-    """The pin alone in pinned mode, otherwise every slot starting at the family's cursor."""
+def _order(pool: Pool | None, family: str, forced: str | None = None) -> list[tuple[int, Account]]:
+    """The pin alone in pinned mode (nothing when a forced account has left the pool), otherwise every
+    slot starting at the family's cursor."""
     accounts = pool["accounts"] if pool else []
+    pin = effective_pin(pool, forced)
+    if pin is not None:
+        return [] if pin.index is None else [(pin.index, accounts[pin.index])]
     if not accounts:
         return []
-    pin = pinned_index(pool)
-    if pin is not None:
-        return [(pin, accounts[pin])]
     start = cursor(pool, family)  # type: ignore[arg-type]
     return [((start + step) % len(accounts), accounts[(start + step) % len(accounts)]) for step in range(len(accounts))]
 
 
-def eligible_count(pool: Pool | None, family: str, model: str | None, now: int) -> int:
-    pinned = pinned_index(pool) is not None
-    return sum(skip_reason(account, family, model, now, pinned=pinned) is None for _, account in _order(pool, family))
+def eligible_count(pool: Pool | None, family: str, model: str | None, now: int, forced: str | None = None) -> int:
+    pinned = effective_pin(pool, forced) is not None
+    return sum(skip_reason(account, family, model, now, pinned=pinned) is None
+               for _, account in _order(pool, family, forced))
 
 
 def choose(pool: Pool | None, family: str, model: str | None, tried: set[str], skips: dict[str, str],
-           now: int) -> tuple[int, Account] | None:
-    """The first eligible account in order that this request has not tried yet.
+           now: int, forced: str | None = None) -> tuple[int, Account] | None:
+    """The first eligible account in order that this request has not tried yet; with ``forced`` (a
+    ``coswap run`` session's account identity), that account or nothing.
 
     Records why each passed-over account was skipped, by account key (model.key), so a pool
     reorder during the request cannot move a reason to another account; a tried account keeps
     the verdict of its attempt."""
-    pinned = pinned_index(pool) is not None
-    for index, account in _order(pool, family):
+    pinned = effective_pin(pool, forced) is not None
+    for index, account in _order(pool, family, forced):
         account_key = key(ref(account))
         if account_key in tried:
             continue
@@ -231,12 +261,13 @@ def mark_invalidated(account: Account, code: str, now: int) -> None:
     mark_auth_cooldown(account, TOKEN_INVALIDATION_COOLDOWN_MS, now)
 
 
-def move_cursor(pool: Pool, account: Account, family: str, now: int) -> bool:
+def move_cursor(pool: Pool, account: Account, family: str, now: int, forced: str | None = None) -> bool:
     """markSwitched(account, "rotation", family) as buildStorageSnapshot saves it: every family's
-    cursor, activeIndex following the codex family, never affinityGeneration. Not in pinned
-    mode. False when nothing changes."""
+    cursor, activeIndex following the codex family, never affinityGeneration. Not in pinned mode,
+    a forced pin included (persistRuntimeActiveAccount returns early for any pin). False when
+    nothing changes."""
     index = next(i for i, row in enumerate(pool["accounts"]) if row is account)
-    if pinned_index(pool) is not None or cursor(pool, family) == index:
+    if effective_pin(pool, forced) is not None or cursor(pool, family) == index:
         return False
     cursors = {name: cursor(pool, name) for name in MODEL_FAMILIES} | {family: index}
     families = pool.get("activeIndexByFamily")
@@ -367,18 +398,26 @@ def _skips(skips: Mapping[int, str]) -> dict[str, str]:
     return {str(index): reason for index, reason in sorted(skips.items())}
 
 
-def pinned_unavailable(index: int, skips: Mapping[int, str], reset_at: float | None, now: int) -> dict[str, Any]:
-    """buildPinnedUnavailableErrorBody, pointing at Codex Swap instead of upstream's CLI."""
-    reason = skips.get(index)
+def pinned_unavailable(index: int | None, skips: Mapping[int, str], reset_at: float | None, now: int, *,
+                       forced: bool = False) -> dict[str, Any]:
+    """buildPinnedUnavailableErrorBody. A stored pin's remedy points at Codex Swap instead of upstream's
+    CLI; a forced pin (a ``coswap run`` session's account) keeps upstream's own remedy and pin source.
+    A forced account that has left the pool has no index: upstream's "The pinned account" sentence,
+    with its "missing" reason."""
+    reason = skips.get(index) if index is not None else MISSING
     wording, deadline = _DESCRIPTIONS.get(reason or "", (reason, "the account is expected to be available again at"))
     if reason in PERMANENT_REASONS:
         reset_at = None
-    message = f"Pinned account {index + 1} is currently unavailable" + (f" ({wording})" if wording else "")
+    subject = f"Pinned account {index + 1}" if index is not None else "The pinned account"
+    message = f"{subject} is currently unavailable" + (f" ({wording})" if wording else "")
     if reset_at is not None:
         message += f"; {deadline} {_iso(reset_at)}"
-    message += "; switch to another account or return to automatic mode in Codex Swap."
+    if forced:
+        message += "; the pin was set by this session's launcher, so relaunch to select a different account."
+    else:
+        message += "; switch to another account or return to automatic mode in Codex Swap."
     return {"error": {"message": message, "code": "codex_pinned_account_unavailable", "pinnedAccountIndex": index,
-                      "reason": reason, "pin_source": "manual",
+                      "reason": reason, "pin_source": "forced" if forced else "manual",
                       "reset_at": _iso(reset_at) if reset_at is not None else None,
                       "retry_after_ms": max(0, math.floor(reset_at - now)) if reset_at is not None else None,
                       "account_skip_reasons": _skips(skips)}}

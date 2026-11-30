@@ -36,6 +36,8 @@ coswap auto
 coswap auto on
 coswap run
 coswap run -- resume --all
+coswap run 2
+coswap map 2 ~/work/client-app
 ```
 
 Switching pins one saved account and workspace. Automatic mode lets the
@@ -48,6 +50,14 @@ within managed Codex sessions that use
 the existing local conversation history. Managed sessions
 also need the official Codex CLI's own ChatGPT login; see the
 [user guide](docs/USAGE.md#set-up-accounts).
+
+`coswap run 2` gives one terminal its own account, as Claude Swap's session
+mode does: every request from that Codex session goes to account 2, while the
+pool's selection and other terminals are unaffected. `coswap map 2 <dir>` makes
+account 2 the default for `coswap run` in that directory and below it. Inside
+such a session, account changes (switch, add, remove, swap, move, alias,
+purge, and a live `coswap auto`) are refused, and `remove` refuses an account
+a running session uses; see [Session accounts](docs/USAGE.md#session-accounts).
 
 ## Documentation
 
@@ -64,8 +74,8 @@ also need the official Codex CLI's own ChatGPT login; see the
 
 Use `uv tool uninstall codex-swap-tui` to remove the commands. The shared Codex
 home and account pool are independent of the package. Codex Swap's own
-settings, aliases, usage cache and log live in its data root (`coswap purge`
-removes them); see
+settings, aliases, directory mappings, usage cache and log live in its data
+root (`coswap purge` removes them); see
 [Settings, cache and log](docs/USAGE.md#settings-cache-and-log).
 
 Codex Swap is an independent MIT-licensed project. See the [license](LICENSE)

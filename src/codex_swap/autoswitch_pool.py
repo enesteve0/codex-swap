@@ -3,7 +3,7 @@
 Claude Swap's engine composes its ``ClaudeAccountSwitcher`` (realiti4/claude-swap, MIT); this is
 the Codex equivalent, with the methods the engine calls on it:
 
-- Accounts are named by their identity, ``model.key(model.ref(account))``, so a reorder or a token
+- Accounts are named by their identity, ``model.identity(account)``, so a reorder or a token
   refresh never hands one account's state to another. Slot numbers appear only in events.
 - The active account is the selected one (``model.selected_index``): the pin, else the router's
   codex cursor.
@@ -108,7 +108,7 @@ class PoolSource:
         store.PoolUnreadable when it cannot be read."""
         pool = store.read_pool(self.pool_path)
         accounts = list(pool["accounts"]) if pool else []
-        self._snapshot = (pool, accounts, [model.key(model.ref(account)) for account in accounts])
+        self._snapshot = (pool, accounts, [model.identity(account) for account in accounts])
         self._refresh_deadline = time.monotonic() + REFRESH_BUDGET_S
 
     @property
@@ -197,9 +197,10 @@ class PoolSource:
         return hashlib.sha256(token.encode("utf-8")).hexdigest() if isinstance(token, str) and token else None
 
     def live_session_pids_for(self, account_key: str) -> list[int]:
-        """The `coswap run` sessions holding this account. Sessions name no account until P5."""
+        """The `coswap run` sessions whose session account is this one (a run that follows the shared
+        pool holds none)."""
         try:
-            return [entry["pid"] for entry in self._live_sessions() if entry.get("account") == account_key]
+            return sessions.live_pids_for(account_key, self._live_sessions())
         except Exception:  # noqa: BLE001 - an unreadable registry holds nothing back
             return []
 
@@ -257,7 +258,7 @@ class PoolSource:
         """Put a freshened row in place of the account's snapshot row, matched by identity, so the
         rest of the tick reads usage with the new credential (and never asks to refresh it again)."""
         pool, accounts, keys = self._snapshot
-        if not isinstance(row, Mapping) or account_key not in keys or model.key(model.ref(row)) != account_key:
+        if not isinstance(row, Mapping) or account_key not in keys or model.identity(row) != account_key:
             return
         accounts = list(accounts)
         accounts[keys.index(account_key)] = dict(row)
@@ -314,7 +315,7 @@ class PoolSource:
         found: dict[str, Any] = {}
 
         def change(pool: dict[str, Any]) -> dict[str, Any] | None:
-            keys = [model.key(model.ref(account)) for account in pool["accounts"]]
+            keys = [model.identity(account) for account in pool["accounts"]]
             if account_key not in keys:
                 raise model.SelectionError("The selected account or workspace has changed. Reopen the account list.")
             target = keys.index(account_key)
@@ -348,7 +349,7 @@ class PoolSource:
             if pin is None:
                 return None
             account = pool["accounts"][pin]
-            pin_key = model.key(model.ref(account))
+            pin_key = model.identity(account)
             if pin_key not in candidates:
                 return None
             revised = model.mutate(pool, "restore-auto", model.ref(account), self._now_ms())
@@ -364,4 +365,4 @@ class PoolSource:
 def pin_key_of(pool: Mapping[str, Any] | None) -> str | None:
     """The identity the pool's pin names, or None in automatic mode."""
     index = policy.pinned_index(pool)  # type: ignore[arg-type]
-    return model.key(model.ref(pool["accounts"][index])) if pool and index is not None else None
+    return model.identity(pool["accounts"][index]) if pool and index is not None else None

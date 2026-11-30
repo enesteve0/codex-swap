@@ -6,7 +6,7 @@ import json
 import math
 import re
 from dataclasses import dataclass, field
-from typing import Any, Literal, Mapping
+from typing import Any, Literal, Mapping, Sequence
 
 from .pool.record_id import resolve_record_id
 
@@ -378,3 +378,19 @@ def mutate(pool: Mapping[str, Any] | None, operation: Operation, target: Account
 
 def key(target: AccountRef) -> str:
     return json.dumps([target.id, target.workspace])
+
+
+def identity(account: Mapping[str, Any]) -> str:
+    """A saved row's identity, ``key(ref(account))``: its record identity and selected workspace.
+
+    The one key every per-account record uses: ``accounts.json``, the usage store, the auto-switch
+    engine, the session registry's ``account``, ``mappings.json`` and a ``coswap run`` session's pin
+    in the router. It survives reorders and token refreshes (a refresh stores a legacy row's
+    derived record id before rotating its token)."""
+    return key(ref(account))
+
+
+def index_of(accounts: Sequence[Mapping[str, Any]], account_key: str) -> int | None:
+    """The 0-based slot of the row whose ``identity`` is ``account_key`` in this read of the pool, or
+    None once it has left. Slots change with every swap, move, insert and removal; identities do not."""
+    return next((index for index, account in enumerate(accounts) if identity(account) == account_key), None)

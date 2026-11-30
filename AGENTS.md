@@ -23,10 +23,11 @@ history. Scheduled warmups are managed separately.
 - Never write Codex's own `auth.json` or copy its login into the pool.
 - Codex Swap's own state lives in its data root (`data_paths.py`):
   `settings.json`, the per-account metadata `accounts.json` (alias, threshold,
-  priority, keyed by account identity), the usage cache `cache/usage.json`, the
-  session registry `sessions/`, the auto-switch engine's state
-  `autoswitch_state.json`, `codex-swap.log`, and the files reserved for later
-  phases.
+  priority, keyed by account identity), the directory mappings `mappings.json`
+  (keyed by account identity, never a slot), the usage cache
+  `cache/usage.json`, the session registry `sessions/` (each entry names its
+  session account), the auto-switch engine's state `autoswitch_state.json`,
+  `codex-swap.log`, and the files reserved for later phases.
   Write those atomically through `fsutil`, never into the pool, and keep tokens
   out of them and the log.
 - Use test fixtures or an isolated Codex home for account writes. Keep

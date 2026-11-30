@@ -334,6 +334,23 @@ async def test_another_live_loop_keeps_the_view_in_dry_run() -> None:
         sleeper.wait()
 
 
+async def test_going_live_is_refused_inside_a_coswap_run_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The run-session guard at engine.claim(): the view stays in dry-run with the guard's words."""
+    from codex_swap import sessions
+    scenario()
+    sessions.register(os.getcwd(), keyof("c"), pid=os.getpid())
+    monkeypatch.setenv(sessions.SESSION_ENV, str(os.getpid()))
+    before = pool_bytes()
+    async with auto_view(EngineBackend()) as (app, pilot):
+        await pilot.press("l")
+        await settle(pilot)
+        await pilot.press("enter")
+        await eventually(pilot, lambda: (sessions.SESSION_SHELL, "warning") in toasts(app))
+        await settle(pilot)
+        assert badge(app) == "DRY-RUN" and app.view == "auto"
+    assert pool_bytes() == before and not data_paths.autoswitch_state_path().exists()
+
+
 # Leaving a live view
 
 

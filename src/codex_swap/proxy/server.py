@@ -5,6 +5,11 @@ rules. Every request re-reads the shared pool, so a switch, pin or generation bu
 by the dashboard or by codex-multi-auth applies to the next request; the router keeps no
 routing state of its own between requests. Blocking work (pool reads and writes, token
 refresh, file reads) runs in the default executor, never on the event loop.
+
+A router started for a ``coswap run`` session account (``session_account``, an account identity)
+routes every request to that account alone, as upstream does for its ephemeral ``forcedAccountIndex``:
+the account is found by identity in each fresh read, a request that cannot be served fails with the
+pinned-unavailable body (pin source "forced"), and the selection is never written.
 """
 from __future__ import annotations
 
@@ -136,11 +141,14 @@ async def _read_error_body(upstream: aiohttp.ClientResponse) -> bytes:
 
 
 class Router:
-    def __init__(self, upstream_base: str, pool_path: str, codex_home: str, client_key: str) -> None:
+    def __init__(self, upstream_base: str, pool_path: str, codex_home: str, client_key: str,
+                 session_account: str | None = None) -> None:
         self.upstream_base = upstream_base.rstrip("/")
         self.pool_path = pool_path
         self.codex_home = codex_home
         self.client_key = client_key
+        # The forced pin: an account identity (model.identity), over the stored pin, for this router only.
+        self.session_account = session_account
         self.session: aiohttp.ClientSession | None = None
 
     async def open(self) -> None:
@@ -210,12 +218,13 @@ class Router:
         while True:
             now = _now_ms()
             pool = await self._blocking(store.read_pool, self.pool_path)
-            pin = policy.pinned_index(pool)
+            pin = policy.effective_pin(pool, self.session_account)
             if budget is None:
-                # Pinned mode never rotates; automatic mode tries at most four accounts.
+                # Pinned mode, a session's forced pin included, never rotates; automatic mode tries at
+                # most four accounts.
                 budget = min(policy.MAX_ATTEMPTS if rotating and pin is None else 1,
-                             policy.eligible_count(pool, family, model, now))
-            choice = policy.choose(pool, family, model, tried, skips, now)
+                             policy.eligible_count(pool, family, model, now, self.session_account))
+            choice = policy.choose(pool, family, model, tried, skips, now, self.session_account)
             if choice is None or attempts >= budget:
                 return self._unavailable(pool, pin, family, model, skips, now,
                                          "budget" if choice is not None else failure or "no-account")
@@ -332,14 +341,15 @@ class Router:
                 upstream.close()
         return response
 
-    def _unavailable(self, pool: store.Pool | None, pin: int | None, family: str, model: str | None,
+    def _unavailable(self, pool: store.Pool | None, pin: policy.Pin | None, family: str, model: str | None,
                      skips: dict[str, str], now: int, reason: str) -> web.Response:
         """No account may take the request: always a 429, since Codex retries a 503 about 30 times.
         Skip reasons are reported at each account's slot in `pool`, the latest read."""
         slots = policy.skips_by_slot(pool, skips)
-        if pin is not None and pool:
-            reset_at = policy.recovery_at(pool["accounts"][pin], family, model, now)
-            return wire.json_response(429, policy.pinned_unavailable(pin, slots, reset_at, now))
+        if pin is not None:
+            pinned = pool["accounts"][pin.index] if pool and pin.index is not None else None
+            reset_at = policy.recovery_at(pinned, family, model, now) if pinned is not None else None
+            return wire.json_response(429, policy.pinned_unavailable(pin.index, slots, reset_at, now, forced=pin.forced))
         return wire.json_response(429, policy.pool_exhausted(reason, policy.min_wait_ms(pool, family, model, now), slots))
 
     # Blocking helpers, run in the executor.
@@ -402,12 +412,13 @@ class Router:
 
     def _record_success(self, target: AccountRef, account: dict, pool: store.Pool | None, index: int,
                         family: str) -> None:
-        """Move the cursor to an account that served out of turn, and note the request for the
-        dashboard's Last routed."""
+        """Move the cursor to an account that served out of turn (never under a pin, a session's forced
+        pin included), and note the request for the dashboard's Last routed."""
         now = _now_ms()
         try:
-            if pool and policy.pinned_index(pool) is None and policy.cursor(pool, family) != index:
-                self._edit_now(target, lambda fresh, row: policy.move_cursor(fresh, row, family, now))
+            forced = self.session_account
+            if pool and policy.effective_pin(pool, forced) is None and policy.cursor(pool, family) != index:
+                self._edit_now(target, lambda fresh, row: policy.move_cursor(fresh, row, family, now, forced))
             save_inference_time(os.path.dirname(self.pool_path), inference_key(account), now)
         except Exception:  # Bookkeeping must never fail an accepted response.
             pass

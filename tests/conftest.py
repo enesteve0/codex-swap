@@ -84,6 +84,8 @@ def temp_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     }.items():
         monkeypatch.setenv(variable, str(value))
     monkeypatch.delenv("CODEX_SQLITE_HOME", raising=False)
+    # A test run started from inside a `coswap run` session must not inherit its run-session guard.
+    monkeypatch.delenv("CODEX_SWAP_SESSION", raising=False)
     return home
 
 

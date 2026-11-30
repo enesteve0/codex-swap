@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 import oracle
+from codex_swap import model
 from codex_swap.pool import schema
 from codex_swap.proxy import policy, wire
 from codex_swap.usage import workspace_id
@@ -210,6 +211,68 @@ def test_the_cursor_is_left_alone_when_it_already_points_there_or_a_pin_is_set()
     pinned = _cursor_pool(pinnedAccountIndex=1)
     assert policy.move_cursor(pinned, pinned["accounts"][0], "gpt-5.2", NOW) is False
     assert "lastSwitchReason" not in pinned["accounts"][0]
+
+
+# A `coswap run` session's account: upstream's forced pin, named by identity (model.identity)
+
+
+def test_the_effective_pin_is_the_session_account_over_the_stored_pin() -> None:
+    pool = _cursor_pool(pinnedAccountIndex=0)
+    third = model.identity(pool["accounts"][2])
+    assert policy.effective_pin(pool) == policy.Pin(0)
+    assert policy.effective_pin(pool, third) == policy.Pin(2, forced=True)
+    assert policy.effective_pin(_cursor_pool()) is None
+    assert policy.effective_pin(_cursor_pool(), third) == policy.Pin(2, forced=True)
+    # A session account that has left the pool is still a pin: no index, never automatic mode.
+    gone = '["record:gone", "ws-gone"]'
+    assert policy.effective_pin(pool, gone) == policy.Pin(None, forced=True)
+    assert policy.effective_pin(None, gone) == policy.Pin(None, forced=True)
+    # Found by identity in this read, wherever a reorder put it.
+    moved = {**pool, "accounts": pool["accounts"][::-1]}
+    assert policy.effective_pin(moved, third) == policy.Pin(0, forced=True)
+
+
+def test_a_session_account_alone_is_chosen_and_counted_as_a_pin() -> None:
+    rows = [saved(accountId=f"ws-{n}", recordId=f"r{n}", workspaces=None) for n in range(3)]
+    pool = {"accounts": rows, "activeIndex": 0, "pinnedAccountIndex": 0}
+    forced = model.identity(rows[2])
+    skips: dict[str, str] = {}
+    assert policy.choose(pool, "gpt-5.2", "m", set(), skips, NOW, forced) == (2, rows[2])
+    assert policy.eligible_count(pool, "gpt-5.2", "m", NOW, forced) == 1
+    # Tried once: nothing else is offered, the stored pin included.
+    assert policy.choose(pool, "gpt-5.2", "m", {forced}, skips, NOW, forced) is None
+    # As a pin, it rides out its own network-error cooldown on an automatic pool.
+    rows[2].update(coolingDownUntil=NOW + 1000, cooldownReason="network-error")
+    automatic = {"accounts": rows, "activeIndex": 0}
+    assert policy.choose(automatic, "gpt-5.2", "m", set(), skips, NOW, forced) == (2, rows[2])
+    assert policy.eligible_count(automatic, "gpt-5.2", "m", NOW, forced) == 1
+    # Gone: nothing at all, never another account.
+    assert policy.choose(automatic, "gpt-5.2", "m", set(), skips, NOW, '["gone", ""]') is None
+    assert policy.eligible_count(automatic, "gpt-5.2", "m", NOW, '["gone", ""]') == 0
+
+
+def test_a_session_account_never_moves_the_cursor() -> None:
+    pool = _cursor_pool(activeIndexByFamily={"gpt-5.2": 0, "codex": 0})
+    before = copy.deepcopy(pool)
+    served = pool["accounts"][2]
+    assert policy.move_cursor(pool, served, "gpt-5.2", NOW, model.identity(served)) is False
+    assert pool == before
+    assert policy.move_cursor(pool, served, "gpt-5.2", NOW) is True  # the control: automatic mode moves it
+
+
+def test_a_forced_pin_keeps_upstreams_remedy_and_pin_source() -> None:
+    disabled = policy.pinned_unavailable(1, {1: "disabled"}, None, NOW, forced=True)["error"]
+    assert disabled == {
+        "message": "Pinned account 2 is currently unavailable (disabled); the pin was set by this session's launcher, "
+                   "so relaunch to select a different account.",
+        "code": "codex_pinned_account_unavailable", "pinnedAccountIndex": 1, "reason": "disabled",
+        "pin_source": "forced", "reset_at": None, "retry_after_ms": None, "account_skip_reasons": {"1": "disabled"}}
+    gone = policy.pinned_unavailable(None, {0: "rate-limited"}, NOW + 5000, NOW, forced=True)["error"]
+    assert gone["message"] == ("The pinned account is currently unavailable (missing); the pin was set by this "
+                               "session's launcher, so relaunch to select a different account.")
+    assert (gone["pinnedAccountIndex"], gone["reason"], gone["reset_at"], gone["retry_after_ms"]) == (
+        None, "missing", None, None)
+    assert policy.pinned_unavailable(0, {0: "disabled"}, None, NOW)["error"]["pin_source"] == "manual"
 
 
 def test_cooldowns_follow_upstream() -> None:

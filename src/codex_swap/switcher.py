@@ -14,6 +14,10 @@ Claude Swap relies on Claude-only internals:
   quota, exactly as the dashboard reads it; the plan is the one the stored reading named.
 
 Every function takes a ``LocalBackend`` and prints, or returns a JSON payload for the CLI to print.
+
+Inside a ``coswap run`` session that has its own account, the verbs Claude Swap guards with
+``_refuse_session_shell`` (the switch family, add, remove, swap, move, alias and purge) refuse at once,
+before any prompt, usage pass or browser; the backend refuses the same edits for every other surface.
 """
 from __future__ import annotations
 
@@ -25,7 +29,7 @@ import time
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from . import data_paths, json_output, settings
+from . import data_paths, json_output, sessions, settings
 from .accounts_meta import AccountMeta, normalize_alias, org_tag_shown
 from .backend import BackendError, Snapshot
 from .format import reset_strings, whole_percent
@@ -371,29 +375,40 @@ def list_accounts(backend: LocalBackend, *, as_json: bool = False) -> dict | Non
         for message in duplicates + lockstep:
             warning(message)
 
-    _print_running_sessions()
+    _print_running_sessions(items)
     return None
 
 
-def _print_running_sessions() -> None:
-    """`coswap run` sessions from the session registry, grouped by folder."""
-    from .sessions import live_sessions
+def session_label(account: object, items: list[Row]) -> str:
+    """What a running session routes to: ``coswap run`` alone when it follows the shared pool, else its
+    session account by its current slot (``coswap run → Account-2 (email)``)."""
+    if not isinstance(account, str) or not account:
+        return "coswap run"
+    row = next((row for row in items if key(row.ref) == account), None)
+    return f"coswap run → {describe(row)}" if row else "coswap run → (account removed)"
+
+
+def _print_running_sessions(items: list[Row]) -> None:
+    """Claude Swap's "Running instances" lines from the session registry, grouped by what they run and
+    where (its entrypoint label and folder); the label names each session's account (a Codex
+    extension: Claude Swap's own sessions carry no account)."""
     try:
-        sessions = live_sessions()
+        live = sessions.live_sessions()
     except Exception:  # noqa: BLE001 - a listing never fails over the registry
         return
-    if not sessions:
+    if not live:
         return
-    groups: dict[str, int] = {}
-    for session in sessions:
+    groups: dict[tuple[str, str], int] = {}
+    for session in live:
         cwd = session.get("cwd")
         folder = abbreviate_path(cwd) if isinstance(cwd, str) and cwd else "?"
-        groups[folder] = groups.get(folder, 0) + 1
+        group = (session_label(session.get("account"), items), folder)
+        groups[group] = groups.get(group, 0) + 1
     print()
     print(bolded("Running instances:"))
-    for folder, count in groups.items():
+    for (label, folder), count in groups.items():
         sessions_text = f"{count} session{'s' if count > 1 else ''}"
-        print(f"  {dimmed('●')} {muted('coswap run')}   {muted(folder)}  {dimmed(f'({sessions_text})')}")
+        print(f"  {dimmed('●')} {muted(label)}   {muted(folder)}  {dimmed(f'({sessions_text})')}")
 
 
 # status
@@ -569,6 +584,7 @@ def best_pick(backend: Any) -> tuple[Row | None, str]:
 
 def switch(backend: LocalBackend, *, strategy: str | None = None, as_json: bool = False) -> dict | None:
     """Bare `switch`: rotate to the next usable account, or pick by usage with ``--strategy``."""
+    sessions.refuse_session_shell()
     strategy_label = strategy if strategy in ("best", "next-available") else "rotation"
     warnings: list[str] = []
     snapshot = backend.snapshot()
@@ -664,6 +680,7 @@ def _perform(backend: LocalBackend, target: Row, current: Row | None, strategy: 
 def switch_to(backend: LocalBackend, identifier: str, *, force: bool = False, as_json: bool = False) -> dict | None:
     """`switch <num|email|alias>`: pin that account. Ready is required; ``--force`` pins again an
     account that is already pinned (clearing its rate-limit markers for a fresh attempt)."""
+    sessions.refuse_session_shell()
     snapshot = backend.snapshot()
     if not snapshot.accounts:
         raise BackendError("No accounts are managed yet")
@@ -714,8 +731,10 @@ def add_account(backend: LocalBackend, identifier: str | None, *, slot: int | No
     Claude Swap's add_account with Codex's browser sign-in: the target slot and the alias are checked
     before the browser opens, and the alias again inside the login's pool transaction (so a conflict
     saves nothing). ``--slot N`` then moves the entry to N; if N holds another account, it asks
-    before removing that account (``--yes`` skips; no terminal refuses).
+    before removing that account (``--yes`` skips; no terminal refuses). An occupant that a ``coswap
+    run`` session holds is refused before the browser opens.
     """
+    sessions.refuse_session_shell()
     snapshot = backend.snapshot()
     items = snapshot.accounts
     target = select_row(items, identifier).ref if identifier else None
@@ -733,6 +752,9 @@ def add_account(backend: LocalBackend, identifier: str | None, *, slot: int | No
             raise BackendError("Slot number must be >= 1")
         if slot > len(items) + 1:
             raise BackendError(f"Choose a slot from 1 to {len(items) + 1}.")
+        if slot <= len(items) and items[slot - 1].ref != target:
+            # Before the browser: overwriting the slot would remove the account a session holds.
+            backend.refuse_live_session(items[slot - 1].ref, "the operation")
 
     def check(written: Any, pool: dict[str, Any]) -> None:
         """Inside the login's pool transaction: an alias held by another account saves nothing. As in
@@ -798,20 +820,29 @@ def _place(backend: LocalBackend, written: Any, slot: int, assume_yes: bool) -> 
             print(dimmed(f"Cancelled; the sign-in stays in slot {me.slot}."))
             return None
     # One transaction, so a failure never leaves the occupant gone and the sign-in elsewhere.
-    backend.replace(occupant.ref, written, slot)
+    _mappings_pruned(backend.replace(occupant.ref, written, slot))
     return me.slot
 
 
 # remove
 
 
+def _mappings_pruned(count: int) -> None:
+    """Claude Swap's _prune_mappings notice."""
+    if count:
+        print(dimmed(f"Removed {count} directory mapping(s) for this account"))
+
+
 def remove_account(backend: LocalBackend, identifier: str, *, assume_yes: bool = False) -> None:
+    sessions.refuse_session_shell()
     snapshot = backend.snapshot()
     if not snapshot.accounts:
         raise BackendError("No accounts are managed yet")
     row = resolve(snapshot.accounts, identifier, check_email=True, prompt="Enter account number to remove: ")
     if row is None:
         return
+    # Before the prompt (better UX); the backend checks again for every surface.
+    backend.refuse_live_session(row.ref, "remove")
     if snapshot.selected is not None and snapshot.selected.ref == row.ref:
         warning(f"Warning: {describe(row)} is currently active")
     if not assume_yes:
@@ -821,8 +852,9 @@ def remove_account(backend: LocalBackend, identifier: str, *, assume_yes: bool =
         if (confirm or "").lower() != "y":
             print(dimmed("Cancelled"))
             return
-    backend.change("remove", row.ref)
+    pruned = backend.remove(row.ref)
     print(f"{accent('Removed')} {describe(row)}")
+    _mappings_pruned(pruned)
 
 
 # enable / disable
@@ -867,6 +899,7 @@ def print_aliases(backend: LocalBackend) -> None:
 
 
 def set_alias(backend: LocalBackend, identifier: str, alias: str | None) -> None:
+    sessions.refuse_session_shell()
     if alias is not None:
         try:
             normalize_alias(alias)
@@ -960,6 +993,7 @@ def _print_pair(backend: LocalBackend, first: int, second: int) -> None:
 
 
 def swap_accounts(backend: LocalBackend, first: str, second: str) -> None:
+    sessions.refuse_session_shell()
     items = backend.snapshot().accounts
     if not items:
         raise BackendError("No accounts are managed yet")
@@ -972,6 +1006,7 @@ def swap_accounts(backend: LocalBackend, first: str, second: str) -> None:
 
 def move_account(backend: LocalBackend, identifier: str, slot_text: str) -> None:
     """`move a N`: every slot 1..N is occupied in a pool, so the account trades places with N's."""
+    sessions.refuse_session_shell()
     target = slot_text.strip()
     if not (target.isascii() and target.isdigit()) or int(target) < 1:
         raise BackendError(f"Target slot must be a positive slot number, got: {slot_text!r} "
@@ -990,6 +1025,61 @@ def move_account(backend: LocalBackend, identifier: str, slot_text: str) -> None
     _print_pair(backend, row.slot, slot)
 
 
+# map / unmap (Claude Swap's cli._map_command and _unmap_command, and switcher.list_mappings)
+
+
+def list_mappings(backend: LocalBackend) -> None:
+    """Bare `map`: every directory mapping, with its account's current slot."""
+    from .mappings import MappingStore
+    mappings = MappingStore().all()
+    if not mappings:
+        print(dimmed("No directory mappings yet."))
+        print(muted("Map one with: coswap map <NUM|EMAIL> [PATH]"))
+        return
+    items = backend.snapshot().accounts
+    tag_mode = settings.load_ui_settings().org_tag
+    emails = [row.email for row in items]
+    print(bolded("Directory mappings:"))
+    for path in sorted(mappings):
+        entry = mappings[path]
+        row = next((row for row in items if key(row.ref) == entry["account"]), None)
+        if row is not None:
+            print(f"  {path} {dimmed('→')} {row.slot}: {row.email}{_tag(tag_mode, emails, row)}")
+        else:
+            email = entry.get("email") if isinstance(entry.get("email"), str) else "?"
+            print(f"  {path} {dimmed('→')} {email} {muted('(account removed)')}")
+
+
+def map_directory(backend: LocalBackend, identifier: str, path: str | None = None) -> None:
+    """`map NUM|EMAIL|ALIAS [PATH]`: `coswap run` with no account, in PATH (default: the current
+    directory) or below it, runs this account. The mapping names the account, not its slot."""
+    from .mappings import MappingStore, normalize_path
+    row = select_row(backend.snapshot().accounts, identifier)
+    target = path or os.getcwd()
+    if not os.path.isdir(target):
+        warning(f"Warning: {target} is not an existing directory (mapping it anyway)")
+    store = MappingStore()
+    previous = store.get(target)
+    store.set(target, key(row.ref), row.email)
+    shown = normalize_path(target)
+    if previous and previous.get("account") != key(row.ref):
+        was = previous.get("email") if isinstance(previous.get("email"), str) else "?"
+        print(f"{accent('Mapped')} {shown} → Account-{row.slot} ({row.email}) {muted(f'(was {was})')}")
+    else:
+        print(f"{accent('Mapped')} {shown} → Account-{row.slot} ({row.email})")
+
+
+def unmap_directory(path: str | None = None) -> None:
+    """`unmap [PATH]`: remove the mapping of PATH (default: the current directory)."""
+    from .mappings import MappingStore, normalize_path
+    target = path or os.getcwd()
+    shown = normalize_path(target)
+    if MappingStore().remove(target):
+        print(f"{accent('Unmapped')} {shown}")
+    else:
+        print(dimmed(f"No mapping for {shown}"))
+
+
 # purge
 
 
@@ -1000,9 +1090,11 @@ def _inside(path: str | os.PathLike[str], root: str) -> bool:
 
 def purge(assume_yes: bool = False, *, close_log: Callable[[], None] | None = None) -> None:
     """Remove Codex Swap's own data (the data root and the old preferences file), never the shared
-    account pool or anything under the Codex home. Refused while a `coswap run` session is live."""
+    account pool or anything under the Codex home. Refused inside a `coswap run` session shell and
+    while any `coswap run` session is live. ``mappings.json`` goes with the data root."""
     from .pool import paths
     from .sessions import live_sessions
+    sessions.refuse_session_shell()
     root = data_paths.data_root()
     resolved_root = os.path.realpath(root)
     shared = {"the Codex home": paths.codex_home(), "the account pool": paths.multi_auth_dir()}

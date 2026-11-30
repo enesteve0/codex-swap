@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from codex_swap import data_paths, sessions
+from codex_swap.backend import BackendError
 
 
 @pytest.fixture
@@ -93,3 +94,47 @@ def test_windows_liveness_asks_psutil_and_never_calls_kill(monkeypatch: pytest.M
 @pytest.mark.skipif(sys.platform != "win32", reason="psutil is a Windows dependency")
 def test_windows_liveness_with_the_real_psutil(dead_pid: int) -> None:
     assert sessions.pid_alive(os.getpid()) and not sessions.pid_alive(dead_pid)
+
+
+# The session account and the run-session guard (P5)
+
+ACCOUNT = '["record-b", "ws-b"]'
+
+
+def test_live_pids_for_matches_the_session_account_only(temp_home: Path, dead_pid: int) -> None:
+    sessions.register("/one", ACCOUNT)
+    sessions.register("/two", ACCOUNT, pid=os.getppid())
+    sessions.register("/pool", pid=1)  # follows the shared pool: holds no account
+    sessions.register("/gone", ACCOUNT, pid=dead_pid)
+    assert sorted(sessions.live_pids_for(ACCOUNT)) == sorted([os.getpid(), os.getppid()])
+    assert sessions.live_pids_for('["record-a", "ws-a"]') == []
+    entries = [{"pid": 7, "account": ACCOUNT}, {"pid": 8, "account": None}]
+    assert sessions.live_pids_for(ACCOUNT, entries) == [7]
+
+
+def test_the_guard_applies_only_while_the_named_session_is_live_and_has_an_account(
+        temp_home: Path, dead_pid: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    pid = os.getpid()
+    monkeypatch.setenv(sessions.SESSION_ENV, str(pid))
+    assert sessions.session_shell() is None, "no entry: a stale exported value never refuses"
+    sessions.refuse_session_shell()
+    path = sessions.register("/work")
+    assert sessions.session_shell() is None, "a session that follows the shared pool is not guarded"
+    sessions.register("/work", ACCOUNT)
+    assert sessions.session_shell() == json.loads(path.read_text())
+    with pytest.raises(BackendError) as refused:
+        sessions.refuse_session_shell()
+    assert str(refused.value) == (
+        "This shell is inside a coswap run session (CODEX_SWAP_SESSION points at it). Changing accounts here would "
+        "change the shared pool, not this session's account — unset CODEX_SWAP_SESSION or run from a normal shell.")
+    assert sessions.session_shell(alive=lambda _: False) is None, "the launcher has exited"
+    for value in ("", " ", "abc", "-1", "1.5", "١"):
+        monkeypatch.setenv(sessions.SESSION_ENV, value)
+        assert sessions.session_shell() is None
+    sessions.register("/gone", ACCOUNT, pid=dead_pid)
+    monkeypatch.setenv(sessions.SESSION_ENV, str(dead_pid))
+    assert sessions.session_shell() is None
+    sessions.session_path(4242).write_text(json.dumps({"pid": 4243, "account": ACCOUNT}))
+    assert sessions.session_shell({sessions.SESSION_ENV: "4242"}, alive=lambda _: True) is None, "not that pid's entry"
+    monkeypatch.delenv(sessions.SESSION_ENV)
+    assert sessions.session_shell() is None

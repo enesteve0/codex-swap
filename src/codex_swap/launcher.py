@@ -4,6 +4,12 @@ Ports the TypeScript version's `run` and the parts of codex-multi-auth's launche
 relied on: the argument guard and read-only resume lookup that its launcher hook added,
 the argv walk from scripts/codex.js, and binary resolution from scripts/codex-bin-resolver.js.
 The router runs in this process, so Codex is an ordinary blocking child with inherited stdio.
+
+`run [account]` is Claude Swap's session mode (cli.py `_run_command` and `_run_launch`, session.py
+`SessionManager.run`; realiti4/claude-swap, MIT): the named account, or the current directory's
+mapped account, serves this terminal only. The router gets it as its forced pin, by identity; the
+shared pool's selection and every other terminal are unaffected. Without either, the session follows
+the shared pool as before. Notices go to stderr: stdout belongs to Codex.
 """
 from __future__ import annotations
 
@@ -20,12 +26,14 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from . import sessions
+from . import model, sessions
 from .backend import BackendError
 from .pool import paths, store
+from .printer import accent, dimmed, muted, yellowed
 from .proxy import ProxyHandle, start_proxy
 
 GUARD = "Use Codex Swap run for local interactive sessions, resume, and fork. Other commands belong to codex."
@@ -42,6 +50,9 @@ NOT_FOUND = ("Could not find the official Codex CLI. Install it so codex is on P
 BAD_OVERRIDE = "CODEX_SWAP_REAL_CODEX_BIN must be the full path of the official Codex CLI."
 NO_NODE = "The npm Codex package needs Node.js on PATH."
 NOT_STARTED = "The official Codex CLI could not start."
+# Codex-specific: Claude Swap launches a disabled account, but the router fails every request for one.
+DISABLED = ("Account-{slot} ({email}) is disabled, so the router would refuse every request in this session. "
+            "Enable it with coswap enable {slot}, or run another account.")
 
 _logger = logging.getLogger("codex-swap")
 
@@ -72,10 +83,11 @@ _SESSION_COMMANDS = ("resume", "fork")
 _REJECTED_OPTION = re.compile(r"(?:--remote(?:-auth-token-env)?|--oss|--local-provider|--account)(?:=|\Z)")
 _THREAD_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f-]{27,}", re.IGNORECASE)
 # Credentials and routing overrides that must not reach Codex (the TypeScript version's backendEnv).
+# The run-session guard's variable is set again only for a run with a session account.
 _SCRUBBED = re.compile(
     r"OPENAI_API_KEY|OPENAI_BASE_URL|CODEX_SWAP_LAUNCH|CODEX_API_KEY|CODEX_ACCESS_TOKEN|NODE_OPTIONS"
     r"|CODEX_MULTI_AUTH_BYPASS|CODEX_MULTI_AUTH_FORCE_ACCOUNT(?:_INDEX)?"
-    r"|CODEX_MULTI_AUTH_RUNTIME_PROXY_UPSTREAM_BASE_URL", re.IGNORECASE)
+    r"|CODEX_MULTI_AUTH_RUNTIME_PROXY_UPSTREAM_BASE_URL|CODEX_SWAP_SESSION", re.IGNORECASE)
 
 
 def _skip_value(args: list[str], i: int) -> int:
@@ -227,10 +239,16 @@ def codex_args(base_url: str, provider: str = "openai") -> list[str]:
     return ["--no-daemon", *(arg for setting in settings for arg in ("-c", setting))]
 
 
-def codex_env(base: Mapping[str, str], client_key: str) -> dict[str, str]:
-    """Codex's environment: no inherited credentials or overrides, and no proxy for loopback."""
+def codex_env(base: Mapping[str, str], client_key: str, session_pid: int | None = None) -> dict[str, str]:
+    """Codex's environment: no inherited credentials or overrides, and no proxy for loopback.
+
+    ``session_pid`` (a run with a session account) sets CODEX_SWAP_SESSION to the launcher's pid for
+    the run-session guard; otherwise an inherited value is dropped, so a run that follows the pool,
+    started inside another session's shell, is not guarded."""
     env = {name: value for name, value in base.items() if not _SCRUBBED.fullmatch(name)}
     env["OPENAI_API_KEY"] = client_key
+    if session_pid is not None:
+        env[sessions.SESSION_ENV] = str(session_pid)
     # Windows environment names are case-insensitive, so a second spelling would be a duplicate.
     for name in ("NO_PROXY",) if _WINDOWS else ("NO_PROXY", "no_proxy"):
         env[name] = ",".join(part for part in (env.get(name), "localhost", "127.0.0.1", "::1") if part)
@@ -287,8 +305,39 @@ def _run(argv: list[str], env: dict[str, str]) -> int:
     return 128 - code if code < 0 else code  # Killed by a signal: report it as a shell would.
 
 
-def launch(args: list[str], *, start: Callable[..., ProxyHandle] = start_proxy) -> int:
-    """Run an interactive Codex session, resume or fork through the router; return its exit code."""
+def session_account(pool: Mapping[str, Any], account: str | None, cwd: str) -> tuple[model.Row | None, str]:
+    """The session account for `run` and the styled notice printed (to stderr) just before the launch.
+
+    A named account (slot, alias or email) is resolved deterministically, as Claude Swap's
+    resolve_account does: an email shared by several workspaces is an error, never a prompt. With no
+    account, the nearest mapped ancestor of ``cwd`` decides; a mapping whose account has left, or no
+    mapping, launches the default account (the shared pool, no session account) with Claude Swap's
+    notice. A disabled account is refused (Codex-specific). Raises SelectionError or BackendError."""
+    from .local import LocalBackend
+    from .mappings import MappingStore
+    rows = LocalBackend.with_meta(model.rows(pool["accounts"], time.time() * 1000))
+    if account is not None:
+        row: model.Row | None = model.select_row(rows, account)
+    else:
+        match = MappingStore().resolve(cwd)
+        if match is None:
+            return None, dimmed(f"No account mapped for {cwd} — launching the default account.")
+        _, entry = match
+        row = next((row for row in rows if model.key(row.ref) == entry["account"]), None)
+        if row is None:
+            email = entry.get("email") if isinstance(entry.get("email"), str) else "?"
+            return None, yellowed(f"Mapped account {email} no longer exists — launching the default account.")
+    assert row is not None
+    if not row.enabled:
+        raise BackendError(DISABLED.format(slot=row.slot, email=row.email))
+    return row, f"{accent('Launching')} Account-{row.slot} ({row.email}) {muted('[session mode]')}"
+
+
+def launch(args: list[str], *, account: str | None = None, start: Callable[..., ProxyHandle] = start_proxy) -> int:
+    """Run an interactive Codex session, resume or fork through the router; return its exit code.
+
+    ``account`` (a slot, alias or email) gives the session its own account; without it the current
+    directory's mapping may, else the session follows the shared pool."""
     if not all(stream is not None and stream.isatty() for stream in (sys.stdin, sys.stdout)):
         raise BackendError("Managed Codex requires an interactive terminal.")
     pool_path = paths.pool_path()
@@ -301,6 +350,8 @@ def launch(args: list[str], *, start: Callable[..., ProxyHandle] = start_proxy) 
     home = paths.codex_home()
     if not _chatgpt_login(os.path.join(home, "auth.json")):
         raise BackendError(NEEDS_LOGIN)
+    cwd = os.getcwd()
+    row, notice = session_account(pool, account, cwd)
     if not allowed(args):
         print(GUARD, file=sys.stderr)
         return 2
@@ -309,12 +360,14 @@ def launch(args: list[str], *, start: Callable[..., ProxyHandle] = start_proxy) 
         return 2
     provider = resume_provider(args)
     command = codex_command()
-    session = _register_session()
+    identity = model.key(row.ref) if row is not None else None
+    print(notice, file=sys.stderr)
+    session = _register_session(cwd, identity)
     try:
-        handle = start(codex_home=home, pool_path=pool_path)
+        handle = start(codex_home=home, pool_path=pool_path, session_account=identity)
         try:
             return _run([*command, *codex_args(handle.base_url, provider), *args],
-                        codex_env(os.environ, handle.client_key))
+                        codex_env(os.environ, handle.client_key, os.getpid() if identity is not None else None))
         finally:
             handle.stop()
     finally:
@@ -324,10 +377,12 @@ def launch(args: list[str], *, start: Callable[..., ProxyHandle] = start_proxy) 
             sessions.unregister(session)
 
 
-def _register_session() -> Path | None:
-    """Record this launch in the session registry; a failure is logged and does not stop Codex."""
+def _register_session(cwd: str, account: str | None) -> Path | None:
+    """Record this launch, and its session account's identity, in the session registry. A failure is
+    logged and does not stop Codex: the router still holds the session to its account, but `remove`,
+    the auto-switch engine and the run-session guard cannot see it."""
     try:
-        return sessions.register(os.getcwd())
+        return sessions.register(cwd, account)
     except OSError as error:
         _logger.warning("Could not record the session (%s)", type(error).__name__)
         return None

@@ -622,10 +622,12 @@ class AutoSwitchEngine:
 
     def claim(self) -> None:
         """Become the live owner (a live loop, or going live at runtime). Raises EngineBusy while
-        another live engine owns the pins."""
+        another live engine owns the pins, and BackendError inside a ``coswap run`` session shell, where
+        Claude Swap refuses every switch (``sessions.refuse_session_shell``)."""
         with self._own_lock:
             if self._claimed:
                 return
+            sessions.refuse_session_shell()
             with _LIVE_IDS_LOCK:
                 _LIVE_IDS.add(self.id)
             try:
