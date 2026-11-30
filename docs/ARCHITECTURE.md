@@ -904,7 +904,10 @@ keys, so none of this lives in the pool.
 
 Everything there is written atomically with 0600 files in 0700 directories.
 A write through a symlinked file lands where the link points, and the link
-stays.
+stays. On Windows a read that meets another process's replace fails for a
+moment, so every reader of these files goes through
+`fsutil.read_text_with_retry`, which retries those sharing failures (and only
+those, and never on POSIX) instead of reading them as a missing file.
 
 **Settings.** Reading `settings.json` is forgiving: a missing or corrupt file
 gives defaults, and an out-of-range value is clamped. A write

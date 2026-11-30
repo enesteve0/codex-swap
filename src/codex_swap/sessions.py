@@ -27,7 +27,7 @@ from typing import Any
 
 from . import data_paths
 from .backend import BackendError
-from .fsutil import atomic_write_json
+from .fsutil import atomic_write_json, read_text_with_retry
 
 _logger = logging.getLogger("codex-swap")
 
@@ -80,7 +80,7 @@ def unregister(path: Path) -> None:
 
 def _entry(path: Path) -> dict[str, Any] | None:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(read_text_with_retry(path))
     except FileNotFoundError:
         return None
     except (OSError, ValueError):
