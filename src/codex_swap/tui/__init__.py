@@ -17,11 +17,11 @@ def run_dashboard(backend: Backend, initial_view: View = "home", notice: str = "
     try:
         theme: Theme = backend.theme()
     except Exception:  # An unreadable preference behaves like a fresh install.
-        theme = "System"
+        theme = "auto"
     if theme not in THEMES:
-        theme = "System"
+        theme = "auto"
     # The background probe must run before Textual owns the terminal. Like Claude Swap, it always
-    # asks (so choosing System later in the session works), at most once per process; the sign-in
+    # asks (so cycling to auto later in the session works), at most once per process; the sign-in
     # relaunches reuse the answer.
     try:
         background = appearance.probe()
@@ -29,7 +29,9 @@ def run_dashboard(backend: Backend, initial_view: View = "home", notice: str = "
         background = None
     app = CodexSwapApp(backend, initial_view, notice, theme=theme, background=background)
     try:
-        return app.run(mouse=False)
+        # The mouse is on, as in Claude Swap's app: a click on a row, a button or a footer key acts
+        # like its key. Every quit it can reach goes through quit_app, which waits for a hand-back.
+        return app.run()
     finally:
         # Every exit path waits for an auto-switch engine's hand-back already; this covers an exit
         # that did not (an unexpected error), so a live engine's pin is handed back before we return.

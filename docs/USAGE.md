@@ -133,12 +133,21 @@ Every Codex Swap dashboard shares one usage cache, so opening several does not
 add requests. While Auto-switch view is open its engine is the only one that
 requests usage; the dashboard re-reads the selection and the cache every three
 seconds without requesting. The main menu shows the selected account as a card and the others as one-line
-rows (`5h 92% · 7d 63%`, `?` for a window without a reading); the card's
+rows (`5h 92% · 7d 63%`, `?` for a window without a reading, and `(ahead)` on
+a weekly figure used well ahead of the week); the card's
 bars mark the switch line with an amber tick (┃). Watch shows
 every account as a card with a bar per window, for example
 `5h ━━━━━━━━━━━━━━━━━━━━━━╸───────  76%  resets 2h 47m · 20:39`: whole-percent
 usage, the time until the reported reset and, when the row has room, the
-local clock time of the reset. Bars turn amber from 70% and red from 90%.
+local clock time of the reset, with `(ahead of pace)` on a weekly bar used well
+ahead of the week. Bars turn amber from 70% and red from 90%. As in Claude
+Swap, an account's header carries its alias (`dev (you@example.com)`), the
+workspace tag where `ui.orgTag` shows it (as in `list`), `th 85%` when the
+account has its own switch line (`coswap threshold`), and the plan the last
+reading named (`· Plus`, with its age once it is 12 hours old). A row whose
+reading has just updated is highlighted for a moment. Rows never wrap: a long
+name is shortened with `…` so the usage figures and a menu entry's action stay
+whole.
 
 - **usage unknown** on a bar: that window was not reported, or its reset has
   passed, even if the other window has data.
@@ -150,8 +159,11 @@ local clock time of the reset. Bars turn amber from 70% and red from 90%.
 
 `coswap list` prints each account as `2: dev (you@example.com) [Business]
 (active) · Plus`: the alias, the workspace tag (by default only where two
-accounts share an email; `config set ui.orgTag on|off|auto`), `(active)` for
-the selected account, `(disabled)`, and the plan the last reading named. Below
+accounts share an email; `config set ui.orgTag on|off|auto`; every dashboard
+view follows the same rule), `(active)` for
+the selected account, `(disabled)`, and the plan the last reading named. A
+workspace label that already ends in its id is tagged once, as
+`[Token account · id:9d9b5f]`; `--json` keeps the label as saved. Below
 it come the windows the workspace reported, such as
 `├ 5h:  42%   resets 21:50         in 2h 13m`, with `(ahead)` on a weekly
 window used well ahead of the week and `· 12m ago` on a reading older than
@@ -165,25 +177,37 @@ sessions. A reset time should be interpreted as reported by the workspace.
 
 ### Dashboard keys
 
+These are Claude Swap 1.2.0's keys. The mouse works too: a click on a menu
+entry, a card, a button or a key in the footer does what its key does.
+
 | Key | Where | Action |
 | --- | --- | --- |
-| ↑ ↓, Enter | Menus and lists | Move and choose. |
-| Escape, ← | Submenus | Go back one level. |
-| `q` | Main menu | Quit. Quitting stops the dashboard's polling and, after a live auto-switch engine has handed its pin back, the dashboard. |
-| `q`, Escape | Other screens and submenus | Go back. |
+| ↑ ↓ (also `j` `k` on the main menu, Switch account and Watch accounts), Enter | Menus and lists | Move and choose. |
+| Escape, ← | Submenus | Go back one level (no footer hint, as in Claude Swap). |
+| `q` | Main menu and its submenus | Quit. Quitting stops the dashboard's polling and, after a live auto-switch engine has handed its pin back, the dashboard. |
 | `s`, `w`, `g` | Main menu | Open Switch account, Watch accounts or Auto-switch view. |
+| Enter | Switch account | Pin the highlighted account and go back to the main menu at once; a `Switched to …` notification follows. |
+| `q`, Escape, `s` | Switch account | Go back without switching. |
+| `q`, Escape | Watch accounts, Auto-switch view | Go back. |
 | `f` | Main menu, Watch | Refresh usage now: also fetches readings older than three minutes that are not due yet. A younger reading, or an account waiting after a failure or a rate limit, is not asked again. |
 | `s` | Watch | Show a cursor on the selected account. Enter pins the highlighted account and stays on Watch; Escape hides the cursor again. |
 | `b` | Switch account | Best pick: pin the account with the most quota left (`coswap switch --strategy best`'s choice) and stay on the list. When no account has strictly more, nothing changes and a notification says why. |
 | `l` | Auto-switch view | Go live (after a confirmation whose Go live button has focus), or back to dry-run. |
 | `t`, then ← → and Enter | Auto-switch view | Adjust the switch threshold by 1% steps for this session only. |
 | `a` | Auto-switch view, while pinned | Return to automatic selection. |
-| `y`, `n` | Confirmations | Confirm, or cancel. Remove has Cancel focused first; Go live has Go live focused first. |
-| Ctrl+T | Any screen | Cycle the theme: System, Dark, Light. Each step is saved. |
+| Enter, `y`; `n`, Escape | Confirmations | Confirm; cancel. The action button (Remove, Go live) comes first and has focus, so Enter confirms; ← → move to Cancel. |
+| Escape, `q`, Enter | A failed action's message | Close it. |
+| Ctrl+T | Any screen | Cycle the theme: dark, light, auto. Each step is saved. |
 | Ctrl+C | Any screen | Quit, as `q` does on the main menu. A second Ctrl+C while a live engine hands its pin back closes the dashboard at once; the process still ends only after the hand-back. |
 
-Results such as `Pinned #2 …` and errors appear as short notifications. A
-highlighted account stays highlighted when a refresh reorders the list.
+Results such as `Switched to you@example.com` appear as short notifications;
+an action asked for while another is still saving says `Another action is
+still running` and does nothing. A failed action opens a message titled with
+the action (for example `Switch to account 2 — failed`) that says why, without
+tokens or upstream details. Watch's title adds `snapshot 2m ago` when the
+shown accounts have not been re-read for a minute, and `refreshing 4s` while
+a usage refresh has taken more than one tick. A highlighted account stays
+highlighted when a refresh reorders the list.
 
 ## Command reference
 
@@ -267,7 +291,8 @@ account pool.
 
 The first time Codex Swap reads its settings, a theme saved by an earlier
 version in `~/.config/codex-swap/preferences.json` is copied into
-`settings.json` (System becomes auto). The old file is left in place and is
+`settings.json` (System becomes auto; a `ui.theme` of `system` also reads as
+auto). The old file is left in place and is
 not read again.
 
 Add `--debug` to a command, for example `coswap --debug list`, to log more
@@ -293,7 +318,7 @@ output is not a terminal.
 | `l` in Auto-switch view says another auto-switch engine is live | A `coswap auto` loop owns the pins (`coswap auto status` shows its pid). Stop it to go live here; the view keeps watching in dry-run. |
 | `coswap auto` says another auto-switch engine is live | Another `coswap auto` loop is running (`coswap auto status` shows its pid). Stop it, or watch with `--dry-run`. |
 | A pin stays after `coswap auto --once` | A single check keeps its pin; run `coswap auto on`. The loop returns to automatic selection when it stops. |
-| The System theme picks the wrong colors | The background is detected once at startup. Detection is skipped under tmux, GNU screen, Windows, and the Linux console, which use Dark. Choose Dark or Light with Ctrl+T or `coswap theme dark`. |
+| The auto theme picks the wrong colors | The background is detected once at startup. Detection is skipped under tmux, GNU screen, Windows, and the Linux console, which use dark. Choose dark or light with Ctrl+T or `coswap theme dark`. |
 | Codex reports that no saved account is available | Every eligible account is disabled, needs sign-in, or is at its usage limit. Check Watch and Auto-switch view, or switch to an account that is ready. |
 | Resume cannot find a conversation | Open `coswap run -- resume --all` and check that the CLI is using the Codex home that owns the thread. For a thread using a different provider, use the official CLI for that provider. |
 | A usage reading looks old | An idle account is asked about every ten minutes, and an account that hit the usage endpoint's rate limit waits longer. Press `f` to fetch every reading older than three minutes. Failed requests are recorded in `codex-swap.log`. |

@@ -136,7 +136,7 @@ class ThemeOnly:
         return self.saved
 
 
-@pytest.mark.parametrize("theme", ["System", "Dark", "Light"])
+@pytest.mark.parametrize("theme", ["dark", "light", "auto"])
 def test_run_dashboard_probes_once_per_process_whatever_the_theme(monkeypatch: pytest.MonkeyPatch, theme: str) -> None:
     asked: list[int] = []
     launched: list[dict[str, Any]] = []
@@ -158,9 +158,10 @@ def test_run_dashboard_probes_once_per_process_whatever_the_theme(monkeypatch: p
     backend = ThemeOnly(theme)
     run_dashboard(backend)  # type: ignore[arg-type]
     run_dashboard(backend, "home", "Signed in.")  # type: ignore[arg-type]  # the relaunch after sign-in
-    # Asked even for Dark or Light (like Claude Swap), so choosing System later in the session works.
+    # Asked even for dark or light (like Claude Swap), so cycling to auto later in the session works.
     assert len(asked) == 1
-    assert launched == [{"theme": theme, "background": "light", "mouse": False}] * 2
-    backend.saved = "System"
+    # The mouse is on (Textual's default), as in Claude Swap's app.run().
+    assert launched == [{"theme": theme, "background": "light"}] * 2
+    backend.saved = "auto"
     run_dashboard(backend)  # type: ignore[arg-type]
     assert launched[-1]["background"] == "light" and len(asked) == 1

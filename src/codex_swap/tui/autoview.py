@@ -40,7 +40,7 @@ from textual.worker import Worker, WorkerState
 from ..autoswitch import AutoSwitchEvent, pct_label
 from ..backend import BackendError
 from ..lines import binding_window
-from ..model import Row, key
+from ..model import Row, key, workspace_tag
 from ..poll_policy import relevant_windows
 from ..settings import SETTING_SPECS
 from .base import CodexScreen
@@ -376,7 +376,8 @@ class AutoScreen(CodexScreen):
         The same windows and lines as the engine: each account's own line (``coswap threshold``, else
         the session threshold), the weekly line, and the session threshold as the ruler every
         account is scored on. Candidates are the accounts a pin could route to (Claude Swap's
-        switchable accounts)."""
+        switchable accounts). A row carries the workspace tag where ``ui.orgTag`` shows it, and a
+        row too wide for the box shortens the name so its figure stays whole."""
         app = self.codex
         palette = self._palette()
         settings = self._settings
@@ -386,24 +387,31 @@ class AutoScreen(CodexScreen):
         selected = snapshot.selected if snapshot is not None else None
         candidates = [row for row in app.accounts if row.routable
                       and (selected is None or key(row.ref) != key(selected.ref))]
+        # The box has no width before its first layout; its CSS padding is 2 a side (Claude Swap's budget).
+        budget = self.query_one("#candidates", Static).size.width or self.app.size.width - 4
         ranked: list[tuple[float, int, Row, Text]] = []
         for row in candidates:
             line = row.threshold if row.threshold is not None else threshold
             binding = binding_window(relevant_windows(app.quota(row)), line, weekly, scale=threshold)
-            entry = Text(no_wrap=True, overflow="ellipsis")
-            entry.append(f"  {row.slot:>2}  ", style=palette.foreground)
-            entry.append(row.email, style=palette.foreground)
-            entry.append(f"  [{row.workspace}]", style=palette.muted)
+            head = Text(f"  {row.slot:>2}  ", style=palette.foreground)
+            name = Text(row.email, style=palette.foreground)
+            if app.tag_shown(row):
+                name.append(f"  {workspace_tag(row.workspace)}", style=palette.muted)
+            tail = Text()
             if binding is None:
-                entry.append("  usage unknown", style=palette.muted)
+                tail.append("  usage unknown", style=palette.muted)
                 rank = 999.0
             else:
                 # The raw pct of the window that binds and, once the lines differ (globally or for
                 # this account), the line it is judged against.
-                entry.append(f"  {binding.label} {binding.pct:3.0f}% used", style=palette.severity(binding.pct))
+                tail.append(f"  {binding.label} {binding.pct:3.0f}% used", style=palette.severity(binding.pct))
                 if weekly is not None or row.threshold is not None:
-                    entry.append(f" (line {pct_label(binding.line)}%)", style=palette.muted)
+                    tail.append(f" (line {pct_label(binding.line)}%)", style=palette.muted)
                 rank = -binding.line_headroom
+            if head.cell_len + name.cell_len + tail.cell_len > budget:
+                # Too wide: shorten the name, as the dashboard's rows do, so the figure stays whole.
+                name.truncate(max(8, budget - head.cell_len - tail.cell_len), overflow="ellipsis")
+            entry = Text.assemble(head, name, tail, no_wrap=True, overflow="ellipsis")
             ranked.append((rank, row.slot, row, entry))
         text = Text(no_wrap=True, overflow="ellipsis")
         text.append("Next best", style=palette.muted)

@@ -284,13 +284,24 @@ def test_a_failed_migration_write_keeps_the_theme_for_this_run(temp_home: Path, 
 # The dashboard's theme names
 
 
-def test_the_backend_maps_dashboard_theme_names(temp_home: Path) -> None:
+def test_the_backend_reads_and_saves_claude_swaps_theme_names(temp_home: Path) -> None:
     backend = LocalBackend()
-    assert backend.theme() == "System"
-    backend.set_theme("Dark")
+    assert backend.theme() == "auto"
+    backend.set_theme("dark")
     assert saved() == {"schemaVersion": 1, "ui": {"theme": "dark"}}
-    assert backend.theme() == "Dark"
-    backend.set_theme("System")
-    assert saved()["ui"]["theme"] == "auto" and backend.theme() == "System"
-    with pytest.raises(ValueError):
-        backend.set_theme("Neon")  # type: ignore[arg-type]
+    assert backend.theme() == "dark"
+    backend.set_theme("auto")
+    assert saved()["ui"]["theme"] == "auto" and backend.theme() == "auto"
+    for old in ("Neon", "System", "Dark"):
+        with pytest.raises(ValueError):
+            backend.set_theme(old)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("value", ["system", "System", "SYSTEM"])
+def test_a_saved_system_theme_reads_as_auto_without_a_warning(temp_home: Path, caplog: pytest.LogCaptureFixture,
+                                                              value: str) -> None:
+    write({"schemaVersion": 1, "ui": {"theme": value, "orgTag": "on"}})
+    with caplog.at_level(logging.WARNING, logger="codex-swap"):
+        assert settings.load_ui_settings() == settings.UiSettings(theme="auto", org_tag="on")
+        assert LocalBackend().theme() == "auto"
+    assert "unsupported" not in caplog.text

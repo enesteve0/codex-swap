@@ -547,7 +547,7 @@ Deliberate differences from Claude Swap:
 - Best pick's no-switch notice shows the command's message (Claude Swap's
   shows the JSON reason code, such as `already-best`).
 - "Next best" rows carry the `[workspace]` tag, as every Codex Swap row does
-  until `ui.orgTag` reaches the dashboard, and never wrap; candidates are the
+  until `ui.orgTag` reaches the dashboard (it did in P4), and never wrap; candidates are the
   routable accounts (`Row.routable`, the engine's own rule), and ties are
   broken by slot number rather than Claude Swap's slot string.
 - Codex-only: the PINNED/AUTOMATIC line with the router's reason, and `a`,
@@ -558,6 +558,76 @@ Deliberate differences from Claude Swap:
   keys still work and the summary line says "← → adjust · enter done". This
   was shown with a minimal screen with the same bindings, not by running
   Claude Swap itself.
+
+### P4 status (2026-11-30): TUI parity polish
+
+Claude Swap 1.2.0's TUI details are ported (`tui/app.py`, `tui/widgets.py`,
+`tui/modals.py`, `codex_swap.tcss`):
+
+- Themes `dark`, `light` and `auto`, cycled by Ctrl+T in that order and saved
+  in `ui.theme` (a saved `system` reads as auto); auto follows the probed
+  background as `_resolved_theme` does. The accent stays #2B8FFF.
+- The keys of 1.2.0's bindings: `q` quits from anywhere on the dashboard
+  (submenus included) through `quit_app`; Escape and ← go back without a
+  footer hint; Switch's Enter, `b`, and Escape, `q` or `s` back; Watch's keys;
+  the Remove confirmation is `ConfirmModal` ("Remove account", Remove first
+  and focused, `y`, `n`/Escape; `q` no longer cancels).
+- The mouse is on. Clicks and footer keys reach the same actions as their
+  keys, and are dropped while a quit waits for an engine's hand-back.
+- Switch leaves at once with a "Switched to …" toast; "Another action is still
+  running"; "snapshot Xm ago" and "refreshing Ns" on Watch; a 1.5 s row flash;
+  `OutputModal` for a failed action ("<action> — failed").
+- Card and row badges in `_append_plan`'s order (alias, `th N%`, the plan with
+  its age after 12 hours); "(ahead of pace)" on cards and "(ahead)" in rows.
+- `ui.orgTag` in every view (`tag_shown`), with `model.workspace_tag` shared
+  with `list` and `status`.
+- Watch's title is Claude Swap's "watching all accounts" with its status text;
+  the earlier account count, "updated …" and "checking usage…" are gone.
+- When codex-multi-auth's cached quota is the newer reading (it names no
+  plan), `LocalBackend.usage` keeps the stored reading's plan and that
+  reading's time (`Quota.plan_at`, display only, never serialized), so the
+  badge matches `coswap list`.
+
+Deliberate differences from Claude Swap:
+- Rows never wrap and never cut a usage figure: the fit drops the Codex-only
+  "↳ last routed" note (and on a card the reading's age) first, then shortens
+  the name with `…`. Claude Swap's fit drops only its re-login note and lets a
+  row run out at the right edge. Menu entries are cut the same way, keeping an
+  entry's action (`→ disable`) whole.
+- A workspace label that ends in its id is tagged `[Token account · id:9d9b5f]`
+  rather than nesting brackets; Claude Swap's org names carry no id.
+- The disable/enable submenu shows the workspace tag under `ui.orgTag`
+  (Claude Swap's shows none): one email can name several workspaces. So do
+  the Codex-only "Sign in again" rows and "Next best", whose rows also shorten
+  a long name so the figure stays whole.
+- The disable/enable submenu goes back only once the change is saved (a
+  failure stays there to choose again), where Claude Swap's goes back at once;
+  a removal returns to the main menu (Claude Swap's stays in the stale remove
+  list).
+- Sign-in ("Add new account", "Sign in again") is refused while another action
+  runs, like Claude Swap's add actions, because it leaves the app.
+- "snapshot Xm ago" is measured from the last successful read of the pool
+  (each tick reads it); Claude Swap stamps its snapshot at the end of a pass.
+- The row flash compares the reading a card shows, so a newer
+  codex-multi-auth cached quota flashes the row too.
+- The Remove confirmation always names the workspace
+  (`Remove account 2 (you@example.com [Business])?`), and its body is Codex's:
+  the saved login is deleted, the chats stay in Codex.
+- The switch toast adds the workspace tag where `ui.orgTag` shows it; Claude
+  Swap's names only the email.
+- The output modal shows the backend's message written for users, or a
+  generic one; Claude Swap's shows the action's captured, colored output.
+  A failed theme save keeps Codex's message without the exception text.
+- The first readings after the dashboard opens do not flash (Claude Swap's
+  first snapshot already carries its readings).
+- The plan badge is never amber: Codex reports no lapsed subscription.
+- Codex-only parts kept: the PINNED/AUTOMATIC row, the accounts panel's fit
+  to the terminal height with its "… N more · w watches every account" line,
+  browser sign-in for Add, the " · saving…" note while an edit saves, and the
+  menu and list cursor wrapping from the last row to the first (Claude Swap's
+  plain `ListView` stops at the ends).
+- Claude Swap's card also names the last failure after "usage unavailable";
+  the dashboard's readings do not carry it yet (`coswap list` does).
 
 ### Not applicable to Codex
 
@@ -590,7 +660,12 @@ These Claude Swap features depend on Claude-only internals and are left out:
   the identity-conflict quarantine and `skip-live-login`;
 - in the Auto screen: the re-login notes on "Next best" rows and the
   usage-sentinel rows (setup-token, API-key and re-login sentinels); accounts
-  that cannot be pinned are left out of the list instead.
+  that cannot be pinned are left out of the list instead;
+- in the dashboard: the Add menu's "From current Claude Code login" and
+  "From a setup-token / API key…" (`AddTokenModal`), replaced by browser
+  sign-in; the re-login notes the row fit drops first; the amber `Free` badge
+  of a lapsed subscription; and the CLI printer's theme switch for captured
+  command output (the dashboard runs no command).
 
 ## Risks, ranked, with mitigation
 1. **Pool interop** (lock, schema, pending-auth, recordId). Mitigated by

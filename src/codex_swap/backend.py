@@ -13,8 +13,9 @@ from typing import Any, Literal, Protocol
 
 from .model import AccountRef, Operation, Quota, Row
 
-Theme = Literal["System", "Dark", "Light"]
-THEMES: tuple[Theme, ...] = ("System", "Dark", "Light")
+# Claude Swap's theme names, in the order Ctrl+T cycles them: auto follows the terminal background.
+Theme = Literal["dark", "light", "auto"]
+THEMES: tuple[Theme, ...] = ("dark", "light", "auto")
 Mode = Literal["automatic", "pinned"]
 
 
@@ -66,10 +67,10 @@ class Backend(Protocol):
         """Run interactive browser sign-in in the terminal and return a user-facing result."""
 
     def theme(self) -> Theme:
-        ...
+        """The saved ``ui.theme`` ("auto" when none is saved; a saved "system" reads as "auto")."""
 
     def set_theme(self, theme: Theme) -> None:
-        ...
+        """Save ``ui.theme``."""
 
 
 class BackendError(Exception):

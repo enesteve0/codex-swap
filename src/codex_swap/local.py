@@ -15,7 +15,7 @@ from typing import Any, Mapping
 from . import model, settings
 from .accounts_meta import (AccountMeta, AccountsMeta, MetadataError, normalize_account_priority,
                             normalize_account_threshold, normalize_alias)
-from .backend import BackendError, Snapshot, Theme
+from .backend import THEMES, BackendError, Snapshot, Theme
 from .model import (AccountRef, Operation, Quota, Row, SelectionError, key, mutate, place_windows, ref, rows,
                     selected_index)
 from .pool import store
@@ -164,6 +164,11 @@ class LocalBackend:
         only: Collection[str] | None = () if store_only else None
         for account_key, account_usage in self._collect(cancel, force=force, on_fetch=on_fetch, only=only).items():
             quota = account_usage.display(now)
+            entry = account_usage.entry
+            if quota is not None and quota.plan_type is None and entry.plan_type and entry.fetched_at is not None:
+                # A newer cached quota names no plan: keep the stored reading's, with its own time, as
+                # `coswap list` shows it.
+                quota = dataclasses.replace(quota, plan_type=entry.plan_type, plan_at=entry.fetched_at * 1000)
             if quota is not None:
                 found[account_key] = quota
         return found
@@ -367,11 +372,10 @@ class LocalBackend:
     # Theme
 
     def theme(self) -> Theme:
-        """``ui.theme`` in the dashboard's names (auto is System) until the UI adopts dark/light/auto."""
-        value = settings.load_ui_settings().theme
-        return next((name for name, saved in settings.LEGACY_THEMES.items() if saved == value), "System")  # type: ignore[return-value]
+        """``ui.theme``: dark, light or auto (a saved "system" reads as auto)."""
+        return settings.load_ui_settings().theme  # type: ignore[return-value]
 
     def set_theme(self, theme: Theme) -> None:
-        if theme not in settings.LEGACY_THEMES:
+        if theme not in THEMES:
             raise ValueError(f"unknown theme {theme!r}")
-        settings.set_setting("ui.theme", settings.LEGACY_THEMES[theme])
+        settings.set_setting("ui.theme", theme)

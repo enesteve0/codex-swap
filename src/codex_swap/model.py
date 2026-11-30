@@ -60,6 +60,20 @@ class Row:
         return f"#{self.slot} {self.email} · {self.workspace}"
 
 
+# A workspace label that ends in its id, as auth.claims builds them ("Token account [id:9d9b5f]",
+# "Team (team, role:owner) [id:aa11bb]", "ID token account [id:cc22dd]").
+_LABEL_WITH_ID = re.compile(r"(?P<name>.+) \[id:(?P<id>[^\[\]]*)\]")
+
+
+def workspace_tag(workspace: str) -> str:
+    """The workspace tag every listing draws (``coswap list``, ``status`` and each dashboard view):
+    "[Business]", and for a label that already carries its id "[Token account · id:9d9b5f]"
+    rather than the nested "[Token account [id:9d9b5f]]". Display only: the stored label and the
+    JSON output keep the label as it is."""
+    match = _LABEL_WITH_ID.fullmatch(workspace)
+    return f"[{match['name']} · id:{match['id']}]" if match else f"[{workspace}]"
+
+
 @dataclass(frozen=True)
 class Window:
     used_percent: float
@@ -77,6 +91,10 @@ class Quota:
     unavailable: bool = False
     # The subscription plan the usage response named ("plus", "pro", "team", …), when it named one.
     plan_type: str | None = None
+    # When the reading that named plan_type was taken (ms), where that is not observed_at: a newer
+    # cached quota shown in the stored reading's place keeps the stored plan and its age. Display
+    # only, so not part of equality.
+    plan_at: float | None = field(default=None, compare=False)
 
 
 _CONTROLS = re.compile("[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
@@ -170,7 +188,7 @@ def select_row(items: list[Row], selector: str) -> Row:
     if len(hits) == 1:
         return hits[0]
     if len(hits) > 1:
-        details = ", ".join(f"{row.slot} [{row.workspace}]" for row in hits)
+        details = ", ".join(f"{row.slot} {workspace_tag(row.workspace)}" for row in hits)
         raise AmbiguousSelection(f"Email '{selector}' is ambiguous — matches accounts: {details}. "
                                  f"Use account number instead (e.g., coswap switch {hits[0].slot}).", hits)
     raise SelectionError(f"No account found with identifier: {selector}")

@@ -12,7 +12,7 @@ files in their exact format, so both can run at the same time.
 | [`switcher.py`](../src/codex_swap/switcher.py) | The commands' operations, messages and JSON payloads: list, status, switch and its strategies, add, remove, enable/disable, the per-account settings, swap/move and purge. |
 | [`accounts_meta.py`](../src/codex_swap/accounts_meta.py) | Per-account alias, threshold and priority in `accounts.json`, with Claude Swap's validators. |
 | [`printer.py`](../src/codex_swap/printer.py) | Command-line colors (plain text without a terminal or with `NO_COLOR`). |
-| [`tui/`](../src/codex_swap/tui) | The Textual dashboard, styled after Claude Swap's terminal UI: `app.py` holds the screens, navigation, worker threads, polling and the auto-switch engines' lifetimes; `autoview.py` the Auto-switch view; `modals.py` its confirmation; `base.py` the screens' base; `widgets.py` the palette, usage bars, account cards and rows; `appearance.py` the terminal background probe for the System theme; `codex_swap.tcss` the layout. |
+| [`tui/`](../src/codex_swap/tui) | The Textual dashboard, styled after Claude Swap's terminal UI: `app.py` holds the screens, navigation, worker threads, polling and the auto-switch engines' lifetimes; `autoview.py` the Auto-switch view; `modals.py` the confirmations and a failed action's output; `base.py` the screens' base; `widgets.py` the palette, usage bars, account cards and rows with their badges, and the menu rows' fit; `appearance.py` the terminal background probe for the auto theme; `codex_swap.tcss` the layout. |
 | [`model.py`](../src/codex_swap/model.py) | Workspace labels, exact account references, selection rules, and pure pool edits. |
 | [`backend.py`](../src/codex_swap/backend.py), [`local.py`](../src/codex_swap/local.py) | The interface the dashboard and CLI share, and its real implementation. |
 | [`pool/`](../src/codex_swap/pool) | The shared pool: path resolution, normalization, serialization, the cross-process lock, and transactions. |
@@ -226,7 +226,7 @@ menu, Switch account and Watch accounts, a tick re-reads the snapshot and runs
 a usage pass in a worker. The store decides whether anything is fetched, so
 most ticks make no request. Only one pass runs at a time; while a slow pass
 runs, ticks still re-read the snapshot. The newest snapshot read wins. Watch
-shows "checking usage…" only while a request is out. `f` asks the next pass
+shows "refreshing 4s" once a pass has run a whole tick (see Dashboard). `f` asks the next pass
 to also fetch readings older than 180 s before their plan; backoff and 429
 holds still apply. On Auto-switch view the engine is the only fetcher, so a
 tick re-reads the snapshot and reads the store without fetching
@@ -235,7 +235,9 @@ view brings back the normal pass. Ticks stop when the dashboard quits and
 before it hands over to sign-in.
 
 Cards show the merged reading. They keep a usable prior reading, dimmed as
-stale, when a request fails.
+stale, when a request fails. When codex-multi-auth's cached quota is the newer
+reading, `Backend.usage` still carries the stored reading's plan, with that
+reading's time (`Quota.plan_at`), so the plan badge matches `coswap list`.
 
 ## The auto-switch engine
 
@@ -354,15 +356,44 @@ always the state file's lock first, then the pool's.
 ## Dashboard
 
 The dashboard is a Textual app whose screens (main menu, Switch, Watch,
-Auto-switch view, the remove and go-live confirmations) redraw from the app's state. Backend
+Auto-switch view, the remove and go-live confirmations, a failed action's
+output) redraw from the app's state. Its keys, feedback and rendering are
+Claude Swap 1.2.0's (`tui/app.py`, `tui/dashboard.py`, `tui/widgets.py`,
+`tui/modals.py`). Backend
 calls block, so they run in worker threads and hand results back to the event
 loop; a snapshot read is applied only if no newer read has started. One account
-edit runs at a time, and keys other than Ctrl+C and Ctrl+T are ignored until it
-finishes. A failed edit shows the backend's own message only for a
-`BackendError` (any other error shows a generic one) and re-reads the list so
-the user can choose again. Every list row carries its account reference, and
-the highlight follows `model.key` across refreshes rather than the position,
-so Enter always acts on the row the user saw.
+edit runs at a time, as Claude Swap's single-flight actions do: the keys keep
+working, and another edit, Best pick or sign-in asked for meanwhile is refused
+with "Another action is still running". A failed edit opens Claude Swap's
+output modal (`modals.OutputModal`, "Switch to account 2 — failed") with the
+backend's own message only for a `BackendError` (any other error shows a
+generic one), and re-reads the list so the user can choose again. Every list
+row carries its account reference, and the highlight follows `model.key`
+across refreshes rather than the position, so Enter always acts on the row the
+user saw. Switch leaves at once and the result arrives as a toast ("Switched
+to …"). Watch's title carries Claude Swap's status text: "snapshot 2m ago"
+once the shown snapshot is a minute old, "refreshing 4s" while a usage pass
+has run a whole tick; a 1-second timer keeps it current. A Switch or Watch
+row whose shown reading changes flashes for 1.5 s (`widgets.FLASH_S`); the
+first readings after the dashboard opens are its starting point and never
+flash.
+
+The mouse is on, as in Claude Swap's `app.run()`. A click on a menu entry, a
+card or a button posts the same message its key does, and a click on a footer
+key is that key (Textual's `simulate_key`), so every quit path, mouse or key,
+goes through `quit_app` and its wait for an engine's hand-back. While that
+wait runs, `on_event` drops every key but Ctrl+C and every mouse event.
+
+`ui.orgTag` is read once at startup, as Claude Swap's app does, and
+`CodexSwapApp.tag_shown` applies `accounts_meta.org_tag_shown` to every
+account view (cards, one-line rows, the account submenus, Next best and the
+switch toast). The tag text is `model.workspace_tag`, which `coswap list` and
+`status` also use: a label that already ends in its id
+(`Token account [id:9d9b5f]`, built in `auth/claims.py`) is tagged as
+`[Token account · id:9d9b5f]` instead of nesting brackets. It is display only;
+the pool's label and every `--json` field are unchanged. The plan badge comes
+from the stored usage reading (the `plan_type` its response named), not from
+codex-multi-auth's cached quota, which names no plan.
 
 **Auto-switch view** (`autoview.py`, a port of Claude Swap's `tui/autoview.py`).
 Opening the view builds a dry-run engine (`Backend.auto_engine`: the saved
@@ -396,8 +427,15 @@ process at once (Textual 8.2 handles only SIGTSTP and SIGCONT): the handler
 runs on the main thread, stops every engine and waits up to 30 seconds for the
 hand-back without needing the event loop, then asks the app to exit and
 starts a five-second watchdog in case a closed terminal stalls that exit.
-`tests/test_autoview.py` checks SIGHUP, SIGTERM and a closed pseudo-terminal
-against the real `coswap tui`.
+The 30 seconds can be shorter than the tick the engine is in: a live tick that
+is refreshing an expired account cannot stop in the middle of that refresh,
+and one refresh can block for over a minute (up to 35 seconds waiting for
+another process's refresh lease, then a 30-second token request). A signal
+during such a refresh ends the process through the watchdog before the
+hand-back, leaving the engine's owner record with a dead pid, and the next
+`coswap` command's dead-owner recovery hands the pin back (see "The
+auto-switch engine"). `tests/test_autoview.py` checks SIGHUP, SIGTERM and a closed
+pseudo-terminal against the real `coswap tui`.
 
 **Best pick** (`b` on Switch account) is `switcher.best_pick`: the snapshot,
 `Backend.switch_decisions` (the values `switch --strategy` compares) and
@@ -405,12 +443,15 @@ against the real `coswap tui`.
 through the app's ordinary `switch` edit, with its notice.
 
 Add account exits the app with a `LoginRequest`; the CLI runs browser sign-in in
-the plain terminal and relaunches the dashboard. For the System theme, the
+the plain terminal and relaunches the dashboard (refused, like Claude Swap's
+add actions, while another action runs). The themes are Claude Swap's `dark`,
+`light` and `auto` (`Backend.theme` returns `ui.theme`; a saved `system`
+reads as auto), and Ctrl+T cycles them in that order. For the auto theme, the
 dashboard asks the terminal for its background (OSC 11, then DA1 as an ordered
 end marker, with a one-second limit) before Textual starts. Like Claude Swap,
-it asks whatever theme is saved, so choosing System later in the session
+it asks whatever theme is saved, so cycling to auto later in the session
 works, and caches the answer for the process. It is skipped on Windows, under tmux or GNU
-screen, for `TERM=dumb` or `linux`, and without a terminal; those cases use Dark.
+screen, for `TERM=dumb` or `linux`, and without a terminal; those cases use dark.
 
 ## Launcher and router
 

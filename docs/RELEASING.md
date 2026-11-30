@@ -36,7 +36,8 @@ commit, and pass or fail for each platform.
 
 - Install the built package into the target terminal environment. Check
   `codex-swap --version` and `coswap --version`, open the dashboard, and
-  exercise its keyboard navigation and quit path.
+  exercise its keyboard and mouse navigation (a click on a menu entry, a card
+  and a footer key) and its quit path.
 - Complete browser sign-in through **Add account**. Verify the intended
   workspace appears. Test cancelling a second sign-in and confirm the
   dashboard returns without a new entry.

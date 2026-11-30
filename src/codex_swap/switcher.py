@@ -31,7 +31,7 @@ from .backend import BackendError, Snapshot
 from .format import reset_strings, whole_percent
 from .json_output import account_ref, versioned
 from .local import AccountUsage, LocalBackend
-from .model import AmbiguousSelection, Quota, Row, key, select_row
+from .model import AmbiguousSelection, Quota, Row, key, select_row, workspace_tag
 from .pace import compute_pace
 from .poll_policy import SERVE_TTL_S, account_headroom, relevant_windows
 from .printer import abbreviate_path, accent, bold_accent, bolded, dimmed, muted, warning
@@ -97,7 +97,7 @@ def describe(row: Row) -> str:
 
 
 def _tag(mode: str, emails: Sequence[str], row: Row) -> str:
-    return f" {muted(f'[{row.workspace}]')}" if org_tag_shown(mode, row.email, emails) else ""
+    return f" {muted(workspace_tag(row.workspace))}" if org_tag_shown(mode, row.email, emails) else ""
 
 
 def _usage_of(found: dict[str, AccountUsage], row: Row) -> AccountUsage:
@@ -124,7 +124,7 @@ def resolve(items: list[Row], identifier: str, *, check_email: bool = False, pro
             raise
         print(f"Multiple accounts found for '{identifier}':")
         for row in ambiguous.rows:
-            print(f"  {row.slot}: {identifier} {muted(f'[{row.workspace}]')}")
+            print(f"  {row.slot}: {identifier} {muted(workspace_tag(row.workspace))}")
         choice = (_ask(prompt) or "").strip()
         picked = next((row for row in ambiguous.rows if choice.isdigit() and row.slot == int(choice)), None)
         if picked is None:
@@ -765,7 +765,7 @@ def add_account(backend: LocalBackend, identifier: str | None, *, slot: int | No
         return
     if moved_from is not None and moved_from != row.slot:
         print(dimmed(f"Moved from slot {moved_from} → {row.slot}"))
-    tag = muted(f"[{row.workspace}]")
+    tag = muted(workspace_tag(row.workspace))
     if result.outcome == "inserted":
         print(f"{accent('Added')} Account {row.slot}: {row.email} {tag}")
     else:
@@ -788,7 +788,7 @@ def _place(backend: LocalBackend, written: Any, slot: int, assume_yes: bool) -> 
         return None
     occupant = items[slot - 1]
     warning(f"Slot {slot} already occupied")
-    print(f"{occupant.email} {muted(f'[{occupant.workspace}]')}")
+    print(f"{occupant.email} {muted(workspace_tag(occupant.workspace))}")
     if not assume_yes:
         if not _confirmable():
             raise BackendError(f"Slot {slot} is taken; run add in a terminal to confirm, or add --yes. "

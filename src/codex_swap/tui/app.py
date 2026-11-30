@@ -1,10 +1,12 @@
 """The Textual dashboard: Claude Swap-style screens over the shared Codex account pool.
 
-The layout and keys follow Claude Swap's TUI (realiti4/claude-swap, MIT): an accounts panel over a
-nested menu, full-card Switch and Watch screens, the Auto-switch view (autoview.py), a remove
-confirmation and toasts for results. Backend calls block, so they run in Textual thread workers and
-hand results back with `call_from_thread`. Only the newest snapshot read is applied, one edit runs at
-a time (keys are ignored meanwhile), and every list highlight follows its account rather than its
+The layout, keys and feedback follow Claude Swap 1.2.0's TUI (tui/app.py and tui/dashboard.py,
+realiti4/claude-swap, MIT): an accounts panel over a nested menu, full-card Switch and Watch screens,
+the Auto-switch view (autoview.py), the remove confirmation (modals.ConfirmModal), toasts for
+results, an output modal for a failed action, the status text and the row flash. Backend calls
+block, so they run in Textual thread workers and hand results back with `call_from_thread`. Only the
+newest snapshot read is applied, one edit runs at a time (another one asked for meanwhile says
+"Another action is still running"), and every list highlight follows its account rather than its
 position.
 
 Like Claude Swap's app, a 3-second tick re-reads the snapshot and asks the shared usage store for
@@ -32,21 +34,22 @@ from typing import Any, Callable, Literal
 from textual import events
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical
 from textual.reactive import reactive
-from textual.screen import ModalScreen, Screen
+from textual.screen import Screen
 from textual.timer import Timer
-from textual.widgets import Button, Footer, ListView, Static
+from textual.widgets import Footer, ListView, Static
 
 from .. import settings, switcher
+from ..accounts_meta import org_tag_shown
 from ..backend import THEMES, Backend, BackendError, LoginRequest, Snapshot, Theme
-from ..format import age_text
-from ..model import Operation, Quota, Row, key
+from ..format import duration_text
+from ..model import Operation, Quota, Row, key, workspace_tag
 from .appearance import Background
 from .autoview import AutoScreen
 from .base import CodexScreen, Polling
+from .modals import ConfirmModal, OutputModal
 from .widgets import (DARK_THEME, EMPTY_HINT, LIGHT_THEME, LOADING_TEXT, AccountItem, AccountList, AccountsPanel,
-                      Choices, MenuItem, ModeRow, row_name, shown_quota)
+                      Choices, MenuItem, ModeRow, Plan, display_name, row_name, shown_quota)
 
 View = Literal["home", "switch", "watch", "auto", "add", "toggle", "remove", "theme"]
 VIEWS: tuple[View, ...] = ("home", "switch", "watch", "auto", "add", "toggle", "remove", "theme")
@@ -66,6 +69,12 @@ BACK = "← back"
 # Claude Swap's POLL_INTERVAL_S. The usage store paces requests (at most one per account per three
 # minutes, slower when idle), so a tick usually reads the store without a request.
 TICK_SECONDS = 3.0
+# Claude Swap's status text: the snapshot's age stays hidden while polling is healthy and shows as
+# "snapshot 2m ago" from SNAPSHOT_AGE_NOTE_S; a usage pass that has run a whole tick
+# (REFRESHING_NOTE_S, its POLL_INTERVAL_S) shows as "refreshing 4s". Recomputed every STATUS_SECONDS.
+SNAPSHOT_AGE_NOTE_S = 60.0
+REFRESHING_NOTE_S = TICK_SECONDS
+STATUS_SECONDS = 1.0
 # Rows the dashboard keeps beside the accounts panel so the whole main menu stays on screen: the badge
 # row with its margin (2), the menu title with its margin (2), the menu's top padding (1), the eight
 # entries and the footer (1). The panel keeps at least its padding, border, the card and a count line.
@@ -74,6 +83,11 @@ PANEL_MIN_ROWS = 3 + 3 + 1
 CHANGE_NOTICES = {"auto": "Automatic selection is on.", "remove": "Saved account removed. Its chats are still in Codex.",
                   "enable": "Account enabled.", "disable": "Account disabled."}
 CHANGE_FAILED = "Could not save the account change."
+# Claude Swap's _start_action refusal while another action runs.
+BUSY = "Another action is still running"
+# Claude Swap's action labels, which title a failure's output modal ("<label> — failed").
+BEST_LABEL = "Switch (best)"
+REMOVE_TEXT = "Remove account {slot} ({email} {tag})?\n\nIts saved login is deleted. Its chats stay in Codex."
 UNREADABLE = "Saved accounts could not be read. Check the Codex account store."
 USAGE_FAILED = "Usage refresh unavailable. Cached readings are still shown."
 THEME_FAILED = "Could not save the theme."
@@ -89,17 +103,23 @@ TERMINATE_SIGNALS = ("SIGHUP", "SIGTERM")
 _logger = logging.getLogger("codex-swap")
 
 
+def _clock() -> float:
+    """Wall-clock seconds for the status text (a seam for tests)."""
+    return time.time()
+
+
 class DashboardScreen(CodexScreen):
     """The accounts panel over the menu. The arrows drive the menu; submenus nest with breadcrumbs."""
 
     POLL = "usage"
+    # Claude Swap 1.2.0's dashboard keys: q quits from anywhere on the dashboard, submenus included
+    # (through the app's quit, which waits for an auto-switch engine's hand-back); Escape and ← go
+    # back a level without a footer hint.
     BINDINGS = [
         Binding("s", "app.open('switch')", "Switch accounts"),
         Binding("w", "app.open('watch')", "Watch"),
-        Binding("escape", "menu_back", "Back"),
-        # q goes back in a submenu and quits only at the root (check_action picks one).
-        Binding("left,q", "menu_back", "Back", show=False),
-        Binding("q", "quit_app", "Quit"),
+        Binding("escape,left", "menu_back", "Back", show=False),
+        Binding("q", "app.quit", "Quit"),
         Binding("g", "app.open('auto')", "Auto view", show=False),
         Binding("f", "app.refresh_usage", "Refresh usage", show=False),
         Binding("j", "cursor_down", show=False),
@@ -149,7 +169,9 @@ class DashboardScreen(CodexScreen):
         crumbs = " › ".join(CRUMBS[view] for view in self._stack)
         self.query_one("#menu-title", Static).update(crumbs + self.codex.saving_note)
 
-    def _entries(self) -> list[tuple[str, str, object]]:
+    def _entries(self) -> list[tuple[str | tuple[str, str], str, object]]:
+        """The current menu's rows. An account row is (name, tail): a narrow terminal shortens the
+        name and keeps the tail, such as "   → disable", whole."""
         app, view = self.codex, self.view
         if view == "home":
             return [(label, "menu", target) for label, target in ROOT_MENU]
@@ -158,17 +180,23 @@ class DashboardScreen(CodexScreen):
             # Built once the accounts are read: a placeholder "← back" would otherwise keep the cursor
             # when the real entries arrive, instead of starting on the first account.
             return []
+        entries: list[tuple[str | tuple[str, str], str, object]]
         if view == "add":
-            entries: list[tuple[str, str, object]] = [("Add new account", "add", None)]
-            entries += [(f"Sign in again · {row.label}", "add", row) for row in rows]
+            entries = [("Add new account", "add", None)]
+            # Codex-only (browser sign-in), with the workspace tag under ui.orgTag like every account view.
+            entries += [(f"Sign in again · #{row.slot} {display_name(row)}"
+                         + (f" {workspace_tag(row.workspace)}" if app.tag_shown(row) else ""), "add", row) for row in rows]
         elif view == "toggle":
-            entries = [(f"{row_name(row)}{'' if row.enabled else '  (disabled)'}"
-                        f"   → {'disable' if row.enabled else 'enable'}", "toggle", row) for row in rows]
+            # Claude Swap's disable entries, with the workspace tag under ui.orgTag (Codex: an email
+            # can name several workspaces).
+            entries = [((row_name(row, app.tag_shown(row)),
+                         f"{'' if row.enabled else '  (disabled)'}   → {'disable' if row.enabled else 'enable'}"),
+                        "toggle", row) for row in rows]
         elif view == "remove":
-            entries = [(row_name(row), "remove", row) for row in rows]
+            entries = [(row_name(row, app.tag_shown(row)), "remove", row) for row in rows]
         else:
-            entries = [(f"{'●' if theme == app.theme_choice else ' '} {theme.lower()}", "theme", theme)
-                       for theme in THEMES]
+            # Claude Swap's theme entries: dark, light and auto, the saved one marked.
+            entries = [(f"{'●' if theme == app.theme_choice else ' '} {theme}", "theme", theme) for theme in THEMES]
         return [*entries, (BACK, "back", None)]
 
     async def _render_menu(self, index: int | None = None) -> None:
@@ -236,7 +264,7 @@ class DashboardScreen(CodexScreen):
             # Back to the root once saved, as in Claude Swap; a failure stays here to choose again.
             app.change("disable" if target.enabled else "enable", target, on_done=self._back)
         elif item.kind == "remove":
-            app.push_screen(RemoveConfirm(target), partial(self._confirmed, target))
+            app.push_screen(remove_confirmation(target), partial(self._confirmed, target))
         elif item.kind == "theme":
             app.choose_theme(target)
             await self._back()
@@ -244,16 +272,6 @@ class DashboardScreen(CodexScreen):
     def _confirmed(self, row: Row, confirmed: bool | None) -> None:
         if confirmed:
             self.codex.change("remove", row, on_done=self.back_to_root)
-
-    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
-        if action == "quit_app":
-            return len(self._stack) == 1
-        if action == "menu_back":
-            return len(self._stack) > 1
-        return True
-
-    def action_quit_app(self) -> None:
-        self.codex.quit_app()
 
     async def action_menu_back(self) -> None:
         await self._back()
@@ -269,17 +287,33 @@ def _list_note(app: CodexSwapApp) -> str:
     return LOADING_TEXT if app.loading else "" if app.accounts else EMPTY_HINT
 
 
+def action_label(action: Operation, row: Row | None) -> str:
+    """Claude Swap's label for an account action ("Switch to account 2", "Disable account 3")."""
+    slot = row.slot if row is not None else "?"
+    return {"switch": f"Switch to account {slot}", "enable": f"Enable account {slot}",
+            "disable": f"Disable account {slot}", "remove": f"Remove account {slot}"}.get(action, "Automatic selection")
+
+
+def remove_confirmation(row: Row) -> ConfirmModal:
+    """Claude Swap's remove confirmation (Remove first and focused, y confirms, n or Escape cancels),
+    naming the exact account and workspace, with Codex's wording: the saved login goes, the chats stay."""
+    return ConfirmModal(REMOVE_TEXT.format(slot=row.slot, email=row.email, tag=workspace_tag(row.workspace)),
+                        title="Remove account", yes_label="Remove")
+
+
 class SwitchScreen(CodexScreen):
-    """Every account full-size; Enter pins the highlighted one and returns to the dashboard."""
+    """Every account full-size; Enter (or a click) pins the highlighted one and leaves at once, as in
+    Claude Swap: the result arrives as a toast on the dashboard."""
 
     POLL = "usage"
     view = "switch"
     BINDINGS = [
-        # Priority, so the footer shows it; the list's own Enter would otherwise take it.
-        Binding("enter", "choose", "Switch", priority=True),
+        # Priority, so the footer shows it; the list's own Enter would otherwise take it. It delegates
+        # back to the list's cursor, so Enter and a click take the same path.
+        Binding("enter", "select_highlighted", "Switch", priority=True),
         # Claude Swap's Best pick: the best strategy's choice, pinned as a manual switch.
         Binding("b", "app.switch_best", "Best pick"),
-        Binding("escape,q", "back", "Back"),
+        Binding("escape,q,s", "back", "Back"),
         Binding("j", "cursor_down", show=False),
         Binding("k", "cursor_up", show=False),
     ]
@@ -301,16 +335,15 @@ class SwitchScreen(CodexScreen):
         note = self.query_one("#list-note", Static)
         note.update(_list_note(app))
         note.display = bool(_list_note(app))
-        await self.query_one(AccountList).show(app.accounts, armed=True, home=app.selected_key)
+        await self.query_one(AccountList).show(app.accounts, armed=True, home=app.selected_key,
+                                               stamps=app.reading_stamps())
 
-    def action_choose(self) -> None:
-        item = self.query_one(AccountList).highlighted_child
-        if isinstance(item, AccountItem):
-            # Leave only once the pin is saved; a failure keeps the list here to choose again.
-            self.codex.change("switch", item.row, on_done=self._switched)
+    def action_select_highlighted(self) -> None:
+        self.query_one(AccountList).action_select_cursor()
 
-    def _switched(self) -> None:
-        if self.app.screen is self:
+    def on_list_view_selected(self, event: ListView.Selected) -> None:
+        if isinstance(event.item, AccountItem) and self.app.screen is self:
+            self.codex.change("switch", event.item.row)
             self.app.pop_screen()
 
     def action_back(self) -> None:
@@ -332,10 +365,11 @@ class WatchScreen(CodexScreen):
 
     POLL = "usage"
     AUTO_FOCUS = ""  # Monitor mode has no cursor, so nothing takes focus.
+    WATCH_TITLE = "watching all accounts"
     SELECT_TITLE = "switch to which account? · enter confirm · esc cancel"
     BINDINGS = [
         Binding("s", "toggle_select", "Switch"),
-        Binding("enter", "choose", "Confirm", priority=True),
+        Binding("enter", "select_highlighted", "Confirm", priority=True),
         Binding("f", "app.refresh_usage", "Refresh", show=False),
         Binding("escape,q", "back", "Back"),
         Binding("down,j", "nav_down", show=False),
@@ -356,8 +390,6 @@ class WatchScreen(CodexScreen):
 
     def on_mount(self) -> None:
         self.watch(self.app, "revision", self._redraw)
-        # Keep "updated 1m ago" current between refreshes.
-        self.set_interval(15, self._update_title)
         self.codex.reload()
 
     async def _redraw(self, _revision: int = 0) -> None:
@@ -366,25 +398,21 @@ class WatchScreen(CodexScreen):
         note = self.query_one("#list-note", Static)
         note.update(_list_note(app))
         note.display = bool(_list_note(app))
-        await self.query_one(AccountList).show(app.accounts, armed=self.selecting, home=app.selected_key)
+        await self.query_one(AccountList).show(app.accounts, armed=self.selecting, home=app.selected_key,
+                                               stamps=app.reading_stamps())
 
     def _update_title(self) -> None:
+        """Claude Swap's title: "watching all accounts", then the app's status text when there is any
+        ("snapshot 2m ago", "refreshing 4s")."""
         app = self.codex
         if self.selecting:
             title = self.SELECT_TITLE
         else:
-            count = len(app.accounts)
-            # No count until the accounts are read, rather than a misleading "watching 0 accounts".
-            parts = ["watching accounts" if app.loading else f"watching {count} account{'' if count == 1 else 's'}"]
-            if app.usage_at is not None:
-                parts.append(f"updated {age_text(app.usage_at * 1000)}")
-            if app.checking:
-                parts.append("checking usage…")
-            title = " · ".join(parts)
+            title = f"{self.WATCH_TITLE} · {app.refresh_status}" if app.refresh_status else self.WATCH_TITLE
         self.query_one("#list-title", Static).update(title + app.saving_note)
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
-        if action == "choose" and not self.selecting:
+        if action == "select_highlighted" and not self.selecting:
             return False  # Hidden and inert until selection is armed.
         return True
 
@@ -405,11 +433,16 @@ class WatchScreen(CodexScreen):
     def action_toggle_select(self) -> None:
         self._set_selecting(not self.selecting)
 
-    def action_choose(self) -> None:
-        item = self.query_one(AccountList).highlighted_child
-        if self.selecting and isinstance(item, AccountItem):
+    def action_select_highlighted(self) -> None:
+        if self.selecting:
+            self.query_one(AccountList).action_select_cursor()
+
+    def on_list_view_selected(self, event: ListView.Selected) -> None:
+        if not self.selecting:
+            return  # A stray click while only watching.
+        if isinstance(event.item, AccountItem):
             self._set_selecting(False)  # Stay here and keep watching.
-            self.codex.change("switch", item.row)
+            self.codex.change("switch", event.item.row)
 
     def action_back(self) -> None:
         if self.selecting:
@@ -430,41 +463,6 @@ class WatchScreen(CodexScreen):
             listview.action_cursor_up()
         else:
             listview.scroll_up(animate=False)
-
-
-class RemoveConfirm(ModalScreen[bool]):
-    """Confirms a removal with the exact label and workspace. Cancel has focus first."""
-
-    AUTO_FOCUS = "#cancel"
-    view = "confirm"
-    BINDINGS = [
-        Binding("y", "confirm", show=False),
-        Binding("n,escape,q", "cancel", show=False),
-        Binding("left", "app.focus_previous", show=False),
-        Binding("right", "app.focus_next", show=False),
-    ]
-
-    def __init__(self, row: Row) -> None:
-        super().__init__()
-        self.row = row
-
-    def compose(self) -> ComposeResult:
-        with Vertical(classes="modal-box"):
-            yield Static(f"Remove {self.row.label}?", classes="modal-title", markup=False)
-            yield Static("Its chats stay in Codex.", classes="modal-body", markup=False)
-            with Horizontal(classes="modal-buttons"):
-                yield Button("Cancel", id="cancel")
-                yield Button("Remove", id="remove")
-            yield Static("← → · enter  ·  y remove  ·  n / esc cancel", classes="modal-hint", markup=False)
-
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        self.dismiss(event.button.id == "remove")
-
-    def action_confirm(self) -> None:
-        self.dismiss(True)
-
-    def action_cancel(self) -> None:
-        self.dismiss(False)
 
 
 SCREEN_TYPES: dict[str, type[CodexScreen]] = {"switch": SwitchScreen, "watch": WatchScreen, "auto": AutoScreen}
@@ -501,14 +499,20 @@ class CodexSwapApp(App[LoginRequest]):
         self.initial_view: View = initial_view
         self.notice = notice
         self.background = background
-        self.theme_choice: Theme = theme if theme in THEMES else "System"
+        self.theme_choice: Theme = theme if theme in THEMES else "auto"
         self._theme_settled = theme in THEMES
         self.snapshot: Snapshot | None = None
         self.live_quotas: dict[str, Quota] = {}
         self.loading = True
-        self.checking = False
         self.busy = False
-        self.usage_at: float | None = None
+        # Claude Swap's status text (Watch's title): when the last snapshot was read, and when the
+        # running usage pass started.
+        self.refresh_status = ""
+        self._snapshot_at: float | None = None
+        self._pass_started_at: float | None = None
+        # Whether a usage pass has been applied yet: the first readings to arrive are the list's
+        # starting point, not an update, so they never flash.
+        self._usage_seen = False
         self._generation = 0
         self._read_failing = False
         self._usage_failing = False
@@ -529,6 +533,11 @@ class CodexSwapApp(App[LoginRequest]):
             self.weekly_threshold_pct: float | None = loaded.weekly_threshold
         except Exception:  # noqa: BLE001 - the tick is cosmetic
             self.threshold_pct, self.weekly_threshold_pct = None, None
+        # ui.orgTag, read once at startup as Claude Swap's app does: when rows draw the workspace tag.
+        try:
+            self.org_tag = settings.load_ui_settings().org_tag
+        except Exception:  # noqa: BLE001 - the tag is cosmetic
+            self.org_tag = "auto"
         # Auto-switch engines started by an Auto-switch view and not finished yet, and those of
         # them already stopping (their hand-back running in a worker). Changed on the UI thread only.
         self._engines: list[Any] = []
@@ -552,6 +561,7 @@ class CodexSwapApp(App[LoginRequest]):
         if not self._theme_settled:
             self.run_worker(self._load_theme, thread=True)
         self.reload()
+        self.set_interval(STATUS_SECONDS, self._update_refresh_status)
         # Polling starts only now, from the screen on top, so `coswap auto` never begins a usage
         # cycle for the dashboard underneath it.
         self._mounted = True
@@ -562,10 +572,10 @@ class CodexSwapApp(App[LoginRequest]):
         self._restore_signal_handlers()
 
     async def on_event(self, event: events.Event) -> None:
-        # Input is ignored while an edit saves; Ctrl+C still quits and Ctrl+T still changes the theme.
-        # While a quit waits for an engine's hand-back, only Ctrl+C (leave at once) gets through.
-        if isinstance(event, events.Key) and ((self.busy and event.key not in ("ctrl+c", "ctrl+t"))
-                                              or (self._quitting and event.key != "ctrl+c")):
+        # While a quit waits for an engine's hand-back, only Ctrl+C (leave at once) gets through: no
+        # other key and no mouse event (a click on a row, a button or a footer key acts like a key).
+        if self._quitting and ((isinstance(event, events.Key) and event.key != "ctrl+c")
+                               or isinstance(event, events.MouseEvent)):
             return
         await super().on_event(event)
 
@@ -573,7 +583,8 @@ class CodexSwapApp(App[LoginRequest]):
 
     @property
     def view(self) -> str:
-        """The current screen or dashboard menu ("home", "add", …, "switch", "watch", "auto", "confirm")."""
+        """The current screen or dashboard menu ("home", "add", …, "switch", "watch", "auto", "confirm",
+        "output")."""
         return getattr(self.screen, "view", "") or "home"
 
     @property
@@ -593,6 +604,35 @@ class CodexSwapApp(App[LoginRequest]):
         """The reading a card shows: live usage merged over the cached quota."""
         cached = self.snapshot.quotas.get(key(row.ref)) if self.snapshot is not None else None
         return shown_quota(self.live_quotas.get(key(row.ref)), cached)
+
+    def plan(self, row: Row) -> Plan | None:
+        """The plan the stored reading named and when that reading was fetched, as `coswap list` shows
+        it (codex-multi-auth's cached quota names no plan; Backend.usage keeps the stored one)."""
+        stored = self.live_quotas.get(key(row.ref))
+        if stored is None or not stored.plan_type:
+            return None
+        return stored.plan_type, (stored.plan_at if stored.plan_at is not None else stored.observed_at) / 1000
+
+    def reading_stamps(self) -> dict[str, float | None] | None:
+        """Each account's shown reading time, by model.key: what the row flash compares. None until the
+        first usage pass has been applied."""
+        if not self._usage_seen:
+            return None
+        stamps: dict[str, float | None] = {}
+        for row in self.accounts:
+            quota = self.quota(row)
+            stamps[key(row.ref)] = quota.observed_at if quota is not None else None
+        return stamps
+
+    def tag_shown(self, row: Row) -> bool:
+        """Whether ``ui.orgTag`` draws ``row``'s workspace tag in any dashboard view (Claude Swap's
+        app.tag_shown): on always, off never, auto only when another saved account has its email."""
+        return org_tag_shown(self.org_tag, row.email, [other.email for other in self.accounts])
+
+    def account_name(self, row: Row) -> str:
+        """A toast's name for an account: its email, with the workspace tag when ``ui.orgTag`` shows
+        it (an email can name several workspaces)."""
+        return row.email + (f" {workspace_tag(row.workspace)}" if self.tag_shown(row) else "")
 
     def _touch(self) -> None:
         self.revision += 1
@@ -630,7 +670,10 @@ class CodexSwapApp(App[LoginRequest]):
         self.quit_app()
 
     def sign_in(self, row: Row | None) -> None:
-        """Leave so the CLI can run browser sign-in in the plain terminal, then relaunch the dashboard."""
+        """Leave so the CLI can run browser sign-in in the plain terminal, then relaunch the dashboard.
+        Like Claude Swap's add actions, refused while another action runs."""
+        if self._refuse_while_busy():
+            return
         self.quit_app(LoginRequest(row.ref if row is not None else None))
 
     # Auto-switch engines (the Auto-switch view's thread worker)
@@ -738,7 +781,7 @@ class CodexSwapApp(App[LoginRequest]):
     def action_switch_best(self) -> None:
         """Claude Swap's Best pick: the best strategy's choice (raw headroom, strictly better than the
         current account, earliest slot on ties), applied as a manual switch with its notice."""
-        if self.busy:
+        if self._refuse_while_busy():
             return
         self.busy = True
         self._touch()
@@ -749,15 +792,15 @@ class CodexSwapApp(App[LoginRequest]):
         try:
             target, message = switcher.best_pick(self.backend)
         except BackendError as error:
-            self._call(self._change_failed, str(error))
+            self._call(self._change_failed, BEST_LABEL, str(error))
             return
         except Exception:  # noqa: BLE001 - raw system or upstream details never reach the screen
-            self._call(self._change_failed, CHANGE_FAILED)
+            self._call(self._change_failed, BEST_LABEL, CHANGE_FAILED)
             return
         if target is None:
             self._call(self._no_switch, message)
         else:
-            self._apply_change("switch", target, None, ())
+            self._apply_change("switch", target, None, (), label=BEST_LABEL)
 
     def _no_switch(self, message: str) -> None:
         self.busy = False
@@ -803,51 +846,68 @@ class CodexSwapApp(App[LoginRequest]):
         else:
             self._read_failing = False
             self.snapshot = snapshot
+            self._snapshot_at = _clock()
         self.loading = False
+        self._update_refresh_status()
         self._touch()
 
     # Edits
 
-    def change(self, action: Operation, row: Row | None, on_done: Callable[[], Any] | None = None) -> None:
-        """Apply one edit in a worker; input is ignored until it finishes. `on_done` runs after a success."""
+    def _refuse_while_busy(self) -> bool:
+        """Claude Swap's single-flight rule: while one action runs, another says so and does nothing."""
         if self.busy:
+            self.notify(BUSY, severity="warning", markup=False)
+        return self.busy
+
+    def change(self, action: Operation, row: Row | None, on_done: Callable[[], Any] | None = None) -> None:
+        """Apply one edit in a worker. While one runs, another is refused with a toast (BUSY), as in
+        Claude Swap. `on_done` runs after a success."""
+        if self._refuse_while_busy():
             return
         self.busy = True
         self._touch()
         self.run_worker(partial(self._apply_change, action, row, on_done, tuple(self._releasing)), thread=True)
 
     def _apply_change(self, action: Operation, row: Row | None, on_done: Callable[[], Any] | None,
-                      releasing: tuple[Any, ...]) -> None:
+                      releasing: tuple[Any, ...], *, label: str | None = None) -> None:
         # An engine that is still handing its pin back goes first, so this edit is never undone by it.
         _wait_for(releasing)
+        label = label or action_label(action, row)
         try:
             self.backend.change(action, row.ref if row is not None else None)
         except BackendError as error:  # Written for users.
-            self._call(self._change_failed, str(error))
+            self._call(self._change_failed, label, str(error))
         except Exception:  # Raw system or upstream details never reach the screen.
-            self._call(self._change_failed, CHANGE_FAILED)
+            self._call(self._change_failed, label, CHANGE_FAILED)
         else:
             self._read_snapshot()
             self._call(self._changed, action, row, on_done)
 
     def _changed(self, action: Operation, row: Row | None, on_done: Callable[[], Any] | None) -> None:
         self.busy = False
-        self.notify(f"Pinned {row.label}." if action == "switch" and row else CHANGE_NOTICES[action], markup=False)
+        if action == "switch" and row is not None:
+            # Claude Swap's switch toast.
+            self.notify(f"Switched to {self.account_name(row)}", title="Switch", markup=False)
+        else:
+            self.notify(CHANGE_NOTICES[action], markup=False)
         if on_done is not None:
             self.call_later(on_done)
         self._touch()
 
-    def _change_failed(self, message: str) -> None:
+    def _change_failed(self, label: str, message: str) -> None:
+        """Claude Swap's failed action: an output modal titled "<action> — failed" with the error, here
+        the backend's message written for users or a generic one."""
         self.busy = False
-        self.notify(message, severity="error", markup=False)
+        self.push_screen(OutputModal(f"{label} — failed", f"Error: {message}"))
         # Show the current entries so the user can choose again.
         self.reload()
         self._touch()
 
-    # Themes: System follows the terminal background probed before Textual started (dark when unknown).
+    # Themes: auto follows the terminal background probed before Textual started (dark when unknown).
 
     def _resolved_theme(self) -> str:
-        tone = (self.background or "dark") if self.theme_choice == "System" else self.theme_choice.lower()
+        """Claude Swap's _resolved_theme: dark or light as set; auto → the detected background → dark."""
+        tone = (self.background or "dark") if self.theme_choice == "auto" else self.theme_choice
         return f"codex-swap-{tone}"
 
     def _load_theme(self) -> None:
@@ -868,7 +928,7 @@ class CodexSwapApp(App[LoginRequest]):
         """Apply a theme at once and save it in a worker (no preview: what is chosen is saved)."""
         self.theme_choice, self._theme_settled = theme, True
         self.theme = self._resolved_theme()
-        self.notify(f"Theme: {theme.lower()}", markup=False)
+        self.notify(f"Theme: {theme}", markup=False)
         self._theme_generation += 1
         self.run_worker(partial(self._save_theme, theme, self._theme_generation), thread=True)
         self._touch()
@@ -887,6 +947,7 @@ class CodexSwapApp(App[LoginRequest]):
         self.notify(THEME_FAILED, severity="error", markup=False)
 
     def action_cycle_theme(self) -> None:
+        """Ctrl+T: Claude Swap's cycle, dark → light → auto → dark, each step saved."""
         self.choose_theme(THEMES[(THEMES.index(self.theme_choice) + 1) % len(THEMES)])
 
     # Polling: every TICK_SECONDS, the snapshot plus the usage store while the dashboard, Switch or Watch
@@ -915,9 +976,9 @@ class CodexSwapApp(App[LoginRequest]):
         self._poll_timer = None
         self._poll_mode = None
         self._force_next = False
-        if self.checking:
-            self.checking = False
-            self._touch()
+        if self._pass_started_at is not None:
+            self._pass_started_at = None
+            self._update_refresh_status()
 
     def action_refresh_usage(self) -> None:
         if self._poll_mode == "usage":
@@ -937,6 +998,7 @@ class CodexSwapApp(App[LoginRequest]):
                 force = False
             else:
                 force, self._force_next = force or self._force_next, False
+                self._pass_started_at = _clock()
             self._querying = True
             self.run_worker(partial(self._poll, cancel, force, store_only), thread=True)
             return
@@ -960,8 +1022,7 @@ class CodexSwapApp(App[LoginRequest]):
         try:
             self._read_snapshot()
             if not cancel.is_set():
-                found = self.backend.usage(cancel, force=force, store_only=store_only,
-                                           on_fetch=partial(self._call, self._set_checking, cancel))
+                found = self.backend.usage(cancel, force=force, store_only=store_only)
                 if not cancel.is_set():
                     self._call(self._merge_quotas, cancel, found)
         except Exception:
@@ -969,12 +1030,6 @@ class CodexSwapApp(App[LoginRequest]):
                 self._call(self._usage_failed, cancel)
         finally:
             self._call(self._polled, cancel)
-
-    def _set_checking(self, cancel: threading.Event) -> None:
-        """A request is going out (not merely a read of the store): Watch says "checking usage…"."""
-        if cancel is self._cancel:
-            self.checking = True
-            self._touch()
 
     def _merge_quotas(self, cancel: threading.Event, found: dict[str, Quota]) -> None:
         # A miss without any reading keeps the prior one, marked stale, instead of blanking it. (The store
@@ -985,7 +1040,7 @@ class CodexSwapApp(App[LoginRequest]):
         self.live_quotas = {id_: replace(old[id_], unavailable=True)
                             if quota.unavailable and not (quota.five_hour or quota.weekly) and id_ in old else quota
                             for id_, quota in found.items()}
-        self.usage_at = time.time()
+        self._usage_seen = True
         self._usage_failing = False
         self._touch()
 
@@ -998,5 +1053,24 @@ class CodexSwapApp(App[LoginRequest]):
     def _polled(self, cancel: threading.Event) -> None:
         if cancel is self._cancel:
             self._querying = False
-            self.checking = False
+            self._pass_started_at = None
+            self._update_refresh_status()
+            self._touch()
+
+    def _update_refresh_status(self) -> None:
+        """Claude Swap's status text: "snapshot 2m ago" once the shown snapshot is SNAPSHOT_AGE_NOTE_S
+        old (polling has stalled), "refreshing 4s" while a usage pass has run for a tick or more."""
+        parts: list[str] = []
+        now = _clock()
+        if self._snapshot_at is not None:
+            age = max(0.0, now - self._snapshot_at)
+            if age >= SNAPSHOT_AGE_NOTE_S:
+                parts.append(f"snapshot {duration_text(age)} ago")
+        if self._pass_started_at is not None:
+            elapsed = now - self._pass_started_at
+            if elapsed >= REFRESHING_NOTE_S:
+                parts.append(f"refreshing {duration_text(elapsed)}")
+        status = " · ".join(parts)
+        if status != self.refresh_status:
+            self.refresh_status = status
             self._touch()
