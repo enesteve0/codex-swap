@@ -427,8 +427,15 @@ process at once (Textual 8.2 handles only SIGTSTP and SIGCONT): the handler
 runs on the main thread, stops every engine and waits up to 30 seconds for the
 hand-back without needing the event loop, then asks the app to exit and
 starts a five-second watchdog in case a closed terminal stalls that exit.
-`tests/test_autoview.py` checks SIGHUP, SIGTERM and a closed pseudo-terminal
-against the real `coswap tui`.
+The 30 seconds can be shorter than the tick the engine is in: a live tick that
+is refreshing an expired account cannot stop in the middle of that refresh,
+and one refresh can block for over a minute (up to 35 seconds waiting for
+another process's refresh lease, then a 30-second token request). A signal
+during such a refresh ends the process through the watchdog before the
+hand-back, leaving the engine's owner record with a dead pid, and the next
+`coswap` command's dead-owner recovery hands the pin back (see "The
+auto-switch engine"). `tests/test_autoview.py` checks SIGHUP, SIGTERM and a closed
+pseudo-terminal against the real `coswap tui`.
 
 **Best pick** (`b` on Switch account) is `switcher.best_pick`: the snapshot,
 `Backend.switch_decisions` (the values `switch --strategy` compares) and
