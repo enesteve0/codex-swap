@@ -4,7 +4,8 @@ The verb table, help text and guards are ported from Claude Swap's cli.py (reali
 MIT): memorable verbs are rewritten into hidden flags for one main parser, and the verbs with
 positional arguments (`run`, `map`, `unmap`, `alias`, `threshold`, `priority`, `swap`, `move`,
 `config`) have their own parsers; `export`, `import` and `import-usage` run transfer.py, and
-`upgrade` (alias `update`) upgrade.py. Differences, for Codex Swap's contract: a usage error exits 1
+`upgrade` (alias `update`) upgrade.py, and `menubar` launch_agent.py (the menu bar app itself
+arrives in phase P8b). Differences, for Codex Swap's contract: a usage error exits 1
 (argparse exits 2), and in JSON mode it is printed as the error envelope; `auto` adds the
 Codex-only `auto status` and `auto on`; `--debug` is global, stripped before any `--`.
 
@@ -113,6 +114,7 @@ _SUBCOMMAND_FLAGS = {
     "remove": "--remove-account", "rm": "--remove-account", "disable": "--disable-account",
     "enable": "--enable-account", "export": "--export", "import": "--import", "import-usage": "--import-usage",
     "purge": "--purge", "upgrade": "--upgrade", "update": "--upgrade", "tui": "--tui", "watch": "--watch",
+    "menubar": "--menubar",
 }
 
 
@@ -166,6 +168,8 @@ Commands:
   %(prog)s import-usage <path>        adopt usage another machine read (list --json)
   %(prog)s tui                        interactive dashboard (also: bare %(prog)s)
   %(prog)s watch                      dashboard, opened on the live watch page
+  %(prog)s menubar                    macOS menu bar app, kept running by launchd
+  %(prog)s menubar --service-status   is it running? does it start at login?
   %(prog)s upgrade                    self-upgrade to latest
   %(prog)s purge                      remove all codex-swap data
 
@@ -209,11 +213,30 @@ def _main_parser() -> Parser:
                              "many seconds (0 lifts an earlier hold)")
     parser.add_argument("--yes", action="store_true",
                         help="Skip the confirmation prompt (use with 'add --slot', 'remove' or 'purge')")
+    # `coswap menubar` runs the menu bar as a launchd service (launch_agent.py); these pick another
+    # operation on that service, so at most one applies.
+    service = parser.add_mutually_exclusive_group()
+    service.add_argument("--install-service", action="store_true",
+                         help="With 'menubar': register the menu bar to start at login and (re)start it now; plain "
+                              "'coswap menubar' does this on first use (macOS)")
+    service.add_argument("--uninstall-service", action="store_true",
+                         help="With 'menubar': stop the menu bar and remove its LaunchAgent (macOS)")
+    service.add_argument("--service-status", action="store_true",
+                         help="With 'menubar': report whether the menu bar service is installed, running and set to "
+                              "start at login")
+    service.add_argument("--foreground", action="store_true",
+                         help="With 'menubar': run the menu bar attached to this terminal instead of as the "
+                              "background service")
+    parser.add_argument("--auto-switch", dest="auto_switch", action="store_const", const=True, default=None,
+                        help="With 'menubar' or 'menubar --install-service': turn the menu bar's auto-switch on (it "
+                             "defaults to off)")
+    parser.add_argument("--no-auto-switch", dest="auto_switch", action="store_const", const=False,
+                        help="With 'menubar' or 'menubar --install-service': turn the menu bar's auto-switch off")
     group = parser.add_mutually_exclusive_group(required=False)
     group.add_argument("--add-account", metavar="NUM|EMAIL", nargs="?", const="", help=argparse.SUPPRESS)
     for flag in ("--remove-account", "--disable-account", "--enable-account", "--switch-to"):
         group.add_argument(flag, metavar="NUM|EMAIL", help=argparse.SUPPRESS)
-    for flag in ("--list", "--switch", "--status", "--purge", "--tui", "--watch", "--upgrade"):
+    for flag in ("--list", "--switch", "--status", "--purge", "--tui", "--watch", "--menubar", "--upgrade"):
         group.add_argument(flag, action="store_true", help=argparse.SUPPRESS)
     group.add_argument("--export", metavar="PATH", help=argparse.SUPPRESS)
     group.add_argument("--import", dest="import_", metavar="PATH", help=argparse.SUPPRESS)
@@ -224,7 +247,8 @@ def _main_parser() -> Parser:
 def _guards(parser: Parser, args: argparse.Namespace) -> None:
     """Claude Swap's modifier checks, in its order."""
     if not (args.add_account is not None or args.list or args.switch or args.status or args.purge or args.tui
-            or args.watch or args.upgrade or args.remove_account is not None or args.disable_account is not None
+            or args.watch or args.menubar or args.upgrade or args.remove_account is not None
+            or args.disable_account is not None
             or args.enable_account is not None or args.switch_to is not None or args.export is not None
             or args.import_ is not None or args.import_usage is not None):
         parser.error(f"no command given — try '{prog_name()} help'")
@@ -254,6 +278,12 @@ def _guards(parser: Parser, args: argparse.Namespace) -> None:
         parser.error("--hold can only be used with 'import-usage'")
     if args.hold is not None and not (math.isfinite(args.hold) and args.hold >= 0):
         parser.error("--hold must be a non-negative number of seconds")
+    if (args.install_service or args.uninstall_service or args.service_status or args.foreground) and not args.menubar:
+        parser.error("--install-service, --uninstall-service, --service-status and --foreground can only be used "
+                     "with 'menubar'")
+    if args.auto_switch is not None and (not args.menubar or args.uninstall_service or args.service_status
+                                         or args.foreground):
+        parser.error("--auto-switch/--no-auto-switch can only be used with 'menubar' or 'menubar --install-service'")
     if args.yes and not (args.add_account is not None or args.remove_account or args.purge):
         parser.error("--yes can only be used with 'add', 'remove' or 'purge'")
 
@@ -712,6 +742,269 @@ def _run_auto_engine(args: argparse.Namespace) -> int:
     return code
 
 
+# The menu bar (Claude Swap's _menubar_* helpers in cli.py; the service itself is launch_agent.py)
+
+
+def _menubar_settings_path() -> Path:
+    from . import data_paths
+    return data_paths.menubar_settings_path()
+
+
+def _set_menubar_auto_switch(enabled: bool) -> bool:
+    """Set the menu bar's auto-switch toggle and return its previous value."""
+    from .menubar import MenuBarSettings
+    path = _menubar_settings_path()
+    settings = MenuBarSettings.load(path)
+    previous = settings.auto_switch_enabled
+    settings.auto_switch_enabled = enabled
+    settings.save(path)
+    return previous
+
+
+def _print_menubar_auto_switch(*, suggest_flag: bool) -> None:
+    """Say whether the menu bar will switch accounts or only show usage.
+
+    The toggle defaults to off and lives only in the menu, so a service installed from a terminal
+    can run for weeks as a display while its owner believes it is switching (it only shows when an
+    account hits its limit).
+    """
+    from .menubar import MenuBarSettings
+    if MenuBarSettings.load(_menubar_settings_path()).auto_switch_enabled:
+        print("  auto-switch: on")
+        return
+    hint = ("turn it on from the menu, or re-run with --auto-switch" if suggest_flag
+            else f"turn it on from the menu, or run `{prog_name()} menubar --auto-switch`")
+    printer.warning(f"  auto-switch: off -- the menu bar shows usage but will not switch accounts; {hint}",
+                    file=sys.stderr)
+
+
+def _rumps_installed() -> bool:
+    import importlib.util
+    return importlib.util.find_spec("rumps") is not None
+
+
+def _menubar_extra_missing() -> str | None:
+    """Why the menu bar cannot run here: the optional extra is not installed.
+
+    Checked before anything touches launchd. A worker that exits on ``import rumps`` would give
+    launchd a service that crash-loops at every login, which is strictly worse than the import error
+    a foreground run shows. Codex Swap installs from a checkout, so the remedies run there.
+    """
+    if _rumps_installed():
+        return None
+    from .upgrade import _detect_install_method
+    method = _detect_install_method()
+    if method == "uv":
+        remedy = "uv tool install --force --reinstall '.[menubar]'"
+    elif method == "pipx":
+        remedy = "pipx install --force '.[menubar]'"
+    else:
+        remedy = "pip install '.[menubar]'"
+    return f"The menu bar needs the 'menubar' extra. Install it from your codex-swap checkout with: {remedy}"
+
+
+def _menubar_app_missing() -> None:
+    """P8a only (remove with P8b): the menu bar app is not built yet, so `menubar` and
+    `--install-service` stop here, before launchd is asked anything and before the toggle is saved:
+    no build of this branch may hand launchd a worker that fails at every login."""
+    from . import menubar
+    if not menubar.APP_READY:
+        raise BackendError(menubar.APP_NOT_BUILT)
+
+
+def _menubar_foreground(backend: Any, service_pid: int | None, *, worker: bool) -> int:
+    """Run the menu bar in this process: launchd's job, or ``--foreground`` from a shell.
+
+    A second instance beside the service would draw a second icon over the same accounts, so a shell
+    run refuses while the service has a pid. launchd's own job is that pid, which is what ``worker``
+    says.
+    """
+    if not worker and service_pid is not None:
+        printer.error(f"The menu bar is already running as a service (pid {service_pid}). Quit it from the menu, or "
+                      f"run '{prog_name()} menubar --uninstall-service', before running it in the foreground.")
+        return 1
+    # menubar is import-safe without the extra; a missing rumps surfaces from run() as a BackendError
+    # with the install hint (P8b).
+    from .menubar import run as menubar_run
+    return menubar_run(backend)
+
+
+def _menubar_start(args: argparse.Namespace) -> int:
+    """Handle plain ``coswap menubar``: make the service run, say what happened, return.
+
+    First setup registers the menu bar at login and says so, since a command that quietly arranged
+    to run at every login would be a surprise. Later runs only make sure the service is up: a quit
+    job is kickstarted, a plist pinning an old program is repaired, a running one is left alone and
+    reported.
+    """
+    from . import launch_agent
+    from .menubar import framework_build_warning
+    from .printer import dimmed
+    missing = _menubar_extra_missing()
+    if missing:
+        printer.error(missing)
+        return 1
+    unsupported = framework_build_warning()
+    # Before ensure(): the menu bar reads its toggle once at launch, so a changed value needs the
+    # write first and a running service restarted.
+    previous = None
+    if args.auto_switch is not None:
+        previous = _set_menubar_auto_switch(args.auto_switch)
+    toggled = previous is not None and previous != args.auto_switch
+    try:
+        result = launch_agent.ensure(restart=toggled)
+    except BaseException:
+        # Don't leave the toggle changed with no service behind it.
+        if toggled:
+            _set_menubar_auto_switch(previous)  # type: ignore[arg-type]
+        raise
+
+    prog = prog_name()
+    pid = f" (pid {result['pid']})" if result["pid"] else ""
+    action = result["action"]
+    if action == "already-running":
+        print(f"Menu bar is already running{pid}.")
+    elif action == "first-setup":
+        print(f"Menu bar started{pid}.")
+        print(dimmed("  It keeps running after you close this terminal and starts at login. Settings \u2192 Start at "
+                     f"login in the menu turns that off; {prog} menubar --uninstall-service removes it."))
+        print(f"  plist: {result['plist']}")
+        print(f"  logs:  {result['stderr_log']}")
+    elif action == "restarted":
+        why = "to apply the auto-switch setting" if toggled else "so the service runs the current build"
+        print(f"Menu bar restarted{pid} {why}.")
+    else:
+        print(f"Menu bar started{pid}.")
+        if not result["start_at_login"]:
+            print(dimmed("  Start at login is off, so this lasts until you log out."))
+    if result["switched_off"]:
+        # macOS allowed this start; the switch only governs the start at login.
+        printer.warning(f"  Switched off under {launch_agent.SYSTEM_SETTINGS_HINT}: it runs now because you asked, but "
+                        "macOS will not start it at login until you turn that back on.", file=sys.stderr)
+    _print_menubar_auto_switch(suggest_flag=True)
+    if unsupported:
+        # Said here too, not only at launch: the service survives reboots and shows nothing, which is
+        # the worst version of the bug.
+        printer.warning(unsupported, file=sys.stderr)
+    return 0
+
+
+def _menubar_service(args: argparse.Namespace) -> int:
+    """Handle ``menubar --install-service|--uninstall-service|--service-status``."""
+    from . import launch_agent
+    from .printer import dimmed
+    prog = prog_name()
+
+    if args.install_service:
+        _menubar_app_missing()  # P8a: remove with P8b.
+        # Installing a service for a menu bar that this interpreter cannot draw is the worst version
+        # of the bug: it survives reboots and shows nothing. Say so here too, not only when the menu
+        # bar is launched.
+        from .menubar import framework_build_warning
+        missing = _menubar_extra_missing()
+        if missing:
+            printer.error(missing)
+            return 1
+        unsupported = framework_build_warning()
+        # Before install(): it restarts a running service, and the menu bar reads its toggle once at
+        # launch.
+        previous = None
+        if args.auto_switch is not None:
+            previous = _set_menubar_auto_switch(args.auto_switch)
+        try:
+            result = launch_agent.install()
+        except BaseException:
+            # Don't leave the toggle changed with no service behind it.
+            if previous is not None and previous != args.auto_switch:
+                _set_menubar_auto_switch(previous)
+            raise
+        print(f"Menu bar service installed ({result['label']}).")
+        print(f"  plist: {result['plist']}")
+        print(f"  logs:  {result['stderr_log']}")
+        _print_menubar_auto_switch(suggest_flag=True)
+        for key, old, new in result["profile_changes"]:
+            printer.warning(f"  now follows {key}={new or '(unset)'} (was {old or '(unset)'}); the service manages "
+                            "that profile from now on", file=sys.stderr)
+        print(dimmed(f"It starts at login from now on; plain `{prog} menubar` is enough to start it again. Re-run "
+                     f"this after a {prog} upgrade to point launchd at the new build."))
+        if unsupported:
+            # The hint printed above is about upgrades. A reinstall does not restart the service that
+            # is already running, so say that here.
+            printer.warning(unsupported + f"\n  Then run: {prog} menubar --install-service", file=sys.stderr)
+        return 0
+
+    if args.uninstall_service:
+        result = launch_agent.uninstall()
+        if result["was_loaded"] or result["removed"]:
+            print("Menu bar service removed.")
+            for path in result["removed"]:
+                print(dimmed(f"  removed {path}"))
+            if result["cleared_override"]:
+                print(dimmed("  cleared its switch under Login Items & Extensions"))
+        else:
+            print("Menu bar service was not installed.")
+        if result["bundle_error"]:
+            printer.warning(f"  the wrapper app could not be removed: {result['bundle_error']}", file=sys.stderr)
+        return 0
+
+    result = launch_agent.status()
+    if not result["configured"] and not result["loaded"]:
+        print("Menu bar service is not installed.")
+        print(dimmed(f"Start it with: {prog} menubar"))
+        return 0
+    state = result["state"] or ("loaded" if result["loaded"] else "stopped")
+    pid = f" (pid {result['pid']})" if result["pid"] else ""
+    print(f"Menu bar service: {state}{pid}")
+    print(f"  starts at login: {'yes' if result['start_at_login'] else 'no'}")
+    plist = result["plist"] if result["start_at_login"] else result["session_plist"]
+    print(f"  plist: {plist or result['plist']}")
+    if result["running_build"]:
+        print(f"  build: {result['running_build']}")
+    if result["stale_build"]:
+        printer.warning(f"  installed build is {result['installed_build']}; plain `{prog} menubar` restarts it onto "
+                        "that", file=sys.stderr)
+    _print_menubar_auto_switch(suggest_flag=False)
+    if result["switched_off"]:
+        printer.warning(f"  switched off under {launch_agent.SYSTEM_SETTINGS_HINT}; macOS will not start it at login "
+                        "until you turn that back on", file=sys.stderr)
+    if not result["configured"]:
+        print(dimmed("launchd still has it loaded, but the plist is gone."))
+    return 0
+
+
+def _menubar_command(args: argparse.Namespace, backend: Any) -> int:
+    """`menubar` (Claude Swap's dispatch): refused off macOS; the service flags; launchd's own worker
+    (recognised by pid) and --foreground run the menu bar here; everything else asks launchd to run
+    it and returns."""
+    if sys.platform != "darwin":
+        printer.error("The menu bar is only available on macOS.")
+        return 1
+    if args.install_service or args.uninstall_service or args.service_status:
+        return _menubar_service(args)
+    from . import launch_agent
+    if not args.foreground:
+        _menubar_app_missing()  # P8a: remove with P8b.
+    service_pid = launch_agent.service_pid()
+    worker = service_pid is not None and service_pid == os.getpid()
+    if args.foreground or worker:
+        return _menubar_foreground(backend, service_pid, worker=worker)
+    return _menubar_start(args)
+
+
+def _remove_menubar_after_purge() -> None:
+    """Claude Swap's purge also removes the menu bar's LaunchAgent, wrapper app and logs, which live
+    outside the data root ("all traces" means them too). Only after a purge that went ahead: a
+    refused or cancelled purge leaves the menu bar alone."""
+    from . import data_paths, launch_agent
+    try:
+        gone = launch_agent.uninstall(data_dir=data_paths.data_root())
+    except BackendError as error:
+        printer.warning(f"Menu bar service not removed: {error}", file=sys.stderr)
+    else:
+        if gone["was_loaded"] or gone["removed"]:
+            print("Removed the menu bar service, its app bundle and logs.")
+
+
 def recover_engine_pin(argv: list[str]) -> None:
     """Crash recovery at a command's start: hand back the pin of an auto-switch loop that died
     without stopping. Never raises and never prints to stdout; a quick read when there is nothing
@@ -791,7 +1084,8 @@ def run(argv: list[str], backend: Any) -> int | None:
     elif args.status:
         payload = switcher.status(backend, as_json=args.json)
     elif args.purge:
-        switcher.purge(args.yes, close_log=_close_log)
+        if switcher.purge(args.yes, close_log=_close_log) and sys.platform == "darwin":
+            _remove_menubar_after_purge()
     elif args.export:
         from .transfer import export_accounts
         export_accounts(args.export, account=args.account, full=args.full)
@@ -805,6 +1099,8 @@ def run(argv: list[str], backend: Any) -> int | None:
         _ui(backend, "home")
     elif args.watch:
         _ui(backend, "watch")
+    elif args.menubar:
+        return _menubar_command(args, backend)
     if args.json and payload is not None:
         print(json.dumps(payload, indent=2, ensure_ascii=False))
     return None

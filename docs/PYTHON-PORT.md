@@ -915,8 +915,122 @@ Deliberate differences from Claude Swap:
   command: it is Codex Swap's own safety rule with no Claude Swap
   counterpart, and it writes only when a loop died with its pin in place.
 - Claude Swap restarts a running menu bar service onto a changed build on
-  macOS. Codex Swap has no menu bar yet: `upgrade._restart_menubar_if_rebuilt`
-  is the empty hook P8 fills in, called on macOS with both identities.
+  macOS. Codex Swap had no menu bar yet: `upgrade._restart_menubar_if_rebuilt`
+  was the empty hook P8 fills in (P8a filled it), called on macOS with both
+  identities.
+
+### P8a status (2026-11-30): the menu bar's service layer
+
+Claude Swap 1.2.0's macOS menu bar is split in two phases on one branch,
+merged together. P8a ports everything but the menu; P8b ports `menubar.py`'s
+app (the menu model, the rumps layer, the engine thread, notifications, Add,
+Remove, Disable, history and the settings items) and replaces `menubar.run`.
+
+Ported (with Codex's names: the label `com.codexswap.menubar`, the bundle id
+`com.codex-swap.menubar`, the bundle `codex-swap Menubar.app`, the opt-out
+`CODEX_SWAP_NO_BUNDLE`, the console script `coswap`, the package
+`codex_swap`):
+
+- `launch_agent.py`, all of Claude Swap's (862 lines): the plist and its
+  `KeepAlive`, `ProcessType` and log paths, the PATH and the forwarded
+  environment (empty values included), the worker stamp and its staleness
+  rule, `ps -o etime` parsing, `launchctl` bootstrap, bootout (with the wait
+  until launchd drops the job), kickstart, print and print-disabled, the Login
+  Items check (`sfltool dumpbtm`), `status`, `ensure`, `install` (with the
+  profile-change report), `uninstall` and `set_start_at_login`. The profile
+  variables are `CODEX_HOME`, `CODEX_MULTI_AUTH_DIR` and `XDG_DATA_HOME` in
+  place of `CLAUDE_CONFIG_DIR`, `CLAUDE_SECURESTORAGE_CONFIG_DIR` and
+  `XDG_DATA_HOME`.
+- `app_bundle.py`, all of it (330 lines): the wrapper app, its lib links and
+  interpreter copy, the `/Applications` fallback, `remove`, `in_bundle`,
+  `reexec_reason`, `maybe_reexec` and `interpreter_error`.
+- `menubar.py`: `ensure_notification_identity` (50-93), `MenuBarSettings`
+  (96-145), `framework_build_warning` (664-720), and the start of `run()`
+  (721-775: the bundle hop, the notification identity, the worker stamp and
+  the warning) as `prepare_process`. `run()` refuses until P8b.
+- `cli.py`: the `menubar` verb (80), its two help lines (1538-1539), the flags
+  (1654-1708) and their guards (1897-1915), `_menubar_settings_path`,
+  `_set_menubar_auto_switch`, `_print_menubar_auto_switch`,
+  `_menubar_extra_missing`, `_menubar_foreground`, `_menubar_start` and
+  `_menubar_service` (1172-1430), the dispatch (2029-2044: the macOS-only
+  refusal, the service flags, launchd's worker recognised by pid), and
+  `purge`'s removal of the menu bar (1997-2008). `--json` stays refused for
+  `menubar` by the existing guard, as in Claude Swap.
+- `update_check._restart_menubar_if_rebuilt` (396-423) fills `upgrade.py`'s
+  hook.
+- The `menubar` extra: `rumps>=0.4.0`, marked `sys_platform == 'darwin'`
+  (Claude Swap's has no marker), locked from PyPI.
+
+Until P8b, `menubar.APP_READY` is false: `menubar.run()` raises "The menu bar
+app is not built yet (phase P8b)", and plain `coswap menubar` (with or without
+`--auto-switch`) and `--install-service` refuse with it before launchd is asked
+anything and before the toggle is saved (`cli._menubar_app_missing`, marked
+for removal in P8b), so no build of the branch can hand launchd a worker that
+fails at every login. `--uninstall-service` and `--service-status` work.
+`--foreground` reads launchd's state once (`launchctl print`, to refuse
+beside a running service) and then reaches `run()`'s refusal.
+
+Verified against Claude Swap itself: `tests/data/claude_swap_1.2.0_menubar.json`
+holds what Claude Swap's own pure functions returned (`build_plist`,
+`_plist_dict`, `_path_env`, `program_arguments`, the path helpers,
+`_parse_etime`, `_btm_record_disallowed`, `MenuBarSettings.load` and `save`,
+`framework_build_warning` and `ensure_notification_identity`), produced by
+`tests/data/make_claude_swap_menubar_goldens.py` with Claude Swap's installed
+interpreter (`-I`), a synthetic HOME and every path given. The tests compare
+Codex Swap's output with it after mapping the names. The `sfltool dumpbtm`
+inputs are synthetic (modelled on the format Claude Swap's parser documents),
+not a capture of the real tool.
+
+Checked by hand on macOS 27.3 with every runner and directory injected (no
+launchd, no `/Applications`): a wrapper app built from uv's CPython 3.13.11 (the
+interpreter the installed tool uses) into a scratch applications folder imports
+`codex_swap` from the bundle, and the worker stamp it writes carries the same
+build identity as the console script's interpreter reads, so a running worker
+is not mistaken for a stale one. On Homebrew's framework CPython 3.14 the hop is
+skipped ("framework build of Python") and the warning is printed, as in Claude
+Swap. The remedies were not run.
+
+Deliberate differences from Claude Swap:
+- The build identity is P7's (`upgrade.install_identity`): staleness and the
+  upgrade restart compare the version, the commit and the installed files'
+  digest, so a rebuild from a checkout, which keeps its version, counts. An
+  identity that cannot be read (Codex Swap reads it in a fresh interpreter,
+  Claude Swap in process) is never stale and restarts nothing, so a worker that
+  cannot read its build is not restarted by every `coswap menubar`. Status
+  shows a build as `0.2.0 (build abc1234)` when there is no commit, so two
+  checkout builds of one version read differently.
+- `resolve_program` also accepts `codex-swap` as the running script, and then
+  pins the `coswap` beside it, so the plist (and the running service) does not
+  change with the name the user typed. Claude Swap accepts `cswap` only.
+- `purge` removes the menu bar only after a purge that went ahead. Claude
+  Swap's CLI also runs its uninstall after the user answers "n" to the purge
+  prompt.
+- `MenuBarSettings` has no `title_scoped` (see Not applicable). As in Claude
+  Swap, `load` drops a mistyped value and clamps nothing.
+- The remedies name the checkout: `uv tool install --force --reinstall
+  '.[menubar]'`, `pipx install --force '.[menubar]'` or `pip install
+  '.[menubar]'` for the missing extra, and `uv tool install --managed-python
+  --force --reinstall '.[menubar]'` for a framework build.
+- Every `launchctl`, `sfltool` and `ps` call goes through one replaceable
+  runner (`launch_agent.RUNNER`), the wrapper's `execv` and every location are
+  parameters, and the session plist and the stamp are written through
+  `fsutil` (0600 files in a 0700 data root). The notification identity's log
+  line names the error type only, as Codex Swap's log does elsewhere.
+
+Not ported: `spawn.py`. Claude Swap runs `security` (Keychain) and `claude
+auth status` through it, to avoid a `fork` hook's stray stderr line once macOS
+has armed MallocStackLogging; its `launch_agent.py` and `app_bundle.py` call
+`subprocess.run` directly for `launchctl`, `sfltool` and `ps`, as Codex Swap's
+do.
+
+Codex Swap's own: the test audit hook refuses `launchctl`, `sfltool`,
+`osascript`, `open`, `defaults` and `killall`, any exec, and writes to the real
+`~/Library/LaunchAgents`, `/Applications`, `~/Applications`, the menu bar's logs
+and an `Info.plist` beside the test interpreter, and records every refusal so a
+swallowed one still fails the test; every test runs with a fake launchd that
+refuses any change. `scripts/verify_python_package.py` checks that the wheel
+declares the extra. A real LaunchAgent and wrapper app are the user's manual
+check (docs/RELEASING.md).
 
 ### Not applicable to Codex
 
@@ -969,6 +1083,10 @@ These Claude Swap features depend on Claude-only internals and are left out:
 - `held_back_release_notice` and the release-cooldown parsing behind it
   (`_uv_cooldown`, uv's `exclude-newer`), which explain a PyPI release that a
   cooldown holds back;
+- in the menu bar: `MenuBarSettings.title_scoped` (per-model weekly limits in
+  the title; `/wham/usage` reports none), and `_person_at_terminal`'s menu bar
+  case (it keeps the Keychain migration from waiting for a permission window
+  under launchd);
 - in the dashboard: the Add menu's "From current Claude Code login" and
   "From a setup-token / API key…" (`AddTokenModal`), replaced by browser
   sign-in; the re-login notes the row fit drops first; the amber `Free` badge

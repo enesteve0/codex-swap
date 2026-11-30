@@ -13,9 +13,11 @@ Codex remains the agent. Codex Swap supplies account selection, quota display,
 and a managed launch path. It is written in Python and shares the codex-multi-auth
 account pool, so an existing pool and router keep working alongside it. The
 commands are `codex-swap` and the short alias `coswap`; `coswap upgrade`
-rebuilds them from their checkout, and there is no update check. A macOS menu
-bar app and a web dashboard are outside the first release. Scheduled greetings
-and synchronized warmups are handled separately.
+rebuilds them from their checkout, and there is no update check. An optional
+macOS menu bar app (`coswap menubar`, Claude Swap's) is being ported: its
+launchd service and commands are in place and the menu itself follows. A web
+dashboard is outside the first release. Scheduled greetings and synchronized
+warmups are handled separately.
 
 ## Main menu
 

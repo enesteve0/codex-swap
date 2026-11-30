@@ -12,6 +12,14 @@ fixture refresh token must never reach auth.openai.com. `coswap upgrade` runs th
 the hook also refuses to start a `uv` or `pipx` that is not a fake under the temporary directory,
 the installed tool (uv's tool directory and its commands) is protected like the account storage,
 and every test points uv's and pipx's tool directories at its temporary home.
+
+The menu bar's service layer reaches outside any HOME: launchctl addresses the user's real login
+session (`gui/<uid>`) and the wrapper app goes to the absolute `/Applications`. So the hook refuses
+to start `launchctl`, `sfltool`, `osascript`, `open`, `defaults` and `killall`, refuses any exec, and
+protects the real `~/Library/LaunchAgents`, `/Applications`, `~/Applications`, the menu bar's logs
+and an `Info.plist` beside this interpreter. Every test runs with a fake launchd that refuses any
+change (launch_agent.RUNNER) and a temporary applications directory (app_bundle.APPLICATIONS_DIR).
+Every refusal is recorded and fails the test, even when the code under test swallows the error.
 """
 from __future__ import annotations
 
@@ -47,6 +55,14 @@ def _protected_roots() -> list[Path]:
         roots.append(Path(os.environ["UV_TOOL_DIR"]) / "codex-swap-tui")
     if os.environ.get("PIPX_HOME"):
         roots.append(Path(os.environ["PIPX_HOME"]) / "venvs" / "codex-swap-tui")
+    # The menu bar's service layer: launchd's per-user agents, the applications folders the wrapper
+    # app may go to, its logs, and the Info.plist ensure_notification_identity writes beside an
+    # interpreter (this one and the base one behind a venv).
+    roots += [home / "Library" / "LaunchAgents", Path("/Applications"), home / "Applications",
+              home / "Library" / "Logs" / "com.codexswap.menubar.log",
+              home / "Library" / "Logs" / "com.codexswap.menubar.err",
+              Path(sys.executable).parent / "Info.plist",
+              Path(os.path.realpath(getattr(sys, "_base_executable", None) or sys.executable)).parent / "Info.plist"]
     return [Path(os.path.realpath(root)) for root in roots]
 
 
@@ -70,20 +86,52 @@ def _is_protected(target: object) -> bool:
 
 
 _PACKAGE_MANAGERS = {"uv", "pipx"}
+# Commands that act on the user's real login session whatever HOME says. No test starts them, not
+# even a fake of the same name.
+SERVICE_COMMANDS = {"launchctl", "sfltool", "osascript", "open", "defaults", "killall"}
 _TEMP_ROOT = Path(os.path.realpath(tempfile.gettempdir()))
+
+# What the hook refused in this test. A refusal raises PermissionError, an OSError that code under
+# test may swallow (a best-effort read, the uninstall's bundle error), so the test fails on it anyway.
+REFUSED: list[str] = []
+
+
+def _refuse(message: str) -> None:
+    REFUSED.append(message)
+    raise PermissionError(message)
+
+
+def _command_name(program: object) -> str | None:
+    if isinstance(program, (bytes, os.PathLike)):
+        program = os.fsdecode(program)
+    if not isinstance(program, str):
+        return None
+    name = os.path.basename(program).lower()
+    for ext in (".exe", ".cmd", ".bat"):
+        name = name.removesuffix(ext)
+    return name
+
+
+def _refuse_service_command(program: object) -> None:
+    name = _command_name(program)
+    if name in SERVICE_COMMANDS:
+        _refuse(f"test tried to run a system service command: {name}")
 
 
 def _refuse_real_package_manager(args: tuple) -> None:
     """A `uv` or `pipx` started by a test must resolve to a fake under the temporary directory."""
     executable, argv = args[0], args[1]
     program = executable if executable is not None else (argv[0] if isinstance(argv, (list, tuple)) and argv else argv)
+    _refuse_service_command(program)
+    if isinstance(argv, (list, tuple)) and argv:
+        _refuse_service_command(argv[0])
+        # shell=True arrives as [shell, "-c", command]: the command's first word is what runs.
+        if len(argv) > 2 and argv[1] == "-c" and isinstance(argv[2], (str, bytes)):
+            words = os.fsdecode(argv[2]).split()
+            _refuse_service_command(words[0] if words else None)
+    name = _command_name(program)
     if isinstance(program, (bytes, os.PathLike)):
         program = os.fsdecode(program)
-    if not isinstance(program, str):
-        return
-    name = os.path.basename(program).lower()
-    for ext in (".exe", ".cmd", ".bat"):
-        name = name.removesuffix(ext)
     if name not in _PACKAGE_MANAGERS:
         return
     env = args[3] if len(args) > 3 else None
@@ -95,22 +143,30 @@ def _refuse_real_package_manager(args: tuple) -> None:
     if found is None:
         return  # Nothing would start: the command fails with FileNotFoundError.
     if _TEMP_ROOT not in Path(os.path.realpath(found)).parents:
-        raise PermissionError(f"test tried to run a real package manager: {found}")
+        _refuse(f"test tried to run a real package manager: {found}")
 
 
 def _guard(event: str, args: tuple) -> None:
     if event == "subprocess.Popen":
         _refuse_real_package_manager(args)
+    elif event == "os.system":
+        words = os.fsdecode(args[0]).split() if isinstance(args[0], (bytes, str)) else []
+        _refuse_service_command(words[0] if words else None)
+    elif event in ("os.posix_spawn", "os.spawn"):
+        _refuse_service_command(args[0] if event == "os.posix_spawn" else args[1])
+    elif event == "os.exec":
+        # Replacing the test process (the menu bar's hop into its wrapper app does) is never right.
+        _refuse(f"test tried to exec: {args[0]!r}")
     elif event == "open":
         target, mode = args[0], args[1]
         writing = isinstance(mode, str) and bool(_WRITE_MODES & set(mode))
         writing = writing or (isinstance(args[2], int) and args[2] & (os.O_WRONLY | os.O_RDWR | os.O_CREAT))
         if writing and _is_protected(target):
-            raise PermissionError(f"test tried to write real account storage: {target}")
+            _refuse(f"test tried to write real account storage: {target}")
     elif event in _PATH_EVENTS:
         for index in _PATH_EVENTS[event]:
             if index < len(args) and _is_protected(args[index]):
-                raise PermissionError(f"test tried to modify real account storage: {args[index]}")
+                _refuse(f"test tried to modify real account storage: {args[index]}")
 
 
 sys.addaudithook(_guard)
@@ -133,6 +189,30 @@ def temp_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     # A test run started from inside a `coswap run` session must not inherit its run-session guard.
     monkeypatch.delenv("CODEX_SWAP_SESSION", raising=False)
     return home
+
+
+@pytest.fixture(autouse=True)
+def no_refused_operations() -> object:
+    """Fail a test on anything the audit hook refused, even when the code swallowed the error."""
+    REFUSED.clear()
+    yield
+    refused, REFUSED[:] = list(REFUSED), []
+    assert not refused, f"the audit hook refused: {refused}"
+
+
+@pytest.fixture(autouse=True)
+def no_real_menubar_service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> object:
+    """A fake launchd that refuses any change, and a temporary applications directory, in every test.
+    Tests of the service layer install a FakeLaunchd of their own."""
+    from codex_swap import app_bundle, launch_agent
+    from launchd_fakes import FakeLaunchd
+    fake = FakeLaunchd(allow_changes=False)
+    applications = tmp_path / "Applications"
+    applications.mkdir()
+    monkeypatch.setattr(launch_agent, "RUNNER", fake)
+    monkeypatch.setattr(app_bundle, "APPLICATIONS_DIR", applications)
+    yield fake
+    assert not fake.violations, f"launchd changes without a fake launchd: {fake.violations}"
 
 
 @pytest.fixture(autouse=True)

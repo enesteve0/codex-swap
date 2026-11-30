@@ -38,6 +38,12 @@ def main() -> None:
         unexpected = [name for name in names if not WHEEL_ALLOWED.match(name)]
         assert not unexpected, f"unexpected wheel entries: {unexpected}"
         assert "codex_swap/cli.py" in names and "codex_swap/pool/store.py" in names
+        # The macOS menu bar's optional extra (rumps), declared as Claude Swap's is.
+        metadata = zipfile.ZipFile(wheel).read(next(n for n in names if n.endswith(".dist-info/METADATA"))).decode()
+        assert "Provides-Extra: menubar" in metadata, "the menubar extra is missing from METADATA"
+        rumps = [line for line in metadata.splitlines() if line.startswith("Requires-Dist: rumps")]
+        assert len(rumps) == 1 and all(part in rumps[0] for part in (">=0.4.0", "sys_platform == 'darwin'",
+                                                                     "extra == 'menubar'")), rumps
         members = [m.name.split("/", 1)[-1] for m in tarfile.open(sdist).getmembers()]
         leaked = [m for m in members if SDIST_FORBIDDEN.search(m)]
         assert not leaked, f"sdist contains local files: {leaked}"

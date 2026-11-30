@@ -50,7 +50,13 @@ def mappings_path() -> Path:
 
 
 def menubar_settings_path() -> Path:
+    """The menu bar's display preferences and its auto-switch toggle (menubar.MenuBarSettings)."""
     return data_root() / "menubar_settings.json"
+
+
+def menubar_worker_path() -> Path:
+    """The running menu bar's pid and build (launch_agent.write_worker_stamp)."""
+    return data_root() / "menubar_worker.json"
 
 
 def autoswitch_state_path() -> Path:

@@ -1,0 +1,669 @@
+{
+ "btm": {
+  "allowed-then-ours-disallowed": {
+   "disallowed": true,
+   "dump": "========================\n Records for UID 501 : 00000000-0000-0000-0000-000000000000\n========================\n\n ServiceManagement migrated: true\n\n Items:\n\n #1:\n                 UUID: 00000000-0000-0000-0000-000000000001\n                 Name: cswap\n                 Type: legacy agent (0x10008)\n          Disposition: [enabled, allowed, notified] (0xb)\n           Identifier: 8.com.cswap.menubar\n                  URL: file:///golden-home/Library/LaunchAgents/com.cswap.menubar.plist\n\n #2:\n                 UUID: 00000000-0000-0000-0000-000000000002\n                 Name: cswap\n                 Type: legacy agent (0x10008)\n          Disposition: [enabled, disallowed, notified] (0xa)\n           Identifier: 8.com.cswap.menubar\n                  URL: file:///golden-home/Library/LaunchAgents/com.cswap.menubar.plist"
+  },
+  "bare-label-disallowed": {
+   "disallowed": true,
+   "dump": "========================\n Records for UID 501 : 00000000-0000-0000-0000-000000000000\n========================\n\n ServiceManagement migrated: true\n\n Items:\n\n #1:\n                 UUID: 00000000-0000-0000-0000-000000000001\n                 Name: cswap\n                 Type: legacy agent (0x10008)\n          Disposition: [enabled, disallowed, notified] (0xa)\n           Identifier: com.cswap.menubar\n                  URL: file:///golden-home/Library/LaunchAgents/com.cswap.menubar.plist"
+  },
+  "disallowed-flag-substring": {
+   "disallowed": false,
+   "dump": "========================\n Records for UID 501 : 00000000-0000-0000-0000-000000000000\n========================\n\n ServiceManagement migrated: true\n\n Items:\n\n #1:\n                 UUID: 00000000-0000-0000-0000-000000000001\n                 Name: cswap\n                 Type: legacy agent (0x10008)\n          Disposition: [enabled, notdisallowed] (0x1)\n           Identifier: 8.com.cswap.menubar\n                  URL: file:///golden-home/Library/LaunchAgents/com.cswap.menubar.plist"
+  },
+  "disposition-of-previous-record": {
+   "disallowed": false,
+   "dump": "========================\n Records for UID 501 : 00000000-0000-0000-0000-000000000000\n========================\n\n ServiceManagement migrated: true\n\n Items:\n\n #1:\n          Disposition: [enabled, disallowed, notified] (0xa)\n           Identifier: 8.com.other.agent\n #2:\n           Identifier: 8.com.cswap.menubar"
+  },
+  "disposition-without-brackets": {
+   "disallowed": false,
+   "dump": "========================\n Records for UID 501 : 00000000-0000-0000-0000-000000000000\n========================\n\n ServiceManagement migrated: true\n\n Items:\n\n #1:\n                 UUID: 00000000-0000-0000-0000-000000000001\n                 Name: cswap\n                 Type: legacy agent (0x10008)\n          Disposition: disallowed\n           Identifier: 8.com.cswap.menubar\n                  URL: file:///golden-home/Library/LaunchAgents/com.cswap.menubar.plist"
+  },
+  "empty": {
+   "disallowed": false,
+   "dump": ""
+  },
+  "identifier-before-disposition": {
+   "disallowed": true,
+   "dump": "========================\n Records for UID 501 : 00000000-0000-0000-0000-000000000000\n========================\n\n ServiceManagement migrated: true\n\n Items:\n\n #1:\n           Identifier: 8.com.cswap.menubar\n          Disposition: [enabled, disallowed, notified] (0xa)"
+  },
+  "longer-identifier": {
+   "disallowed": false,
+   "dump": "========================\n Records for UID 501 : 00000000-0000-0000-0000-000000000000\n========================\n\n ServiceManagement migrated: true\n\n Items:\n\n #1:\n                 UUID: 00000000-0000-0000-0000-000000000001\n                 Name: cswap\n                 Type: legacy agent (0x10008)\n          Disposition: [enabled, disallowed, notified] (0xa)\n           Identifier: 8.com.cswap.menubar.extra\n                  URL: file:///golden-home/Library/LaunchAgents/com.cswap.menubar.plist"
+  },
+  "no-disposition": {
+   "disallowed": false,
+   "dump": "========================\n Records for UID 501 : 00000000-0000-0000-0000-000000000000\n========================\n\n ServiceManagement migrated: true\n\n Items:\n\n #1:\n                 UUID: 00000000-0000-0000-0000-000000000001\n                 Name: cswap\n                 Type: legacy agent (0x10008)\n           Identifier: 8.com.cswap.menubar\n                  URL: file:///golden-home/Library/LaunchAgents/com.cswap.menubar.plist"
+  },
+  "other-disallowed-ours-allowed": {
+   "disallowed": false,
+   "dump": "========================\n Records for UID 501 : 00000000-0000-0000-0000-000000000000\n========================\n\n ServiceManagement migrated: true\n\n Items:\n\n #1:\n                 UUID: 00000000-0000-0000-0000-000000000001\n                 Name: cswap\n                 Type: legacy agent (0x10008)\n          Disposition: [enabled, disallowed, notified] (0xa)\n           Identifier: 8.com.other.agent\n                  URL: file:///golden-home/Library/LaunchAgents/com.cswap.menubar.plist\n\n #2:\n                 UUID: 00000000-0000-0000-0000-000000000002\n                 Name: cswap\n                 Type: legacy agent (0x10008)\n          Disposition: [enabled, allowed, notified] (0xb)\n           Identifier: 8.com.cswap.menubar\n                  URL: file:///golden-home/Library/LaunchAgents/com.cswap.menubar.plist"
+  },
+  "ours-allowed": {
+   "disallowed": false,
+   "dump": "========================\n Records for UID 501 : 00000000-0000-0000-0000-000000000000\n========================\n\n ServiceManagement migrated: true\n\n Items:\n\n #1:\n                 UUID: 00000000-0000-0000-0000-000000000001\n                 Name: cswap\n                 Type: legacy agent (0x10008)\n          Disposition: [enabled, allowed, notified] (0xb)\n           Identifier: 8.com.cswap.menubar\n                  URL: file:///golden-home/Library/LaunchAgents/com.cswap.menubar.plist"
+  },
+  "ours-disallowed": {
+   "disallowed": true,
+   "dump": "========================\n Records for UID 501 : 00000000-0000-0000-0000-000000000000\n========================\n\n ServiceManagement migrated: true\n\n Items:\n\n #1:\n                 UUID: 00000000-0000-0000-0000-000000000001\n                 Name: cswap\n                 Type: legacy agent (0x10008)\n          Disposition: [enabled, disallowed, notified] (0xa)\n           Identifier: 8.com.cswap.menubar\n                  URL: file:///golden-home/Library/LaunchAgents/com.cswap.menubar.plist"
+  },
+  "ours-disallowed-then-another": {
+   "disallowed": true,
+   "dump": "========================\n Records for UID 501 : 00000000-0000-0000-0000-000000000000\n========================\n\n ServiceManagement migrated: true\n\n Items:\n\n #1:\n                 UUID: 00000000-0000-0000-0000-000000000001\n                 Name: cswap\n                 Type: legacy agent (0x10008)\n          Disposition: [enabled, disallowed, notified] (0xa)\n           Identifier: 8.com.cswap.menubar\n                  URL: file:///golden-home/Library/LaunchAgents/com.cswap.menubar.plist\n\n #2:\n                 UUID: 00000000-0000-0000-0000-000000000002\n                 Name: cswap\n                 Type: legacy agent (0x10008)\n          Disposition: [enabled, allowed, notified] (0xb)\n           Identifier: 8.com.other.agent\n                  URL: file:///golden-home/Library/LaunchAgents/com.cswap.menubar.plist"
+  },
+  "suffix-without-dot": {
+   "disallowed": false,
+   "dump": "========================\n Records for UID 501 : 00000000-0000-0000-0000-000000000000\n========================\n\n ServiceManagement migrated: true\n\n Items:\n\n #1:\n                 UUID: 00000000-0000-0000-0000-000000000001\n                 Name: cswap\n                 Type: legacy agent (0x10008)\n          Disposition: [enabled, disallowed, notified] (0xa)\n           Identifier: 8xcom.cswap.menubar\n                  URL: file:///golden-home/Library/LaunchAgents/com.cswap.menubar.plist"
+  }
+ },
+ "constants": {
+  "LABEL": "com.cswap.menubar",
+  "MIN_AFFECTED_MACOS": 26,
+  "MenuBarSettings": {
+   "auto_switch_enabled": false,
+   "refresh_interval": 60,
+   "show_account_name": true,
+   "title_pct": "both",
+   "title_scoped": false
+  },
+  "REFRESH_CHOICES": [
+   30,
+   60,
+   300
+  ],
+  "STAMP_NAME": "menubar_worker.json",
+  "SYSTEM_SETTINGS_HINT": "System Settings \u2192 General \u2192 Login Items & Extensions \u2192 Allow in the Background",
+  "TITLE_PCT_CHOICES": [
+   "off",
+   "5h",
+   "7d",
+   "both"
+  ],
+  "WORKER_FLAG": "--foreground",
+  "_BASE_PATH_DIRS": [
+   "/usr/bin",
+   "/bin",
+   "/usr/sbin",
+   "/sbin"
+  ],
+  "_BTM_DUMP_TIMEOUT_SECONDS": 15.0,
+  "_EXTRA_PATH_DIRS": [
+   "~/.local/bin",
+   "/opt/homebrew/bin",
+   "/usr/local/bin"
+  ],
+  "_FORWARDED_ENV_KEYS": [
+   "https_proxy",
+   "HTTPS_PROXY",
+   "http_proxy",
+   "HTTP_PROXY",
+   "no_proxy",
+   "NO_PROXY",
+   "SSL_CERT_FILE",
+   "SSL_CERT_DIR",
+   "CLAUDE_CONFIG_DIR",
+   "CLAUDE_SECURESTORAGE_CONFIG_DIR",
+   "XDG_DATA_HOME"
+  ],
+  "_PROFILE_ENV_KEYS": [
+   "CLAUDE_CONFIG_DIR",
+   "CLAUDE_SECURESTORAGE_CONFIG_DIR",
+   "XDG_DATA_HOME"
+  ],
+  "_SPAWN_TIMEOUT_SECONDS": 2.0,
+  "_STAMP_GRACE_SECONDS": 60.0,
+  "_UNLOAD_POLL_SECONDS": 0.1,
+  "_UNLOAD_TIMEOUT_SECONDS": 5.0
+ },
+ "etime": {
+  "": null,
+  " 12:34 \n": 754.0,
+  "-01:02": null,
+  "00:05": 5.0,
+  "01:02:03:04": null,
+  "05": null,
+  "1-2": null,
+  "10-00:00:00": 864000.0,
+  "1:02:03": 3723.0,
+  "1:2:3": 3723.0,
+  "2-03:04:05": 183845.0,
+  "59:59": 3599.0,
+  "a:b": null,
+  "x-01:02": null
+ },
+ "framework_build_warning": {
+  "Python|15.6|other": null,
+  "Python|15.6|pipx": null,
+  "Python|15.6|uv": null,
+  "Python|25.9|other": null,
+  "Python|25.9|pipx": null,
+  "Python|25.9|uv": null,
+  "Python|26.0.1|other": "This is a framework build of Python, which on macOS 26 has been observed not to draw the menu bar icon: the process runs and logs nothing, but no status item appears.\n  Reinstall against a non-framework interpreter (uv-managed ones are; Homebrew and python.org are not).",
+  "Python|26.0.1|pipx": "This is a framework build of Python, which on macOS 26 has been observed not to draw the menu bar icon: the process runs and logs nothing, but no status item appears.\n  Reinstall against a non-framework interpreter, e.g. one from `uv python install 3.13`:\n  pipx install --force --python <that python> 'claude-swap[menubar]'",
+  "Python|26.0.1|uv": "This is a framework build of Python, which on macOS 26 has been observed not to draw the menu bar icon: the process runs and logs nothing, but no status item appears.\n  uv tool install --managed-python --force 'claude-swap[menubar]'",
+  "Python|26.0|other": "This is a framework build of Python, which on macOS 26 has been observed not to draw the menu bar icon: the process runs and logs nothing, but no status item appears.\n  Reinstall against a non-framework interpreter (uv-managed ones are; Homebrew and python.org are not).",
+  "Python|26.0|pipx": "This is a framework build of Python, which on macOS 26 has been observed not to draw the menu bar icon: the process runs and logs nothing, but no status item appears.\n  Reinstall against a non-framework interpreter, e.g. one from `uv python install 3.13`:\n  pipx install --force --python <that python> 'claude-swap[menubar]'",
+  "Python|26.0|uv": "This is a framework build of Python, which on macOS 26 has been observed not to draw the menu bar icon: the process runs and logs nothing, but no status item appears.\n  uv tool install --managed-python --force 'claude-swap[menubar]'",
+  "Python|26|other": "This is a framework build of Python, which on macOS 26 has been observed not to draw the menu bar icon: the process runs and logs nothing, but no status item appears.\n  Reinstall against a non-framework interpreter (uv-managed ones are; Homebrew and python.org are not).",
+  "Python|26|pipx": "This is a framework build of Python, which on macOS 26 has been observed not to draw the menu bar icon: the process runs and logs nothing, but no status item appears.\n  Reinstall against a non-framework interpreter, e.g. one from `uv python install 3.13`:\n  pipx install --force --python <that python> 'claude-swap[menubar]'",
+  "Python|26|uv": "This is a framework build of Python, which on macOS 26 has been observed not to draw the menu bar icon: the process runs and logs nothing, but no status item appears.\n  uv tool install --managed-python --force 'claude-swap[menubar]'",
+  "Python|27.1|other": "This is a framework build of Python, which on macOS 26 has been observed not to draw the menu bar icon: the process runs and logs nothing, but no status item appears.\n  Reinstall against a non-framework interpreter (uv-managed ones are; Homebrew and python.org are not).",
+  "Python|27.1|pipx": "This is a framework build of Python, which on macOS 26 has been observed not to draw the menu bar icon: the process runs and logs nothing, but no status item appears.\n  Reinstall against a non-framework interpreter, e.g. one from `uv python install 3.13`:\n  pipx install --force --python <that python> 'claude-swap[menubar]'",
+  "Python|27.1|uv": "This is a framework build of Python, which on macOS 26 has been observed not to draw the menu bar icon: the process runs and logs nothing, but no status item appears.\n  uv tool install --managed-python --force 'claude-swap[menubar]'",
+  "Python|abc|other": null,
+  "Python|abc|pipx": null,
+  "Python|abc|uv": null,
+  "Python||other": null,
+  "Python||pipx": null,
+  "Python||uv": null,
+  "none|15.6|other": null,
+  "none|15.6|pipx": null,
+  "none|15.6|uv": null,
+  "none|25.9|other": null,
+  "none|25.9|pipx": null,
+  "none|25.9|uv": null,
+  "none|26.0.1|other": null,
+  "none|26.0.1|pipx": null,
+  "none|26.0.1|uv": null,
+  "none|26.0|other": null,
+  "none|26.0|pipx": null,
+  "none|26.0|uv": null,
+  "none|26|other": null,
+  "none|26|pipx": null,
+  "none|26|uv": null,
+  "none|27.1|other": null,
+  "none|27.1|pipx": null,
+  "none|27.1|uv": null,
+  "none|abc|other": null,
+  "none|abc|pipx": null,
+  "none|abc|uv": null,
+  "none||other": null,
+  "none||pipx": null,
+  "none||uv": null
+ },
+ "generated_with": "Python 3.12.12, HOME=/golden-home, every path argument given",
+ "menubar_settings": {
+  "all-set": {
+   "loaded": {
+    "auto_switch_enabled": true,
+    "refresh_interval": 300,
+    "show_account_name": false,
+    "title_pct": "5h",
+    "title_scoped": false
+   },
+   "text": "{\"show_account_name\": false, \"title_pct\": \"5h\", \"refresh_interval\": 300, \"auto_switch_enabled\": true}"
+  },
+  "bool-for-int": {
+   "loaded": {
+    "auto_switch_enabled": false,
+    "refresh_interval": true,
+    "show_account_name": true,
+    "title_pct": "both",
+    "title_scoped": false
+   },
+   "text": "{\"refresh_interval\": true}"
+  },
+  "corrupt": {
+   "loaded": {
+    "auto_switch_enabled": false,
+    "refresh_interval": 60,
+    "show_account_name": true,
+    "title_pct": "both",
+    "title_scoped": false
+   },
+   "text": "{\"auto_switch_enabled\": tru"
+  },
+  "empty-object": {
+   "loaded": {
+    "auto_switch_enabled": false,
+    "refresh_interval": 60,
+    "show_account_name": true,
+    "title_pct": "both",
+    "title_scoped": false
+   },
+   "text": "{}"
+  },
+  "float-for-int": {
+   "loaded": {
+    "auto_switch_enabled": false,
+    "refresh_interval": 60,
+    "show_account_name": true,
+    "title_pct": "both",
+    "title_scoped": false
+   },
+   "text": "{\"refresh_interval\": 30.0}"
+  },
+  "missing": {
+   "loaded": {
+    "auto_switch_enabled": false,
+    "refresh_interval": 60,
+    "show_account_name": true,
+    "title_pct": "both",
+    "title_scoped": false
+   },
+   "text": null
+  },
+  "not-an-object": {
+   "loaded": {
+    "auto_switch_enabled": false,
+    "refresh_interval": 60,
+    "show_account_name": true,
+    "title_pct": "both",
+    "title_scoped": false
+   },
+   "text": "[1, 2]"
+  },
+  "null": {
+   "loaded": {
+    "auto_switch_enabled": false,
+    "refresh_interval": 60,
+    "show_account_name": true,
+    "title_pct": "both",
+    "title_scoped": false
+   },
+   "text": "null"
+  },
+  "unknown-keys": {
+   "loaded": {
+    "auto_switch_enabled": true,
+    "refresh_interval": 60,
+    "show_account_name": true,
+    "title_pct": "both",
+    "title_scoped": false
+   },
+   "text": "{\"color\": \"red\", \"auto_switch_enabled\": true}"
+  },
+  "unlisted-values-kept": {
+   "loaded": {
+    "auto_switch_enabled": false,
+    "refresh_interval": -5,
+    "show_account_name": true,
+    "title_pct": "hourly",
+    "title_scoped": false
+   },
+   "text": "{\"title_pct\": \"hourly\", \"refresh_interval\": -5}"
+  },
+  "wrong-types": {
+   "loaded": {
+    "auto_switch_enabled": false,
+    "refresh_interval": 60,
+    "show_account_name": true,
+    "title_pct": "both",
+    "title_scoped": false
+   },
+   "text": "{\"show_account_name\": \"no\", \"title_pct\": 7, \"refresh_interval\": \"60\", \"auto_switch_enabled\": 1}"
+  }
+ },
+ "menubar_settings_saved": {
+  "mode": "0o600",
+  "text": "{\n  \"show_account_name\": false,\n  \"title_pct\": \"both\",\n  \"title_scoped\": false,\n  \"refresh_interval\": 30,\n  \"auto_switch_enabled\": true\n}"
+ },
+ "notification_identity": {
+  "absent": {
+   "after": {
+    "CFBundleIdentifier": "com.claude-swap.menubar",
+    "CFBundleName": "claude-swap"
+   },
+   "existing": null,
+   "returned": "Info.plist"
+  },
+  "complete": {
+   "after": {
+    "CFBundleIdentifier": "com.example.keep",
+    "CFBundleName": "keep",
+    "Other": 1
+   },
+   "existing": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>CFBundleIdentifier</key>\n\t<string>com.example.keep</string>\n\t<key>CFBundleName</key>\n\t<string>keep</string>\n\t<key>Other</key>\n\t<integer>1</integer>\n</dict>\n</plist>\n",
+   "returned": "Info.plist"
+  },
+  "corrupt": {
+   "after": {
+    "CFBundleIdentifier": "com.claude-swap.menubar",
+    "CFBundleName": "claude-swap"
+   },
+   "existing": "not a plist",
+   "returned": "Info.plist"
+  },
+  "empty-values": {
+   "after": {
+    "CFBundleIdentifier": "com.claude-swap.menubar",
+    "CFBundleName": "claude-swap"
+   },
+   "existing": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>CFBundleIdentifier</key>\n\t<string></string>\n\t<key>CFBundleName</key>\n\t<string></string>\n</dict>\n</plist>\n",
+   "returned": "Info.plist"
+  },
+  "id-only": {
+   "after": {
+    "CFBundleIdentifier": "com.example.id",
+    "CFBundleName": "claude-swap"
+   },
+   "existing": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>CFBundleIdentifier</key>\n\t<string>com.example.id</string>\n</dict>\n</plist>\n",
+   "returned": "Info.plist"
+  },
+  "name-only": {
+   "after": {
+    "CFBundleIdentifier": "com.claude-swap.menubar",
+    "CFBundleName": "named"
+   },
+   "existing": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>CFBundleName</key>\n\t<string>named</string>\n</dict>\n</plist>\n",
+   "returned": "Info.plist"
+  },
+  "not-a-dict": {
+   "after": {
+    "CFBundleIdentifier": "com.claude-swap.menubar",
+    "CFBundleName": "claude-swap"
+   },
+   "existing": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<array>\n\t<integer>1</integer>\n\t<integer>2</integer>\n</array>\n</plist>\n",
+   "returned": "Info.plist"
+  }
+ },
+ "notification_identity_off_macos": {
+  "returned": null,
+  "wrote": false
+ },
+ "paths": {
+  "domain_target": "gui/501",
+  "log_paths": [
+   "/golden-home/Library/Logs/com.cswap.menubar.log",
+   "/golden-home/Library/Logs/com.cswap.menubar.err"
+  ],
+  "plist_path": "/golden-home/Library/LaunchAgents/com.cswap.menubar.plist",
+  "service_target": "gui/501/com.cswap.menubar",
+  "session_plist_path": "/golden-home/.claude-swap-backup/com.cswap.menubar.plist",
+  "worker_stamp_path": "/golden-home/.claude-swap-backup/menubar_worker.json"
+ },
+ "plists": {
+  "console-script": {
+   "dict": {
+    "EnvironmentVariables": {
+     "PATH": "/golden-home/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    },
+    "KeepAlive": {
+     "SuccessfulExit": false
+    },
+    "Label": "com.cswap.menubar",
+    "ProcessType": "Interactive",
+    "ProgramArguments": [
+     "/golden-home/.local/bin/cswap",
+     "menubar",
+     "--foreground"
+    ],
+    "RunAtLoad": true,
+    "StandardErrorPath": "/golden-home/Library/Logs/com.cswap.menubar.err",
+    "StandardOutPath": "/golden-home/Library/Logs/com.cswap.menubar.log"
+   },
+   "env": {},
+   "path_env": "/golden-home/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+   "program": [
+    "/golden-home/.local/bin/cswap"
+   ],
+   "program_arguments": [
+    "/golden-home/.local/bin/cswap",
+    "menubar",
+    "--foreground"
+   ],
+   "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>EnvironmentVariables</key>\n\t<dict>\n\t\t<key>PATH</key>\n\t\t<string>/golden-home/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>\n\t</dict>\n\t<key>KeepAlive</key>\n\t<dict>\n\t\t<key>SuccessfulExit</key>\n\t\t<false/>\n\t</dict>\n\t<key>Label</key>\n\t<string>com.cswap.menubar</string>\n\t<key>ProcessType</key>\n\t<string>Interactive</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/golden-home/.local/bin/cswap</string>\n\t\t<string>menubar</string>\n\t\t<string>--foreground</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>StandardErrorPath</key>\n\t<string>/golden-home/Library/Logs/com.cswap.menubar.err</string>\n\t<key>StandardOutPath</key>\n\t<string>/golden-home/Library/Logs/com.cswap.menubar.log</string>\n</dict>\n</plist>\n"
+  },
+  "forwarded-env": {
+   "dict": {
+    "EnvironmentVariables": {
+     "CLAUDE_CONFIG_DIR": "/golden-home/profile-a",
+     "CLAUDE_SECURESTORAGE_CONFIG_DIR": "",
+     "HTTPS_PROXY": "http://proxy.test:3128",
+     "HTTP_PROXY": "",
+     "NO_PROXY": "",
+     "PATH": "/golden-home/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+     "SSL_CERT_DIR": "",
+     "SSL_CERT_FILE": "/etc/ssl/cert.pem",
+     "XDG_DATA_HOME": "/golden-home/xdg",
+     "http_proxy": "http://user:pw@proxy.test:8080",
+     "https_proxy": "",
+     "no_proxy": "localhost,127.0.0.1"
+    },
+    "KeepAlive": {
+     "SuccessfulExit": false
+    },
+    "Label": "com.cswap.menubar",
+    "ProcessType": "Interactive",
+    "ProgramArguments": [
+     "/golden-home/.local/bin/cswap",
+     "menubar",
+     "--foreground"
+    ],
+    "RunAtLoad": true,
+    "StandardErrorPath": "/golden-home/Library/Logs/com.cswap.menubar.err",
+    "StandardOutPath": "/golden-home/Library/Logs/com.cswap.menubar.log"
+   },
+   "env": {
+    "ANTHROPIC_API_KEY": "unrelated-value",
+    "CLAUDE_CONFIG_DIR": "/golden-home/profile-a",
+    "CLAUDE_SECURESTORAGE_CONFIG_DIR": "",
+    "HOME": "/elsewhere",
+    "HTTPS_PROXY": "http://proxy.test:3128",
+    "HTTP_PROXY": "",
+    "NO_PROXY": "",
+    "PATH": "/not/forwarded",
+    "SSL_CERT_DIR": "",
+    "SSL_CERT_FILE": "/etc/ssl/cert.pem",
+    "XDG_DATA_HOME": "/golden-home/xdg",
+    "all_proxy": "socks5://not-forwarded",
+    "http_proxy": "http://user:pw@proxy.test:8080",
+    "https_proxy": "",
+    "no_proxy": "localhost,127.0.0.1"
+   },
+   "path_env": "/golden-home/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+   "program": [
+    "/golden-home/.local/bin/cswap"
+   ],
+   "program_arguments": [
+    "/golden-home/.local/bin/cswap",
+    "menubar",
+    "--foreground"
+   ],
+   "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>EnvironmentVariables</key>\n\t<dict>\n\t\t<key>CLAUDE_CONFIG_DIR</key>\n\t\t<string>/golden-home/profile-a</string>\n\t\t<key>CLAUDE_SECURESTORAGE_CONFIG_DIR</key>\n\t\t<string></string>\n\t\t<key>HTTPS_PROXY</key>\n\t\t<string>http://proxy.test:3128</string>\n\t\t<key>HTTP_PROXY</key>\n\t\t<string></string>\n\t\t<key>NO_PROXY</key>\n\t\t<string></string>\n\t\t<key>PATH</key>\n\t\t<string>/golden-home/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>\n\t\t<key>SSL_CERT_DIR</key>\n\t\t<string></string>\n\t\t<key>SSL_CERT_FILE</key>\n\t\t<string>/etc/ssl/cert.pem</string>\n\t\t<key>XDG_DATA_HOME</key>\n\t\t<string>/golden-home/xdg</string>\n\t\t<key>http_proxy</key>\n\t\t<string>http://user:pw@proxy.test:8080</string>\n\t\t<key>https_proxy</key>\n\t\t<string></string>\n\t\t<key>no_proxy</key>\n\t\t<string>localhost,127.0.0.1</string>\n\t</dict>\n\t<key>KeepAlive</key>\n\t<dict>\n\t\t<key>SuccessfulExit</key>\n\t\t<false/>\n\t</dict>\n\t<key>Label</key>\n\t<string>com.cswap.menubar</string>\n\t<key>ProcessType</key>\n\t<string>Interactive</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/golden-home/.local/bin/cswap</string>\n\t\t<string>menubar</string>\n\t\t<string>--foreground</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>StandardErrorPath</key>\n\t<string>/golden-home/Library/Logs/com.cswap.menubar.err</string>\n\t<key>StandardOutPath</key>\n\t<string>/golden-home/Library/Logs/com.cswap.menubar.log</string>\n</dict>\n</plist>\n"
+  },
+  "framework-fallback": {
+   "dict": {
+    "EnvironmentVariables": {
+     "PATH": "/Library/Frameworks/Python.framework/Versions/3.12/bin:/golden-home/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    },
+    "KeepAlive": {
+     "SuccessfulExit": false
+    },
+    "Label": "com.cswap.menubar",
+    "ProcessType": "Interactive",
+    "ProgramArguments": [
+     "/Library/Frameworks/Python.framework/Versions/3.12/bin/python3.12",
+     "-m",
+     "claude_swap",
+     "menubar",
+     "--foreground"
+    ],
+    "RunAtLoad": true,
+    "StandardErrorPath": "/golden-home/Library/Logs/com.cswap.menubar.err",
+    "StandardOutPath": "/golden-home/Library/Logs/com.cswap.menubar.log"
+   },
+   "env": {},
+   "path_env": "/Library/Frameworks/Python.framework/Versions/3.12/bin:/golden-home/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+   "program": [
+    "/Library/Frameworks/Python.framework/Versions/3.12/bin/python3.12",
+    "-m",
+    "claude_swap"
+   ],
+   "program_arguments": [
+    "/Library/Frameworks/Python.framework/Versions/3.12/bin/python3.12",
+    "-m",
+    "claude_swap",
+    "menubar",
+    "--foreground"
+   ],
+   "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>EnvironmentVariables</key>\n\t<dict>\n\t\t<key>PATH</key>\n\t\t<string>/Library/Frameworks/Python.framework/Versions/3.12/bin:/golden-home/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>\n\t</dict>\n\t<key>KeepAlive</key>\n\t<dict>\n\t\t<key>SuccessfulExit</key>\n\t\t<false/>\n\t</dict>\n\t<key>Label</key>\n\t<string>com.cswap.menubar</string>\n\t<key>ProcessType</key>\n\t<string>Interactive</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/Library/Frameworks/Python.framework/Versions/3.12/bin/python3.12</string>\n\t\t<string>-m</string>\n\t\t<string>claude_swap</string>\n\t\t<string>menubar</string>\n\t\t<string>--foreground</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>StandardErrorPath</key>\n\t<string>/golden-home/Library/Logs/com.cswap.menubar.err</string>\n\t<key>StandardOutPath</key>\n\t<string>/golden-home/Library/Logs/com.cswap.menubar.log</string>\n</dict>\n</plist>\n"
+  },
+  "interpreter-fallback": {
+   "dict": {
+    "EnvironmentVariables": {
+     "PATH": "/opt/py/bin:/golden-home/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    },
+    "KeepAlive": {
+     "SuccessfulExit": false
+    },
+    "Label": "com.cswap.menubar",
+    "ProcessType": "Interactive",
+    "ProgramArguments": [
+     "/opt/py/bin/python3.12",
+     "-m",
+     "claude_swap",
+     "menubar",
+     "--foreground"
+    ],
+    "RunAtLoad": true,
+    "StandardErrorPath": "/golden-home/Library/Logs/com.cswap.menubar.err",
+    "StandardOutPath": "/golden-home/Library/Logs/com.cswap.menubar.log"
+   },
+   "env": {},
+   "path_env": "/opt/py/bin:/golden-home/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+   "program": [
+    "/opt/py/bin/python3.12",
+    "-m",
+    "claude_swap"
+   ],
+   "program_arguments": [
+    "/opt/py/bin/python3.12",
+    "-m",
+    "claude_swap",
+    "menubar",
+    "--foreground"
+   ],
+   "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>EnvironmentVariables</key>\n\t<dict>\n\t\t<key>PATH</key>\n\t\t<string>/opt/py/bin:/golden-home/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>\n\t</dict>\n\t<key>KeepAlive</key>\n\t<dict>\n\t\t<key>SuccessfulExit</key>\n\t\t<false/>\n\t</dict>\n\t<key>Label</key>\n\t<string>com.cswap.menubar</string>\n\t<key>ProcessType</key>\n\t<string>Interactive</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/opt/py/bin/python3.12</string>\n\t\t<string>-m</string>\n\t\t<string>claude_swap</string>\n\t\t<string>menubar</string>\n\t\t<string>--foreground</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>StandardErrorPath</key>\n\t<string>/golden-home/Library/Logs/com.cswap.menubar.err</string>\n\t<key>StandardOutPath</key>\n\t<string>/golden-home/Library/Logs/com.cswap.menubar.log</string>\n</dict>\n</plist>\n"
+  },
+  "markup-in-path": {
+   "dict": {
+    "EnvironmentVariables": {
+     "PATH": "/golden-home/odd & <dir>/bin:/golden-home/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+     "SSL_CERT_FILE": "/a&b/<c>.pem"
+    },
+    "KeepAlive": {
+     "SuccessfulExit": false
+    },
+    "Label": "com.cswap.menubar",
+    "ProcessType": "Interactive",
+    "ProgramArguments": [
+     "/golden-home/odd & <dir>/bin/cswap",
+     "menubar",
+     "--foreground"
+    ],
+    "RunAtLoad": true,
+    "StandardErrorPath": "/golden-home/Library/Logs/com.cswap.menubar.err",
+    "StandardOutPath": "/golden-home/Library/Logs/com.cswap.menubar.log"
+   },
+   "env": {
+    "SSL_CERT_FILE": "/a&b/<c>.pem"
+   },
+   "path_env": "/golden-home/odd & <dir>/bin:/golden-home/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+   "program": [
+    "/golden-home/odd & <dir>/bin/cswap"
+   ],
+   "program_arguments": [
+    "/golden-home/odd & <dir>/bin/cswap",
+    "menubar",
+    "--foreground"
+   ],
+   "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>EnvironmentVariables</key>\n\t<dict>\n\t\t<key>PATH</key>\n\t\t<string>/golden-home/odd &amp; &lt;dir&gt;/bin:/golden-home/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>\n\t\t<key>SSL_CERT_FILE</key>\n\t\t<string>/a&amp;b/&lt;c&gt;.pem</string>\n\t</dict>\n\t<key>KeepAlive</key>\n\t<dict>\n\t\t<key>SuccessfulExit</key>\n\t\t<false/>\n\t</dict>\n\t<key>Label</key>\n\t<string>com.cswap.menubar</string>\n\t<key>ProcessType</key>\n\t<string>Interactive</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/golden-home/odd &amp; &lt;dir&gt;/bin/cswap</string>\n\t\t<string>menubar</string>\n\t\t<string>--foreground</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>StandardErrorPath</key>\n\t<string>/golden-home/Library/Logs/com.cswap.menubar.err</string>\n\t<key>StandardOutPath</key>\n\t<string>/golden-home/Library/Logs/com.cswap.menubar.log</string>\n</dict>\n</plist>\n"
+  },
+  "program-in-usr-bin": {
+   "dict": {
+    "EnvironmentVariables": {
+     "PATH": "/usr/bin:/golden-home/.local/bin:/opt/homebrew/bin:/usr/local/bin:/bin:/usr/sbin:/sbin"
+    },
+    "KeepAlive": {
+     "SuccessfulExit": false
+    },
+    "Label": "com.cswap.menubar",
+    "ProcessType": "Interactive",
+    "ProgramArguments": [
+     "/usr/bin/cswap",
+     "menubar",
+     "--foreground"
+    ],
+    "RunAtLoad": true,
+    "StandardErrorPath": "/golden-home/Library/Logs/com.cswap.menubar.err",
+    "StandardOutPath": "/golden-home/Library/Logs/com.cswap.menubar.log"
+   },
+   "env": {},
+   "path_env": "/usr/bin:/golden-home/.local/bin:/opt/homebrew/bin:/usr/local/bin:/bin:/usr/sbin:/sbin",
+   "program": [
+    "/usr/bin/cswap"
+   ],
+   "program_arguments": [
+    "/usr/bin/cswap",
+    "menubar",
+    "--foreground"
+   ],
+   "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>EnvironmentVariables</key>\n\t<dict>\n\t\t<key>PATH</key>\n\t\t<string>/usr/bin:/golden-home/.local/bin:/opt/homebrew/bin:/usr/local/bin:/bin:/usr/sbin:/sbin</string>\n\t</dict>\n\t<key>KeepAlive</key>\n\t<dict>\n\t\t<key>SuccessfulExit</key>\n\t\t<false/>\n\t</dict>\n\t<key>Label</key>\n\t<string>com.cswap.menubar</string>\n\t<key>ProcessType</key>\n\t<string>Interactive</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/usr/bin/cswap</string>\n\t\t<string>menubar</string>\n\t\t<string>--foreground</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>StandardErrorPath</key>\n\t<string>/golden-home/Library/Logs/com.cswap.menubar.err</string>\n\t<key>StandardOutPath</key>\n\t<string>/golden-home/Library/Logs/com.cswap.menubar.log</string>\n</dict>\n</plist>\n"
+  },
+  "program-in-usr-local-bin": {
+   "dict": {
+    "EnvironmentVariables": {
+     "PATH": "/usr/local/bin:/golden-home/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    },
+    "KeepAlive": {
+     "SuccessfulExit": false
+    },
+    "Label": "com.cswap.menubar",
+    "ProcessType": "Interactive",
+    "ProgramArguments": [
+     "/usr/local/bin/cswap",
+     "menubar",
+     "--foreground"
+    ],
+    "RunAtLoad": true,
+    "StandardErrorPath": "/golden-home/Library/Logs/com.cswap.menubar.err",
+    "StandardOutPath": "/golden-home/Library/Logs/com.cswap.menubar.log"
+   },
+   "env": {},
+   "path_env": "/usr/local/bin:/golden-home/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+   "program": [
+    "/usr/local/bin/cswap"
+   ],
+   "program_arguments": [
+    "/usr/local/bin/cswap",
+    "menubar",
+    "--foreground"
+   ],
+   "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>EnvironmentVariables</key>\n\t<dict>\n\t\t<key>PATH</key>\n\t\t<string>/usr/local/bin:/golden-home/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>\n\t</dict>\n\t<key>KeepAlive</key>\n\t<dict>\n\t\t<key>SuccessfulExit</key>\n\t\t<false/>\n\t</dict>\n\t<key>Label</key>\n\t<string>com.cswap.menubar</string>\n\t<key>ProcessType</key>\n\t<string>Interactive</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/usr/local/bin/cswap</string>\n\t\t<string>menubar</string>\n\t\t<string>--foreground</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>StandardErrorPath</key>\n\t<string>/golden-home/Library/Logs/com.cswap.menubar.err</string>\n\t<key>StandardOutPath</key>\n\t<string>/golden-home/Library/Logs/com.cswap.menubar.log</string>\n</dict>\n</plist>\n"
+  },
+  "relative-program": {
+   "dict": {
+    "EnvironmentVariables": {
+     "PATH": "/golden-home/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    },
+    "KeepAlive": {
+     "SuccessfulExit": false
+    },
+    "Label": "com.cswap.menubar",
+    "ProcessType": "Interactive",
+    "ProgramArguments": [
+     "cswap",
+     "menubar",
+     "--foreground"
+    ],
+    "RunAtLoad": true,
+    "StandardErrorPath": "/golden-home/Library/Logs/com.cswap.menubar.err",
+    "StandardOutPath": "/golden-home/Library/Logs/com.cswap.menubar.log"
+   },
+   "env": {},
+   "path_env": "/golden-home/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+   "program": [
+    "cswap"
+   ],
+   "program_arguments": [
+    "cswap",
+    "menubar",
+    "--foreground"
+   ],
+   "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>EnvironmentVariables</key>\n\t<dict>\n\t\t<key>PATH</key>\n\t\t<string>/golden-home/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>\n\t</dict>\n\t<key>KeepAlive</key>\n\t<dict>\n\t\t<key>SuccessfulExit</key>\n\t\t<false/>\n\t</dict>\n\t<key>Label</key>\n\t<string>com.cswap.menubar</string>\n\t<key>ProcessType</key>\n\t<string>Interactive</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>cswap</string>\n\t\t<string>menubar</string>\n\t\t<string>--foreground</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>StandardErrorPath</key>\n\t<string>/golden-home/Library/Logs/com.cswap.menubar.err</string>\n\t<key>StandardOutPath</key>\n\t<string>/golden-home/Library/Logs/com.cswap.menubar.log</string>\n</dict>\n</plist>\n"
+  }
+ },
+ "source": "claude-swap 1.2.0 (realiti4/claude-swap, MIT): launch_agent.py and menubar.py pure functions"
+}

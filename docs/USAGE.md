@@ -131,6 +131,62 @@ automatic before, as the loop does; Codex Swap waits for that before it exits
 or saves your next account change. While a `coswap auto` loop is live, `l`
 says so and the view stays in dry-run.
 
+### Menu bar (macOS)
+
+Claude Swap's optional menu bar app is being ported in two steps. The service
+that runs it, its wrapper app and the commands below are in place; the menu
+itself (account rows, switching, auto-switch, notifications, settings) arrives
+in the next phase, P8b. Until then `coswap menubar` and `coswap menubar
+--install-service` print `The menu bar app is not built yet (phase P8b)` and
+install nothing, while `--service-status` and `--uninstall-service` work.
+
+It needs the `menubar` extra (rumps, macOS only), installed from your checkout:
+
+```sh
+uv tool install --force --reinstall '.[menubar]'   # or: pipx install --force '.[menubar]'
+coswap menubar
+```
+
+`coswap menubar` hands the menu bar to launchd and returns: it keeps running
+after you close the terminal, comes back at login, and is restarted if it
+crashes. The first run registers it at login and says so; later runs start a
+quit menu bar, move the service to a new install of `coswap`, restart one that
+runs an older build, or report that it is already running. *Quit* in the menu
+stops it until the next login; *Settings → Start at login* turns the login
+start off (the LaunchAgent then waits in the data root and lasts the session).
+A service switched off under System Settings → General → Login Items &
+Extensions still starts when you ask, with a note that macOS will not start it
+at login.
+
+```sh
+coswap menubar --service-status      # running? pid? starts at login? build? auto-switch on?
+coswap menubar --auto-switch         # turn auto-switch on (--no-auto-switch: off)
+coswap menubar --install-service     # register at login from this shell and (re)start it
+coswap menubar --uninstall-service   # stop it and remove the LaunchAgent, wrapper app and logs
+coswap menubar --foreground          # run attached to this terminal, for debugging
+```
+
+Auto-switching is off until you turn it on, with *Settings → Auto-switch
+accounts* in the menu or `coswap menubar --auto-switch`. It will run the same
+engine as `coswap auto` with the same `autoswitch.*` settings. A menu bar with
+auto-switch on is a live auto-switch engine: it owns the pins it writes and
+hands them back as the loop does when it stops (Quit, turning the toggle off,
+or launchd stopping it for a restart, an upgrade or an uninstall).
+
+The service follows the shell that installed it: launchd does not inherit your
+shell's environment, so the LaunchAgent carries the proxy and certificate
+variables (`HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`, ...) and `CODEX_HOME`,
+`CODEX_MULTI_AUTH_DIR` and `XDG_DATA_HOME`, so it manages the same pool and
+data root. `--install-service` from a shell with other values says what
+changed. Its log is `~/Library/Logs/com.codexswap.menubar.err`. The app runs
+from a small wrapper, `/Applications/codex-swap Menubar.app`, so menu bar
+managers (Ice, Bartender and others) can see its icon; set
+`CODEX_SWAP_NO_BUNDLE=1` to run without it. A Homebrew or python.org
+(framework) Python is known not to draw the icon on macOS 26 and later; the
+command warns about it and names a uv-managed reinstall. `coswap upgrade`
+restarts a running menu bar when the build changed, and `coswap purge` removes
+the service, the wrapper app and the logs too.
+
 ### Session accounts
 
 `coswap run <num|email|alias> [-- <codex arguments>]` is Claude Swap's session
@@ -422,10 +478,12 @@ when it lapses, the machine fetches for itself again.
 | `export <path\|-> [--account <num\|email\|alias>] [--full]` | Write every saved account (or one) with its login to a file (0600) or stdout; see [Back up and move accounts](#back-up-and-move-accounts). The file holds refresh tokens. |
 | `import <path\|-> [--force]` | Add the file's accounts; skip saved ones, or overwrite them in place with `--force`. A saved login known to be dead is replaced without `--force`. |
 | `import-usage <path\|-> [--hold S]` | Adopt another machine's newer usage readings from its `list --json`; `--hold` keeps this machine from fetching those accounts for S seconds (0 lifts it). |
-| `purge [--yes]` | Remove Codex Swap's own data directory (settings, aliases, directory mappings, usage cache, sessions, log) and the old preferences file after a confirmation. The shared account pool and the Codex home are never touched. Refused while a `coswap run` session is live. |
+| `purge [--yes]` | Remove Codex Swap's own data directory (settings, aliases, directory mappings, usage cache, sessions, log) and the old preferences file after a confirmation. On macOS a purge that went ahead also removes the menu bar's LaunchAgent, wrapper app and logs. The shared account pool and the Codex home are never touched. Refused while a `coswap run` session is live. |
 | `run [num\|email\|alias] [-- <codex arguments>]` | Launch a local interactive Codex session, resume, or fork through the managed router. With an account (or the current directory's mapping), that account serves this terminal only; see [Session accounts](#session-accounts). Exits with Codex's exit code. |
 | `map [<num\|email\|alias> [path]]` | Map a directory (default: the current one) to an account for `run`, or list the mappings. |
 | `unmap [path]` | Remove a directory's mapping (default: the current directory). |
+| `menubar [--auto-switch\|--no-auto-switch]` | macOS: start the menu bar through launchd and return (first use registers it at login); `--auto-switch` turns its auto-switch on first. Needs the `menubar` extra. Until phase P8b builds the app it refuses and installs nothing; see [Menu bar (macOS)](#menu-bar-macos). |
+| `menubar --install-service [--auto-switch\|--no-auto-switch]`, `--uninstall-service`, `--service-status`, `--foreground` | Register the menu bar at login from this shell and (re)start it (refused until P8b); stop it and remove the LaunchAgent, its launchd override, the wrapper app, the logs and the worker stamp; report whether it is installed, running (with its pid and build) and set to start at login, and whether auto-switch is on; or run it attached to this terminal. |
 | `upgrade`, `update` | Upgrade the installed commands with the tool that installed them: `uv tool upgrade --reinstall codex-swap-tui` for a uv install, which rebuilds an install from a checkout from that checkout (update it first, for example with `git pull`), or `pipx upgrade codex-swap-tui`. Then it reports what is on disk: `upgraded: A -> B`, `rebuilt from <checkout>`, `unchanged: … update that checkout first`, or `still at`. Refused before anything runs when the checkout is gone; on Windows it prints the command to run instead. Takes no other options. |
 | `help`, `--help`, `--version` | Show CLI help (each verb also has `--help`) or print the installed version. |
 | `--debug` | Added to any command, before a `run` command's `--`: log details to stderr as well as to the log file. |
@@ -487,6 +545,17 @@ account pool.
 | `sessions/` | One small file per running `coswap run` (its directory and session account), removed when it ends. |
 | `autoswitch_state.json` | The auto-switch loop's cooldown, last switch, quarantined logins (by a hash of the token, never the token) and, while a live loop runs, the pin it owns and the mode before it. |
 | `codex-swap.log` | Failed usage requests and other notes, rotated at 1 MB with three older copies. |
+| `menubar_settings.json` | The menu bar's display choices and its auto-switch toggle (macOS). |
+| `menubar_worker.json` | The running menu bar's process id and build, so `coswap menubar` and `coswap upgrade` can tell an old build. |
+| `com.codexswap.menubar.plist` | The menu bar's LaunchAgent while *Start at login* is off. |
+
+On macOS the menu bar also keeps files outside the data root: its LaunchAgent
+`~/Library/LaunchAgents/com.codexswap.menubar.plist`, its logs
+`~/Library/Logs/com.codexswap.menubar.log` and `.err`, the wrapper app
+`/Applications/codex-swap Menubar.app` (in the data root when `/Applications`
+is not writable), and, when it runs without that app, a small `Info.plist`
+beside the Python it runs (for notifications). `coswap menubar
+--uninstall-service` and `coswap purge` remove all but the last.
 
 The first time Codex Swap reads its settings, a theme saved by an earlier
 version in `~/.config/codex-swap/preferences.json` is copied into
@@ -531,6 +600,9 @@ output is not a terminal.
 | A usage reading looks old | An idle account is asked about every ten minutes, and an account that hit the usage endpoint's rate limit waits longer. Press `f` to fetch every reading older than three minutes. Failed requests are recorded in `codex-swap.log`. |
 | The command is missing after installing | Open a new terminal and check that uv's tool directory is on `PATH` (`uv tool update-shell` adds it). |
 | `upgrade` says the checkout no longer exists | The commands were installed from a checkout that has moved or been deleted. Run the command it prints (`uv tool install --force --reinstall .` for uv) from the checkout's current location. |
+| `coswap menubar` says the menu bar app is not built yet | This version has the menu bar's service and commands, not the menu itself (phase P8b). Nothing was installed. |
+| `coswap menubar` asks for the 'menubar' extra | Install it from your checkout: `uv tool install --force --reinstall '.[menubar]'` (or the pipx command it prints). |
+| The menu bar is running but no icon appears | On macOS 26 and later a framework Python (Homebrew, python.org) does not draw it; reinstall with a uv-managed Python (`uv tool install --managed-python --force --reinstall '.[menubar]'`). `~/Library/Logs/com.codexswap.menubar.err` has the warning. |
 | `upgrade` could not detect the install method | The commands were not installed with `uv tool` or pipx (for example with `pip install -e .`). Use one of the commands it prints from your checkout, or `git pull` for an editable install. |
 | uv says "Nothing to upgrade" during `upgrade` | That is uv's wording for an unchanged version. The line `upgrade` prints after it (`rebuilt`, `unchanged` or `upgraded`) says what changed on disk. |
 
