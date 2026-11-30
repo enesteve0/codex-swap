@@ -375,6 +375,30 @@ async def test_ctrl_c_on_a_live_view_restores_before_the_app_exits() -> None:
         assert restored_to("b") and "owner" not in state()
 
 
+async def test_the_signal_handler_finishes_the_hand_back_before_it_returns(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A closed terminal can stall the event loop, so the SIGHUP/SIGTERM handler itself hands the pin
+    back on the main thread before it returns; the app's own exit comes after and must not be needed."""
+    from codex_swap.tui import app as app_module
+    monkeypatch.setattr(app_module, "SIGNAL_EXIT_GRACE_S", 10**6)  # keep the exit watchdog out of pytest
+    scenario()
+    async with auto_view(EngineBackend()) as (app, pilot):
+        await live_and_switched(app, pilot)
+        app._on_terminate_signal(signal.SIGTERM, None)
+        assert restored_to("b") and "owner" not in state()
+        await eventually(pilot, lambda: not app.is_running)
+
+
+async def test_y_confirms_going_live() -> None:
+    scenario()
+    async with auto_view(EngineBackend()) as (app, pilot):
+        await pilot.press("l")
+        await settle(pilot)
+        assert app.view == "confirm"
+        await pilot.press("y")
+        await eventually(pilot, lambda: badge(app) == "LIVE")
+        await eventually(pilot, lambda: pinned_name() == "b")
+
+
 async def test_an_exit_that_bypasses_quit_still_hands_the_pin_back() -> None:
     scenario()
     async with auto_view(EngineBackend()) as (app, pilot):
