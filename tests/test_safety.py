@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import GUI_MODULES, PROTECTED, REAL_HOME, REFUSED, SERVICE_COMMANDS, _guard
+from conftest import GUI_MODULES, PROTECTED, REAL_HOME, REFUSED, SERVICE_COMMANDS, _guard, _refuse_real_package_manager
 
 
 def test_writes_under_real_codex_home_are_refused() -> None:
@@ -46,6 +46,21 @@ def test_a_real_package_manager_is_never_started() -> None:
     with pytest.raises(PermissionError, match="real package manager"):
         subprocess.run([shutil.which("uv"), "--version"], capture_output=True, check=False, env={"PATH": ""})
     assert len(REFUSED) == 2
+    REFUSED.clear()
+
+
+def test_a_windows_command_line_is_read_too() -> None:
+    """Windows audits Popen's command line as one string (list2cmdline's quoting), not as a list."""
+    real = shutil.which("uv")
+    if real is None:
+        pytest.skip("uv is not on PATH")
+    for command_line in ("uv --version", f'"{real}" --version', subprocess.list2cmdline([real, "--version"])):
+        with pytest.raises(PermissionError, match="real package manager"):
+            _refuse_real_package_manager((None, command_line, None, None))
+    with pytest.raises(PermissionError, match="system service command: launchctl$"):
+        _refuse_real_package_manager(("C:\\Windows\\system32\\cmd.exe",
+                                      'C:\\Windows\\system32\\cmd.exe /c "launchctl print"', None, None))
+    assert len(REFUSED) == 4
     REFUSED.clear()
 
 

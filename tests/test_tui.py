@@ -13,7 +13,8 @@ from typing import AsyncIterator
 import pytest
 from rich.text import Text
 from textual.pilot import Pilot
-from textual.widgets import ListView, Static
+from textual.widgets import Footer, ListView, Static
+from textual.widgets._footer import FooterKey  # What the footer currently holds (settle).
 
 from autoswitch_fixtures import STARTED, stop_all_engines
 from codex_swap.autoswitch import AutoSwitchEngine, AutoSwitchEvent
@@ -155,8 +156,27 @@ async def settle(pilot: Pilot) -> None:
             continue
         current = screen(pilot.app)
         if current == previous:
-            return
+            if footer_current(pilot.app, current):
+                return
+            # Textual's Footer redraws its key hints after a bindings signal and a refresh, which can
+            # leave the rest of the screen unchanged for a few frames on a slow machine (Windows CI).
+            await pilot.pause(0.02)
         previous = current
+
+
+def footer_current(app: CodexSwapApp, text: str) -> bool:
+    """Whether the active screen's footer, when it has one, holds the screen's current key hints
+    (one per action, as Footer.compose picks them) and has drawn its bottom row."""
+    footer = next(iter(app.screen.query(Footer)), None)
+    if footer is None:
+        return True
+    wanted: dict[str, str] = {}
+    for _, binding, _, _ in app.screen.active_bindings.values():
+        if binding.show:
+            wanted.setdefault(binding.action, binding.description)
+    shown = [(key.action, key.description) for key in footer.query(FooterKey)]
+    lines = text.splitlines()
+    return shown == list(wanted.items()) and bool(lines) and bool(lines[-1].strip())
 
 
 @asynccontextmanager

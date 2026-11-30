@@ -58,7 +58,7 @@ def test_reads_are_forgiving_and_create_nothing() -> None:
     store = AccountsMeta()
     assert store.load(["k"]) == {"k": AccountMeta()}
     assert not data_paths.data_root().exists()
-    data_paths.data_root().mkdir()
+    data_paths.data_root().mkdir(parents=True)
     for text in ("{broken", "[]", json.dumps({"schemaVersion": 2, "accounts": {"k": {"alias": "dev"}}})):
         store.path.write_text(text)
         assert store.load(["k"])["k"] == AccountMeta()

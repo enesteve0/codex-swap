@@ -14,6 +14,7 @@ from typing import Any
 from codex_swap import data_paths
 from codex_swap.autoswitch import AutoSwitchEngine, AutoSwitchEvent, NoSwitchEvent, SwitchEvent
 from codex_swap.autoswitch_pool import PoolSource
+from codex_swap.fsutil import read_text_with_retry
 from codex_swap.model import Quota, Window, key, ref
 from codex_swap.pool import paths, store
 from codex_swap.settings import AutoSwitchSettings
@@ -196,4 +197,4 @@ class Harness:
 
 def state() -> dict[str, Any]:
     path = data_paths.autoswitch_state_path()
-    return json.loads(path.read_text()) if path.exists() else {}
+    return json.loads(read_text_with_retry(path)) if path.exists() else {}

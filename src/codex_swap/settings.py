@@ -32,7 +32,7 @@ from typing import Any
 
 from . import data_paths
 from .backend import BackendError
-from .fsutil import atomic_write_json, atomic_write_text, make_private_dirs, publish_target
+from .fsutil import atomic_write_json, atomic_write_text, make_private_dirs, publish_target, read_text_with_retry
 
 SETTINGS_SCHEMA_VERSION = 1
 SETTINGS_FILENAME = "settings.json"
@@ -247,7 +247,7 @@ def _create_exclusive(path: Path, text: str) -> None:
 
 def _read_existing(path: Path) -> dict:
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(read_text_with_retry(path))
     except FileNotFoundError:  # A dangling symlink, or removed meanwhile.
         return {}
     except (OSError, ValueError) as error:
@@ -439,7 +439,7 @@ def _read_raw_for_write(path: Path) -> dict:
     if not os.path.lexists(path):
         return _migrated(path)
     try:
-        text = path.read_text(encoding="utf-8")
+        text = read_text_with_retry(path)
     except FileNotFoundError:  # A dangling symlink: the write lands where it points.
         return {}
     except (OSError, UnicodeDecodeError) as error:

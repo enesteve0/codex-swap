@@ -31,7 +31,7 @@ from typing import Any
 
 from . import data_paths
 from .backend import BackendError
-from .fsutil import atomic_write_json, publish_target
+from .fsutil import atomic_write_json, publish_target, read_text_with_retry
 from .locking import FileLock
 
 SCHEMA_VERSION = 1
@@ -163,7 +163,7 @@ class AccountsMeta:
 
     def _records(self) -> dict[str, Any]:
         try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
+            raw = json.loads(read_text_with_retry(self.path))
         except FileNotFoundError:
             return {}
         except (OSError, ValueError) as error:
@@ -189,7 +189,7 @@ class AccountsMeta:
         if not os.path.lexists(self.path):
             return {"schemaVersion": SCHEMA_VERSION, "accounts": {}}
         try:
-            text = self.path.read_text(encoding="utf-8")
+            text = read_text_with_retry(self.path)
         except FileNotFoundError:  # A dangling symlink: the write lands where it points.
             return {"schemaVersion": SCHEMA_VERSION, "accounts": {}}
         except (OSError, UnicodeDecodeError) as error:

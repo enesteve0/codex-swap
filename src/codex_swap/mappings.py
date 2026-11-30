@@ -23,7 +23,7 @@ from typing import Any
 
 from . import data_paths
 from .backend import BackendError
-from .fsutil import atomic_write_json, publish_target
+from .fsutil import atomic_write_json, publish_target, read_text_with_retry
 from .locking import FileLock
 
 SCHEMA_VERSION = 1
@@ -51,7 +51,7 @@ class MappingStore:
     def load(self) -> dict[str, dict[str, Any]]:
         """The normalized-path to entry map; empty when the file is missing, corrupt or another version."""
         try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
+            raw = json.loads(read_text_with_retry(self.path))
         except (OSError, ValueError):
             return {}
         if not isinstance(raw, dict) or raw.get("schemaVersion") != SCHEMA_VERSION:
@@ -125,7 +125,7 @@ class MappingStore:
         if not os.path.lexists(self.path):
             return {"schemaVersion": SCHEMA_VERSION, "mappings": {}}
         try:
-            text = self.path.read_text(encoding="utf-8")
+            text = read_text_with_retry(self.path)
         except FileNotFoundError:  # A dangling symlink: the write lands where it points.
             return {"schemaVersion": SCHEMA_VERSION, "mappings": {}}
         except (OSError, UnicodeDecodeError) as error:

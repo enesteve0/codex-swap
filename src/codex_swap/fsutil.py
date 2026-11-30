@@ -34,8 +34,19 @@ _RESOLVE_STRICT = getattr(os.path, "ALLOW_MISSING", True)
 _TEMP_PREFIX_CHARS = 40
 
 
+_WINDOWS = sys.platform == "win32"
+
+
 def _transient(error: OSError) -> bool:
-    return sys.platform == "win32" and getattr(error, "winerror", None) in _TRANSIENT_WIN_ERRORS
+    """A Windows failure that passes once another process lets go of the file. os.replace reports
+    the Windows error code (``winerror``); open() reports only the C runtime's errno, EACCES for a
+    sharing or lock violation and for a file another process's replace left delete-pending."""
+    if not _WINDOWS:
+        return False
+    winerror = getattr(error, "winerror", None)
+    if winerror is not None:
+        return winerror in _TRANSIENT_WIN_ERRORS
+    return error.errno == errno.EACCES
 
 
 def read_text_with_retry(path: os.PathLike[str] | str, *, attempts: int = 10, initial_delay: float = 0.002) -> str:

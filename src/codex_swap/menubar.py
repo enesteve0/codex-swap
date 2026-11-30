@@ -54,7 +54,7 @@ from typing import Any, ClassVar, Protocol
 from . import data_paths
 from .backend import BackendError
 from .format import clock_text, countdown_text, whole_percent
-from .fsutil import atomic_write_bytes, atomic_write_json
+from .fsutil import atomic_write_bytes, atomic_write_json, read_text_with_retry
 from .locking import LockError
 from .model import AccountRef, Quota, SelectionError, Window, key
 from .pace import WEEKLY_PERIOD_S, compute_pace
@@ -156,7 +156,7 @@ class MenuBarSettings:
         """
         defaults = cls()
         try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
+            raw = json.loads(read_text_with_retry(path))
         except (OSError, ValueError):
             return defaults
         if not isinstance(raw, dict):

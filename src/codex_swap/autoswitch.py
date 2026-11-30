@@ -58,7 +58,7 @@ from . import data_paths, poll_policy, sessions
 from .accounts_meta import AccountPolicy
 from .autoswitch_pool import FRESHEN_BUFFER_MS, USAGE_TOKEN_EXPIRED, PoolSource, Restored, pin_key_of
 from .backend import BackendError
-from .fsutil import atomic_write_json
+from .fsutil import atomic_write_json, read_text_with_retry
 from .json_output import SCHEMA_VERSION
 from .lines import BindingWindow, binding_window, line_room, window_line
 from .locking import FileLock, LockError
@@ -491,7 +491,7 @@ def _state_path(state_path: Path | None) -> Path:
 
 def _read_state_file(path: Path) -> dict:
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(read_text_with_retry(path))
     except (OSError, ValueError, UnicodeDecodeError):
         return {}
     return raw if isinstance(raw, dict) else {}
