@@ -599,8 +599,10 @@ def test_purge_waits_for_a_worker_that_hands_back_after_the_bootout_returns(capf
             time.sleep(0.3)
             state = json.loads(data_paths.autoswitch_state_path().read_text())
             PoolSource().restore_automatic([state["owner"]["account"]])
-            data_paths.autoswitch_state_path().write_text(json.dumps({"schemaVersion": 1}))
+            # Marked before the record goes: dropping the owner is what purge waits for, so a mark after
+            # it could land after purge's own (this thread preempted in between).
             order.append("handed back")
+            data_paths.autoswitch_state_path().write_text(json.dumps({"schemaVersion": 1}))
             forget_live_engine()
         threading.Thread(target=later).start()
 

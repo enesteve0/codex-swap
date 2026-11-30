@@ -127,16 +127,40 @@ def _refuse_service_command(program: object) -> None:
         _refuse(f"test tried to run a system service command: {name}")
 
 
+def _command_words(command_line: str) -> list[str]:
+    """A command line's words, double quotes grouping (subprocess.list2cmdline's quoting)."""
+    words: list[str] = []
+    word: list[str] = []
+    quoted = started = False
+    for char in command_line:
+        if char == '"':
+            quoted, started = not quoted, True
+        elif char in " \t" and not quoted:
+            if started:
+                words.append("".join(word))
+            word, started = [], False
+        else:
+            word.append(char)
+            started = True
+    if started:
+        words.append("".join(word))
+    return words
+
+
 def _refuse_real_package_manager(args: tuple) -> None:
     """A `uv` or `pipx` started by a test must resolve to a fake under the temporary directory."""
     executable, argv = args[0], args[1]
+    if isinstance(argv, (str, bytes)):
+        # Windows audits the whole command line as one string, not POSIX's list.
+        argv = _command_words(os.fsdecode(argv))
     program = executable if executable is not None else (argv[0] if isinstance(argv, (list, tuple)) and argv else argv)
     _refuse_service_command(program)
     if isinstance(argv, (list, tuple)) and argv:
         _refuse_service_command(argv[0])
-        # shell=True arrives as [shell, "-c", command]: the command's first word is what runs.
-        if len(argv) > 2 and argv[1] == "-c" and isinstance(argv[2], (str, bytes)):
-            words = os.fsdecode(argv[2]).split()
+        # shell=True arrives as [shell, "-c", command] (Windows: cmd /c "command"): the command's
+        # first word is what runs.
+        if len(argv) > 2 and argv[1] in ("-c", "/c") and isinstance(argv[2], (str, bytes)):
+            words = _command_words(os.fsdecode(argv[2]))
             _refuse_service_command(words[0] if words else None)
     name = _command_name(program)
     if isinstance(program, (bytes, os.PathLike)):

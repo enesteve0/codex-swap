@@ -27,10 +27,11 @@ def test_paths_are_absolute_resolved_and_expanded(temp_home: Path, tmp_path: Pat
     real.mkdir()
     (tmp_path / "link").symlink_to(real)
     monkeypatch.chdir(tmp_path)
-    assert normalize_path("real") == str(real.resolve())
-    assert normalize_path(tmp_path / "link") == str(real.resolve()), "a symlink maps its target"
-    assert normalize_path("~/x") == str((temp_home / "x").resolve())
-    assert normalize_path(f"{real}/./sub/..") == str(real.resolve())
+    folded = os.path.normcase  # Case-folded on Windows, as Claude Swap's keys are; unchanged on POSIX.
+    assert normalize_path("real") == folded(str(real.resolve()))
+    assert normalize_path(tmp_path / "link") == folded(str(real.resolve())), "a symlink maps its target"
+    assert normalize_path("~/x") == folded(str((temp_home / "x").resolve()))
+    assert normalize_path(f"{real}/./sub/..") == folded(str(real.resolve()))
 
 
 def test_set_get_and_the_file_it_writes(temp_home: Path, tmp_path: Path) -> None:

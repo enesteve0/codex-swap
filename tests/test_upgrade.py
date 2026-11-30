@@ -103,7 +103,9 @@ class Install:
 
     def receipt(self, text: str | None = None, **requirement: str) -> None:
         if text is None:
-            fields = ", ".join(f'{key} = "{value}"' for key, value in {"name": "codex-swap-tui", **requirement}.items())
+            # json.dumps quotes and escapes as a TOML basic string needs (a Windows path's backslashes).
+            fields = ", ".join(f"{key} = {json.dumps(value)}"
+                               for key, value in {"name": "codex-swap-tui", **requirement}.items())
             text = f"[tool]\nrequirements = [{{ {fields} }}]\n"
         (self.prefix / "uv-receipt.toml").write_text(text)
 
