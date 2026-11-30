@@ -12,8 +12,8 @@ The product is a reusable terminal application for macOS, Linux, and Windows.
 Codex remains the agent. Codex Swap supplies account selection, quota display,
 and a managed launch path. It is written in Python and shares the codex-multi-auth
 account pool, so an existing pool and router keep working alongside it. The
-commands are `codex-swap` and the short alias `coswap`. A macOS menu bar app, web dashboard, and account
-import or export are outside the first release. Scheduled greetings and
+commands are `codex-swap` and the short alias `coswap`. A macOS menu bar app
+and a web dashboard are outside the first release. Scheduled greetings and
 synchronized warmups are handled separately.
 
 ## Main menu
@@ -94,6 +94,12 @@ to choose again.
   that account cannot serve. `coswap map` makes an account the default for
   `run` in a directory. From inside such a session, account changes are
   refused, and `remove` refuses an account a running session uses.
+- **Moving accounts** (`coswap export`, `import` and `import-usage`, Claude
+  Swap's transfer commands) carry saved logins to another machine or into a
+  backup, and one machine's usage readings to another. The export file holds
+  refresh tokens; an import writes every account in one pool transaction,
+  matched by login identity, and never changes an existing selection; a
+  fresh home starts at the exported active account, never pinned.
 - Managed launches keep conversations in the existing Codex home. Users
   should be able to reopen ordinary, imported, and compressed threads under
   their original IDs. Resuming a thread uses the same provider metadata that

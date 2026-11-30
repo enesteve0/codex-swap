@@ -413,7 +413,8 @@ Deliberate differences from Claude Swap:
   it to the last slot (the rows after it shift up).
 - JSON keeps the earlier fields and adds Claude Swap's, without
   `organizationUuid`, `isOrganization` and `loginExpiresAt` (script output
-  never carries workspace ids, and Codex exposes no refresh-token expiry);
+  then carried no workspace ids, and Codex exposes no refresh-token expiry;
+  P6 adds `accountId` and `workspaceId` for `import-usage`);
   `workspace` stands for `organizationName`, and a disabled entry, which Codex
   Swap never reads, has `usageStatus: "disabled"`.
 - Emails match without regard to case. At a terminal, an email shared by two
@@ -713,6 +714,134 @@ Deliberate differences from Claude Swap:
 - The engine checks sessions only in a live tick (when it freshens its target),
   as Claude Swap's does; a dry run decides without looking at them.
 
+### P6 status (2026-11-30): transfer
+
+Claude Swap 1.2.0's `export`, `import` and `import-usage` are ported
+(`transfer.py`: `_parse_payload` 49-57, `_validate_imported_account` 60-97,
+`_atomic_write_file` 100-122, the slim helpers 125-154, `export_accounts`
+157-306, `import_accounts` 309-665 and `import_usage` 668-772; `cli.py`: the
+verb table 72-74, the help lines 1533-1535 and 1551, `--account`, `--force`,
+`--full` and `--hold` 1622-1652, the hidden flags 1761-1775, the empty-value
+and modifier guards 1838-1894 and the dispatch 2009-2020; `usage_store.py`:
+`held_until` 316-326, `adopt` 1218-1286, `clear_dead_token` 1304-1326 and the
+hold in `_row_eligible` 1344-1346 and `due_candidate`; `json_output.py`
+`usage_from_json` 163-265; `fsutil.py`'s `follow_symlinks` 157-249;
+`switcher._slot_token_dead` 5906-5961 and `oauth.credential_fingerprint` 85-101
+for the auto-heal; the README's "Backup and migration" and "Share usage
+readings between machines"):
+
+- `export <path|-> [--account NUM|EMAIL] [--full]`: Claude Swap's envelope
+  (`version` 1, `exportedAt`, `exportedFrom`, `swapVersion`, `encrypted: false`,
+  `activeAccountNumber` only when that account is exported, `accounts`), each
+  account with `number`, `email`, `row` and `alias` when it has one. The row
+  replaces Claude Swap's `credentials` and `config`: by default the login
+  fields (`transfer.LOGIN_FIELDS`), with `--full` the whole stored row, always
+  with the resolved record id. Written atomically 0600 without following a
+  symlink, `Exported N account(s) to <path>` on stderr; `-` writes only the
+  JSON to stdout. A stderr warning says the file holds logins and how to
+  encrypt it (from Claude Swap's README), and that an export moves accounts
+  rather than shares them.
+- `import <path|-> [--force]`: Claude Swap's input checks and messages, every
+  row validated (schema types and `schema.normalize`) before one pool
+  transaction through the login write (`auth.login.write_login`, factored out
+  of `apply_login` unchanged), matched by `schema.find_matching_index`. Its
+  skip, overwrite and auto-heal outcomes, the strike notes (with the
+  refresh-token hash the quarantine already uses as the fingerprint), the
+  alias-conflict warning, the summary and the run-session warning are Claude
+  Swap's. The run-session guard does not apply, as in Claude Swap.
+- `import-usage <path|-> [--hold SECONDS]`: Claude Swap's validation, its
+  "newer reading wins" rule, its messages and summary, and the hold, which
+  every collector honours; while it lasts an expired saved token is no
+  sentinel, as in Claude Swap's collector (`switcher.py` 5851-5869). Rows are matched on server-side ids, for which
+  `list --json` gains `accountId` and `workspaceId` (additive; `schemaVersion`
+  stays 1).
+- The flag guards: `--account` and `--full` only with `export`, `--force` only
+  with `import` or `switch <num|email>`, `--hold` only with `import-usage` and
+  non-negative, an empty PATH refused; `--json` is refused with all three, as
+  in Claude Swap. The root guard and dead-owner recovery apply as for every
+  command.
+- The oracle (`tests/test_transfer_oracle.py`) loads the pool after new rows, a
+  `--force` overwrite and an auto-heal, with every row's identity and the
+  selection fields as before, and upstream's router serves the pin with the
+  imported login. An import while upstream's router is already running (the
+  reorder gate's held request and stale save) keeps the appended row, the
+  imported login and the selection, pinned or automatic. A seeded fresh home
+  loads in upstream with the same cursors.
+
+Deliberate differences from Claude Swap:
+- Import writes only the login fields, whatever the file's mode: the routing
+  state a `--full` file carries (rate-limit markers, cooldowns, the dead-token
+  mark, `lastSwitchReason`, `lastUsed`) is not restored, so a `--full` file and
+  a default one import alike. That state is this machine's to learn, and
+  restoring `lastSwitchReason` would change the selection record. `--full` is
+  a complete record of the row for a backup. (Claude Swap's `--full` import
+  restores the whole credential object and `~/.claude.json`.)
+- A new account is appended after the last slot, in the file's order. A Codex
+  pool has no gaps, so an exported slot number is free only past the end;
+  Claude Swap uses a free exported number and never displaces an occupant, so
+  appending is its faithful port and no reorder is involved.
+- Claude Swap seeds `activeAccountNumber` in a home with no active account;
+  here a home with no saved accounts gets the cursors (`activeIndex` and every
+  family) at the row the file's active entry was written to, never the pin
+  (the file carries no mode, and a pin has no 429 fallback). An existing
+  selection never changes. codex-multi-auth's router picks automatically by
+  its hybrid score, not the cursor, so only Codex Swap's router and the
+  "selected" account in `list` and `status` follow the seed.
+- Claude Swap's `switch-to N --force` note, for an import that rewrote the live
+  login's stored copy, becomes a note that the selected account uses the
+  imported login from its next request: Codex has no live copy to activate,
+  since the routers read the pool on every request. It is printed only when
+  an existing account's login was replaced, since a new account has no copy
+  in use anywhere.
+- Claude Swap's run-session warning says a live session keeps the
+  pre-import credentials until it restarts. A `coswap run` session's router
+  re-reads the pool, so the warning says it uses the imported login from its
+  next request.
+- `--force` (and the auto-heal) overwrite through the login write: the
+  file's login and alias replace the local ones, including its Codex CLI
+  mirror (a local mirror the file lacks is cleared, as a sign-in that finds
+  the workspace authorized clears it), and the account is enabled, as an
+  untargeted sign-in leaves it and as Claude Swap's rebuilt record (which
+  drops `disabled`) leaves it; the file's `enabled: false` applies to a new
+  account only, so an overwrite can never leave the pin on a disabled
+  account. This machine's routing state for the account (rate-limit markers,
+  cooldowns, `lastSwitchReason`), its threshold and priority and the local
+  enabled flags of its workspaces stay. Claude Swap rebuilds the whole
+  record, which also drops a local threshold and priority that the file does
+  not carry.
+- An entry that would add a second row with an identity already saved here
+  (the matcher found no match, for example a backup from before an email
+  change, but the record id and workspace are taken) fails the import, since
+  no edit could tell the two rows apart.
+- Claude Swap's `clear_dead_token` lifts a written account's strike and its
+  usage-store backoff. Here the import clears the account's usage-store
+  failure state, releases its quarantine entry, and drops an `auth-failure`
+  cooldown on its row (the routers do the same when they adopt a rotated
+  credential); the login write already clears the "needs sign-in" mark.
+- "Dead" is the "needs sign-in" mark or the auto-switch quarantine of the
+  row's current refresh token, decided inside the pool transaction. Claude
+  Swap's strike lives in its usage store; the messages name the verdict
+  (`needed sign-in` or `was quarantined`) and say "verdict" for "strike".
+- An entry needs an email, as Claude Swap's does, but any address the login
+  write keeps (`sanitize_email`: trimmed, containing `@`) passes, not only
+  Claude Swap's narrower pattern, which refuses, for example, an apostrophe.
+  A saved login without one is skipped (or refused with `--account`) with its
+  own message, since Codex has no "missing credentials" slot.
+- An invalid email, slot number or version from an account file is
+  described (`a string`) rather than quoted, since a shifted field could hold
+  a token, and an invalid email names the entry's position; Claude Swap
+  quotes them. An invalid alias is still quoted, as in Claude Swap.
+- A row that codex-multi-auth's dedupe would merge with another on its next
+  read fails the import (nothing is saved), since it would otherwise vanish.
+- `import-usage` matches the email, `accountId` and `workspaceId` (Claude
+  Swap: email and `organizationUuid`), and skips a row that matches several
+  accounts. A window with a null `pct` carries no reading; Claude Swap's
+  spend, per-model and probe-rejection fields do not exist here. Window
+  lengths come from the `fiveHour` and `sevenDay` keys, and the plan from the
+  row's `plan` (else the stored one), since a Codex reading stores both.
+- Export and import messages are plain stderr lines; the warnings are yellow
+  in a terminal.
+
 ### Not applicable to Codex
 
 These Claude Swap features depend on Claude-only internals and are left out:
@@ -742,6 +871,11 @@ These Claude Swap features depend on Claude-only internals and are left out:
   each account in `list` and `status`;
 - moving session profiles and credential backups with `swap` and `move`
   (Codex Swap keeps neither; rows move whole in the pool);
+- in `export` and `import`: API-key entries (`kind: api_key`), the slim
+  `~/.claude.json` (`oauthAccount`) and the machine-shared MCP and device
+  tokens beside `claudeAiOauth`, the Keychain, and the `uuid`,
+  `organizationUuid`, `organizationName` and `added` entry fields (their Codex
+  counterparts live in the row);
 - in the auto-switch engine: API-key candidates and `active-api-key`,
   `--include-api-key-accounts`, `--model` with its per-model windows and the
   `config-warning` event for an unknown model name, the unmanaged-live-login

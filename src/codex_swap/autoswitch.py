@@ -72,7 +72,8 @@ from .usage_store import UsageEntry, due_candidate, plan_oversleeps_interval
 __all__ = [
     "AllExhaustedEvent", "AutoSwitchEngine", "AutoSwitchEvent", "EngineBusy", "ErrorEvent", "FRESHEN_BUFFER_MS",
     "NoSwitchEvent", "PollEvent", "QuarantineEvent", "RestoreEvent", "SleepEvent", "SwitchEvent", "ThresholdMap",
-    "TickOutcome", "UnquarantineEvent", "engine_status", "owner_alive", "pct_label", "recover_dead_owner",
+    "TickOutcome", "UnquarantineEvent", "engine_status", "owner_alive", "pct_label", "quarantined_logins",
+    "recover_dead_owner", "release_quarantines",
 ]
 
 STATE_FILENAME = "autoswitch_state.json"
@@ -1712,3 +1713,37 @@ def engine_status(*, state_path: Path | None = None, pool: Mapping[str, Any] | N
     return EngineStatus(running=True, pid=owner.get("pid"), pinned_account=pinned,
                         restores_automatic=bool(pinned) and isinstance(before, dict)
                         and before.get("mode") == "automatic")
+
+
+# The quarantine as other commands see it (`coswap import`'s auto-heal, Claude Swap's
+# `_slot_token_dead` and `clear_dead_token`).
+
+
+def quarantined_logins(*, state_path: Path | None = None) -> dict[str, str]:
+    """Account identity -> the fingerprint (``PoolSource.refresh_fingerprint``) of the refresh token
+    the engine quarantined as dead. Read without a lock or a write; an entry is only a verdict on
+    that token, so a caller compares the fingerprint with the account's current token."""
+    quarantine = _read_state_file(_state_path(state_path)).get("quarantine")
+    if not isinstance(quarantine, dict):
+        return {}
+    return {account_key: entry["refreshTokenFingerprint"] for account_key, entry in quarantine.items()
+            if isinstance(entry, dict) and isinstance(entry.get("refreshTokenFingerprint"), str)}
+
+
+def release_quarantines(keys: Collection[str], *, state_path: Path | None = None) -> None:
+    """Drop these accounts' quarantine entries (their saved login was just replaced), under the state
+    file's lock. Never called while the pool's lock is held; with nothing to drop, nothing is
+    locked, created or written."""
+    path = _state_path(state_path)
+    wanted = set(keys)
+    if not wanted or not wanted & set(quarantined_logins(state_path=path)):
+        return
+    with _StateLock(path):
+        state = _read_state_file(path)
+        quarantine = state.get("quarantine")
+        if not isinstance(quarantine, dict) or not wanted & set(quarantine):
+            return
+        for account_key in wanted:
+            quarantine.pop(account_key, None)
+        state["schemaVersion"] = STATE_SCHEMA_VERSION
+        atomic_write_json(path, state)

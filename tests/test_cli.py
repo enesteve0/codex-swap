@@ -179,7 +179,7 @@ def test_empty_home_and_command_errors(capsys) -> None:
     (["switch", "2", "--strategy", "best"], "--strategy can only be used with bare 'switch'"),
     (["status", "--slot", "2"], "--slot can only be used with 'add'"),
     (["list", "--alias", "x"], "--alias can only be used with 'add'"),
-    (["switch", "--force"], "--force can only be used with 'switch <num|email>'"),
+    (["switch", "--force"], "--force can only be used with 'import' or 'switch <num|email>'"),
     (["enable", "1", "--json"], "--json can only be used with 'list', 'status', or 'switch'"),
     (["list", "--yes"], "--yes can only be used with 'add', 'remove' or 'purge'"),
     (["remove", " "], "'remove' requires a non-empty NUM|EMAIL"),
@@ -451,7 +451,12 @@ def test_list_json_keeps_the_old_fields_and_adds_claude_swaps(capsys) -> None:
     assert second["lastGoodUsage"]["fiveHour"]["pct"] == 10.0 and 1199 < second["lastGoodAgeSeconds"] < 1210
     assert "usageError" not in second, "a disabled entry explains its own null usage"
     assert third["usageStatus"] == "no_credentials" and "alias" not in third and "threshold" not in third
-    assert "fixture-sensitive" not in json.dumps(payload) and "fixture-workspace" not in json.dumps(payload)
+    # Additive (P6): the server-side ids another machine's `import-usage` matches on, never a token or
+    # this machine's record id.
+    assert [(row["accountId"], row["workspaceId"]) for row in (first, second, third)] == [
+        (f"fixture-workspace-{i}", f"fixture-workspace-{i}") for i in range(3)]
+    assert "fixture-sensitive" not in json.dumps(payload)
+    assert not any(f'"fixture-{i}"' in json.dumps(payload) for i in range(3))
 
 
 def test_a_failing_account_reports_its_error_and_retry_time(capsys) -> None:

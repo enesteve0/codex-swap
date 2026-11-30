@@ -17,10 +17,12 @@ Locking protocol, never holding the lock across network I/O:
 The bounded claim lets concurrent collectors skip an account another process is fetching; a
 crashed claimer's claim ages out.
 
+Readings another machine took can be adopted (``adopt``, for ``coswap import-usage``), with a hold
+(``heldUntil``) that keeps every collector on this machine from fetching the account meanwhile.
+
 Not ported (no Codex equivalent): the dead refresh-token quarantine and refused-credential stamps
 (the store never refreshes a token: only the live auto-switch engine does, before asking it, and it
-quarantines a dead login itself), header-probe rejections, and readings adopted from another
-machine (``import-usage``, a later phase).
+quarantines a dead login itself), and header-probe rejections.
 """
 from __future__ import annotations
 
@@ -146,6 +148,9 @@ class UsageEntry:
     last_429_at: float | None = None
     trust_extended: bool = False
     claim_until: float | None = None
+    # Until when a reading adopted from another machine (``coswap import-usage --hold``) keeps every
+    # collector off this account.
+    held_until: float | None = None
 
     @property
     def plan_type(self) -> str | None:
@@ -169,6 +174,10 @@ class UsageEntry:
 
     def claimed(self, now: float) -> bool:
         return self.claim_until is not None and now < self.claim_until
+
+    def held(self, now: float) -> bool:
+        """Whether an adopted reading's hold still keeps collectors off."""
+        return self.held_until is not None and now < self.held_until
 
     def decision_value(self) -> Quota | str | None:
         """What a switch decision runs on: the sentinel, else the last good reading while it is
@@ -226,14 +235,14 @@ def plan_oversleeps_interval(entry: UsageEntry, now: float) -> bool:
 
 def due_candidate(candidates: list[str], entries: Mapping[str, UsageEntry], now: float) -> str | None:
     """The due candidate least recently attempted or measured (the auto engine's one alternate per
-    tick), or None. Due: past its plan, not in backoff and not readable only as a sentinel."""
+    tick), or None. Due: past its plan, not in backoff, not held and not readable only as a sentinel."""
     due: list[tuple[float, str]] = []
     for account_key in candidates:
         entry = entries.get(account_key)
         if entry is None:
             due.append((0.0, account_key))
             continue
-        if entry.sentinel is not None or entry.in_backoff(now):
+        if entry.sentinel is not None or entry.in_backoff(now) or entry.held(now):
             continue
         if entry.next_poll_at is not None and now < entry.next_poll_at and not plan_oversleeps_interval(entry, now):
             continue
@@ -282,10 +291,13 @@ def _row_eligible(row: Mapping[str, Any], now: float, respect_plans: bool, repai
 
     ``respect_plans`` (on-demand surfaces): stale (older than SERVE_TTL_S) and due (past its plan,
     or no plan yet, or an impossible plan with ``repair_overslept``). Otherwise (the engine, and an
-    explicit refresh): due or stale. Backoff and a live claim always win.
+    explicit refresh): due or stale. Backoff, an adopted reading's hold and a live claim always win.
     """
     backoff_until = _num(row.get("backoffUntil"))
     if backoff_until is not None and now < backoff_until:
+        return False
+    held_until = _num(row.get("heldUntil"))
+    if held_until is not None and now < held_until:
         return False
     claim_until = _num(row.get("claimUntil"))
     if claim_until is not None and now < claim_until:
@@ -346,21 +358,25 @@ class UsageStore:
             failures = failures if isinstance(failures, int) and not isinstance(failures, bool) and failures > 0 else 0
             next_poll_at = _num(row.get("nextPollAt"))
             claim_until = _num(row.get("claimUntil"))
+            held_until = _num(row.get("heldUntil"))
             last_error = row.get("lastError") if isinstance(row.get("lastError"), str) else None
             if last_error == "http-429":
                 within_ceiling = _rate_limited_trust_ok(last_good, age_s, now)
             else:
                 within_ceiling = age_s is not None and age_s <= TRUST_MAX_AGE_S
             # Staleness the server or the scheduler chose keeps decisions on the last reading. A
-            # live claim does too: another collector's result is in flight.
+            # live claim does too: another collector's result is in flight. So does a live hold:
+            # another machine polls this account and hands its readings over.
             trust_extended = within_ceiling and (
                 failures > 0 or (next_poll_at is not None and now < next_poll_at)
-                or (claim_until is not None and now < claim_until))
+                or (claim_until is not None and now < claim_until)
+                or (held_until is not None and now < held_until))
             result[account_key] = UsageEntry(
                 last_good=last_good, fetched_at=fetched_at, age_s=age_s, last_attempt_at=_num(row.get("lastAttemptAt")),
                 consecutive_failures=failures, last_error=last_error, backoff_until=_num(row.get("backoffUntil")),
                 next_poll_at=next_poll_at, poll_interval_s=_num(row.get("pollIntervalS")),
-                last_429_at=_num(row.get("last429At")), trust_extended=trust_extended, claim_until=claim_until)
+                last_429_at=_num(row.get("last429At")), trust_extended=trust_extended, claim_until=claim_until,
+                held_until=held_until)
         return result
 
     def _mutate(self, keys: Iterable[str], mutator: Callable[[str, dict], None]) -> None:
@@ -446,6 +462,69 @@ class UsageStore:
 
         self._mutate(plans.keys(), apply)
 
+    def adopt(self, readings: Mapping[str, tuple[Quota, float]], hold_s: float | None = None) -> set[str]:
+        """Merge readings another machine took for the same accounts (Claude Swap's
+        ``UsageStore.adopt``, for ``coswap import-usage``).
+
+        ``readings`` maps account key -> ``(reading, age_s)``: how old the reading was when it was
+        handed over, so the two machines' clocks never have to agree (``fetchedAt`` becomes
+        ``now - age_s`` on this store's clock). A reading replaces ``lastGood`` only when it is
+        newer than the stored one, so a reading this machine took itself is never downgraded; it
+        keeps the stored plan when it names none. Fetch state (failures, backoff, the poll plan, a
+        claim) describes this machine's own requests and is left alone.
+
+        ``hold_s`` > 0 stamps ``heldUntil``: no collector fetches the account before then, and its
+        reading stays trusted for decisions meanwhile. A hold never runs past the stored reading's
+        earliest window reset, nor past ``TRUST_MAX_AGE_S`` after it was taken. The latest hold
+        replaces an earlier one, so 0 lifts it; ``None`` leaves it as it is. Returns the keys whose
+        reading was replaced.
+        """
+        if not readings:
+            return set()
+        now = self.clock()
+        adopted: set[str] = set()
+
+        def apply(account_key: str, row: dict) -> None:
+            reading, age_s = readings[account_key]
+            fetched_at = now - max(0.0, age_s)
+            stored = _num(row.get("fetchedAt"))
+            if stored is None or fetched_at > stored:
+                if reading.plan_type is None:
+                    previous = reading_from_json(row.get("lastGood"), fetched_at)
+                    reading = replace(reading, plan_type=previous.plan_type if previous else None)
+                row["lastGood"] = reading_to_json(reading)
+                row["fetchedAt"] = stored = fetched_at
+                adopted.add(account_key)
+            if hold_s is None:
+                return
+            held_until = min(now + hold_s, stored + TRUST_MAX_AGE_S)
+            reset_at = _earliest_reset(reading_from_json(row.get("lastGood"), stored))
+            if reset_at is not None:
+                held_until = min(held_until, reset_at)
+            if held_until > now:
+                row["heldUntil"] = held_until
+            else:
+                row.pop("heldUntil", None)
+
+        self._mutate(readings.keys(), apply)
+        return adopted
+
+    def clear_failures(self, keys: Iterable[str]) -> None:
+        """Make accounts whose saved login was just replaced fetch-eligible again (Claude Swap's
+        ``clear_dead_token``, for ``coswap import``): the failure count, error, backoff and claim
+        described the old credential. Accounts with nothing stored are left so."""
+        keys = list(keys)
+        if not keys:
+            return
+        with self._lock():
+            rows = self._read_rows()
+            found = [rows[account_key] for account_key in keys if account_key in rows and any(
+                rows[account_key].get(field) for field in ("claimId", "consecutiveFailures", "lastError", "backoffUntil"))]
+            for row in found:
+                row.update(claimId=None, claimUntil=0.0, consecutiveFailures=0, lastError=None, backoffUntil=None)
+            if found:
+                self._write_rows(rows)
+
 
 def _log_failure(slot: int, outcome: FetchOutcome) -> None:
     """One warning per failed request: the slot and the error kind, never the email or a token."""
@@ -473,6 +552,9 @@ def collect_usage(store: UsageStore, accounts: Sequence[Mapping[str, Any]], canc
     before the first request of the pass. A cancelled pass releases the claims it did not use.
     ``only`` limits the accounts that may be fetched (``status`` reads just the selected one); the
     others are still returned as stored, and slot numbers in the log stay the pool's.
+
+    An account held for another machine's readings (``adopt``) is never fetched, and its expired
+    token is no sentinel while the hold lasts: the held reading is what it waits on.
 
     ``scheduled`` (the auto-switch engine, which always passes ``only``) is Claude Swap's explicit
     fetch set: plans do not hold a stale reading back, so a due plan beats the serve TTL (urgent
@@ -516,6 +598,13 @@ def collect_usage(store: UsageStore, accounts: Sequence[Mapping[str, Any]], canc
                 _log_failure(slots[account_key][0], outcome)
         store.record(outcomes, claims, plans)
     entries = store.entries(slots)
+    now = store.clock()
+    for account_key, entry in entries.items():
+        if sentinels.get(account_key) == "token-expired" and entry.held(now):
+            # Held for another machine's readings (Claude Swap's collector skips the expiry for a
+            # held account): that reading, not this token's refresh, is what the account waits on,
+            # so it stays the decision value. The token is refreshed once the hold lapses.
+            del sentinels[account_key]
     return {account_key: with_sentinel(entries[account_key], sentinels.get(account_key)) for account_key in slots}
 
 

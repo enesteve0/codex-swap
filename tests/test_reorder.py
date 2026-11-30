@@ -119,11 +119,13 @@ class Run:
     final: dict
     affinity: list[dict]  # every change the router made to its session affinity
     held_saves: int = 0  # how many saves the router had made when the held request reached the upstream
+    next_token: str = ""  # the access token the next Responses request reached the upstream with
 
 
 def run_router(home: Path, edits: list[Edit], *, reply: str, release_first: bool = True, native: bool = False,
-               session: str | None = None) -> Run:
-    """Hold a request, write `edits`, let the held request finish, then send two more.
+               session: str | None = None, write: Callable[[], None] | None = None) -> Run:
+    """Hold a request, write `edits` (or run `write`, such as a command that writes the pool), let the
+    held request finish, then send two more.
 
     `native` runs the router in the app router's mode; `session` sends the held and the next
     Responses request as one session."""
@@ -131,6 +133,8 @@ def run_router(home: Path, edits: list[Edit], *, reply: str, release_first: bool
         assert router.read()["event"] == "ready"
         held = router.send(cmd="request", id="held", kind="responses", hold=True, session=session)
         before = store.read_pool()
+        if write is not None:
+            write()
         for edit in edits:
             store.transaction(edit)
         written = store.read_pool()
@@ -150,7 +154,7 @@ def run_router(home: Path, edits: list[Edit], *, reply: str, release_first: bool
     [served] = [hit["token"] for hit in following["upstream"] if hit["input"] == "next"]
     listed = [hit["token"] for hit in models["upstream"]]  # native mode may answer from its catalog
     return Run(name_of(held["token"], before), before, written, settled, name_of(served, final),
-               name_of(listed[-1], final) if listed else None, final, result["affinity"], held["saveCount"])
+               name_of(listed[-1], final) if listed else None, final, result["affinity"], held["saveCount"], served)
 
 
 def stale_save(run: Run) -> dict:

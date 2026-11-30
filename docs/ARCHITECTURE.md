@@ -25,6 +25,7 @@ files in their exact format, so both can run at the same time.
 | [`launcher.py`](../src/codex_swap/launcher.py) | `run`: preconditions, the session account (named, or the directory's mapping), the argument guard, resume provider lookup, and the Codex child process. |
 | [`sessions.py`](../src/codex_swap/sessions.py) | The registry of running `run` sessions with their session accounts, its liveness check, and the run-session guard. |
 | [`mappings.py`](../src/codex_swap/mappings.py) | Directory to account mappings for `run` (`mappings.json`). |
+| [`transfer.py`](../src/codex_swap/transfer.py) | `export`, `import` and `import-usage`: the export envelope, the import's checks and its one pool transaction, and adopting another machine's usage readings. |
 | [`proxy/`](../src/codex_swap/proxy) | The loopback router that sends each Codex request through an eligible saved account. |
 | [`data_paths.py`](../src/codex_swap/data_paths.py), [`settings.py`](../src/codex_swap/settings.py) | The data root for Codex Swap's own files, and `settings.json`. |
 | [`logging_config.py`](../src/codex_swap/logging_config.py), [`json_output.py`](../src/codex_swap/json_output.py) | The rotating log and `--debug`; the `--json` envelope. |
@@ -32,8 +33,8 @@ files in their exact format, so both can run at the same time.
 
 The data root, settings, usage store, poll policy, pace, logging, JSON
 envelope, command line, per-account metadata, the auto-switch engine, `run`'s
-session mode, directory mappings and the run-session guard are
-ported from Claude Swap 1.2.0 with the closest Codex equivalent;
+session mode, directory mappings, the run-session guard and the transfer
+commands are ported from Claude Swap 1.2.0 with the closest Codex equivalent;
 each ported module names its source. The dashboard and CLI use the same backend
 interface, so dashboard tests substitute a fixture backend. Pool, runtime, sign-in, refresh, and router tests
 run against a temporary home. Compatibility tests also run the pinned
@@ -68,8 +69,9 @@ its own (`autoswitch` and `restore-auto`, see
 Sign-in runs in the plain terminal after the dashboard exits, then the
 dashboard comes back with the result as a notification. A new entry gets the record identity the
 router would derive; selection, pin, and generation are left unchanged. Display
-and script output contain only account labels, health, selection, and quota
-projections.
+and script output contain only account labels, health, selection, quota
+projections and, in `list --json`, the server-side account and workspace ids;
+never a token or a record id.
 
 ### Pool reorders
 
@@ -135,6 +137,89 @@ manager and redirects the held request's saves to the new one. In a pinned
 pool no stale save happens at all then; in automatic mode the held request
 still saves its cursor through the old manager, by identity.
 
+### Moving accounts
+
+`transfer.py` ports Claude Swap's `export` and `import`. An account's login is
+its pool row, carried in place of Claude Swap's credentials and config.
+`export` reads the pool as every reader does (the pending-auth journal
+included), so a credential a router rotated but could not save is the one
+exported. By default each row keeps its login fields (`transfer.LOGIN_FIELDS`);
+`--full` keeps the whole row. Both carry the resolved record id, because a
+legacy row's derived id hashes its refresh token and an imported row would
+otherwise lose its identity, and its alias, when the token rotates. Codex's
+`auth.json` is never read. The file is written with `fsutil`'s atomic 0600
+write, which for this user-typed path replaces a symlink instead of writing
+through it.
+
+`import` validates everything before it writes: Claude Swap's checks on each
+entry, the row's fields against codex-multi-auth's account schema types, and
+the row through `schema.normalize`; two entries for one account (by the
+matcher below) fail it too. Then one pool transaction applies the entries in
+file order:
+
+- Each row is matched with `schema.find_matching_index`, the identity a
+  sign-in is matched by (account id and email; else the email when it names
+  one account id; else the refresh token; else a unique account id), against
+  the pool as the earlier entries left it. The email alone never matches an
+  email that has several workspaces.
+- The write is the login write, `auth.login.write_login`, the core
+  `apply_login` uses for a sign-in. A new row is appended with the exported
+  record id, `addedAt`, selected workspace and enabled flag. An existing row
+  takes the file's login and is enabled, as an untargeted sign-in leaves it
+  (so the file's `enabled: false` can never leave the pin on a disabled
+  account), and keeps its other fields (rate-limit markers, cooldowns,
+  `lastSwitchReason`) and the local enabled flags of its workspaces. The
+  pin, every cursor, `activeIndex` and `affinityGeneration` stay as they
+  were. A new row never displaces another (Claude Swap's import never
+  displaces an occupant either), so an import is no reorder.
+- A fresh home, decided on the pool the transaction read (no accounts), starts
+  at the file's active account, Claude Swap's `activeAccountNumber` seeding:
+  when it is an integer (not a boolean) naming an entry's `number`,
+  `activeIndex` and every family cursor point at the row that entry was
+  written to. Never the pin (the file carries no mode, and a pin has no 429
+  fallback) and never the generation. Codex Swap's router starts there;
+  codex-multi-auth's router picks automatically by its hybrid score (health,
+  tokens, time since use and a per-process offset, `rotation.js`
+  `selectHybridAccount`), which no cursor enters, so its first pick can be
+  any account (`tests/test_transfer_oracle.py`).
+- An overwritten row keeps its identity: a legacy row without a stored record
+  id first stores its derived id, as a refresh does, since that id hashes the
+  token about to be replaced. An `auth-failure` cooldown on a written row is
+  cleared, as the routers clear it when they adopt a rotated credential.
+- The result must normalize to as many rows as it has, and no written row may
+  share its identity with another row. A row the dedupe would merge on the next read would
+  silently vanish, and two rows with one identity could not be told apart by
+  any edit, so such an import fails and nothing is saved.
+
+**Auto-heal.** Without `--force`, a matched row is replaced only when its
+current refresh token is known dead, decided inside the transaction on the row
+as it is then: `authInvalidatedAt` (a refused refresh, or the router's
+invalidation), or an auto-switch quarantine entry whose fingerprint (the
+SHA-256 of the refresh token) is that row's current token. A quarantine read
+before the transaction can therefore never condemn a token that a refresh
+rotated meanwhile. After the transaction, the written accounts' quarantine
+entries are released (under the state lock, never inside the pool's) and their
+failure state in the usage store is cleared: Claude Swap's `clear_dead_token`.
+Aliases then go into `accounts.json` by the identity each row was written
+with, re-checked for uniqueness under its lock. A corrupt `accounts.json`
+refuses the import before the pool is touched.
+
+A refresh in flight on an overwritten login, holding its lease, finds when it
+lands that the row's refresh token is no longer the one it spent. The refresh
+write then skips the row, as it does after a new sign-in
+(`refresh._persist_success`, `_persist_failure`), so neither its rotated token
+nor its failure lands on the imported login.
+
+`tests/test_transfer_oracle.py` loads the pool after new rows, a `--force`
+overwrite and an auto-heal in codex-multi-auth, compares each row's identity
+(upstream's resolved record id and the selected workspace) and the selection
+fields, and has upstream's router serve the pin with the imported login. It
+also imports a new row and a `--force` overwrite of the pinned account while
+upstream's router is already running (the reorder gate's held request): the
+router's pre-write manager saves after the import, merging by identity, and
+the appended row, the imported login and the selection all survive; the next
+request goes out with the imported access token, pinned or automatic.
+
 ## Usage data
 
 **Selected** uses the pin, then the Codex cursor, then the active index.
@@ -156,7 +241,8 @@ or a token refresh keeps an account's history. Each row holds:
 - the error kind, the failure count and the backoff deadline;
 - when the endpoint last answered 429;
 - the next-due plan and its interval;
-- a bounded claim while a request is in flight.
+- a bounded claim while a request is in flight;
+- a hold (`heldUntil`) while another machine's readings are adopted.
 
 It never holds a token, a header or a response body. Writes are atomic,
 0600, and made under `cache/.usage.lock`; network requests never run while the
@@ -220,6 +306,25 @@ own router never does. A reading whose latest request failed is marked stale.
 time: the expected share of the window, "ahead" at 15 points over it, hidden
 for 24 hours after a reset, plus a straight-line exhaustion time and whether
 the window lasts to its reset.
+
+### Readings from another machine
+
+`coswap import-usage` ports Claude Swap's: it adopts another machine's
+`list --json` readings (`UsageStore.adopt`). Record identities differ between
+machines that signed in separately, so a row is matched on the ids the server
+gave the account instead: the email, the `accountId` and the selected
+workspace id, which `list --json` carries as `accountId` and `workspaceId`. An
+email with several workspaces never matches on the email alone. A reading
+replaces the stored one only when it is newer, by `usageAgeSeconds` on this
+machine's clock; its window lengths come from `fiveHour` and `sevenDay`, its
+plan from the row's `plan`, else the stored one. The fetch state stays.
+`--hold S` stamps `heldUntil`, bounded by the reading's earliest reset and an
+hour after it was taken: `_row_eligible` and `due_candidate` then keep the
+account from every collector (each surface's pass, `f`, the engine's scheduled
+and escalation reads and its refresh of an expired account), and the held
+reading stays trusted for decisions. While the hold lasts, an expired saved
+token is no sentinel (Claude Swap's collector skips the expiry for a held
+account too): the held reading is what the account waits on.
 
 ### The dashboard's tick
 
@@ -669,9 +774,9 @@ response body or an email.
 
 ## Data boundaries
 
-The CLI and dashboard write their own files only in the data root. Account
-edits, sign-in, refresh, and router write-backs go through the pool
-transaction. The CLI and Codex own the conversation files.
+The CLI and dashboard write their own files only in the data root, except
+the file `coswap export` is told to write. Account edits, sign-in, refresh,
+router write-backs and `coswap import` go through the pool transaction. The CLI and Codex own the conversation files.
 
 Use synthetic credentials and conversations for fixtures. Treat the native
 login, the pool and its backups, real account or workspace data, and user

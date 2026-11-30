@@ -280,6 +280,123 @@ when the shown accounts have not been re-read for a minute, and
 `refreshing 4s` while a usage refresh has taken more than one tick. A
 highlighted account stays highlighted when a refresh reorders the list.
 
+## Back up and move accounts
+
+```sh
+coswap export accounts.json                 # every account, to a file
+coswap export accounts.json --account 2     # one account (slot, alias or email)
+coswap export accounts.json --full          # whole stored rows (a backup for this machine)
+coswap export - | gpg -c > accounts.json.gpg
+coswap import accounts.json                 # skips accounts that already exist
+coswap import accounts.json --force         # overwrites them
+gpg -d accounts.json.gpg | coswap import -
+```
+
+The export file is plain JSON that holds the accounts' saved logins, refresh
+tokens included: treat it as a credential. Keep it private, or encrypt it by
+piping `export -` through a tool such as `gpg -c` (Codex Swap has no
+encryption of its own, as Claude Swap has none). A file is written with mode
+0600 and replaces, never follows, a symlink at that path, and
+`Exported 3 account(s) to accounts.json` follows on stderr. `export -` writes
+only the JSON to stdout. Either way the warnings go to stderr. Codex's own
+login (`auth.json`) is never read or exported.
+
+**Move, don't share.** A refresh token works once: each refresh replaces it.
+An export copies it, so once two machines hold the same login, the first
+refresh on either machine kills the other's copy, which then fails with
+`invalid_grant`: the account needs sign-in there, and a live auto-switch loop
+quarantines it. Use an export to move accounts to another machine (and stop
+using them on the old one), or as a backup to restore on this machine. To use
+an account on two machines, sign in on each with `coswap add`; `import-usage`
+(below) can still share one machine's usage readings with the other.
+
+**What travels.** The file carries `version` 1, `exportedAt`, `exportedFrom`
+(`macos`, `linux`, `wsl` or `windows`), `swapVersion`, `encrypted: false`,
+`activeAccountNumber` (the selected account's slot, when that account is in
+the file) and `accounts`. Each account has its slot (`number`), `email`, its
+`alias` when it has one, and its saved pool row (`row`). By default the row
+keeps the login only: `recordId` (the identity this machine knows the account
+by, so its alias keeps following it after the token rotates), `accountId`,
+`accountIdSource`, `accountLabel`, `email`, `refreshToken`, `accessToken`,
+`expiresAt`, `enabled`, `addedAt`, `workspaces` (each with its enabled flag),
+`currentWorkspaceIndex` and `codexCliMirror`. `--full` keeps the whole stored
+row, which adds the routing state the routers keep for this machine:
+`lastUsed`, `lastSwitchReason`, `rateLimitResetTimes`, `coolingDownUntil`,
+`cooldownReason`, `authInvalidatedAt` and `authInvalidationErrorCode`. As in
+Claude Swap, thresholds, priorities, directory mappings and usage readings stay
+on the machine. When exporting every account, one whose saved login names no
+email is skipped with a notice; `--account` naming it is an error.
+
+**Import.** `import` checks the whole file before it writes anything: a
+malformed entry, or two entries for one account, changes nothing. Every
+account is then written in one pool transaction, through the same write as a
+sign-in. Each is matched to a saved account by its login identity, as
+codex-multi-auth matches a sign-in: the account id and email, the email only
+when it belongs to one account id, else the refresh token. Another workspace
+of an email that has several is a new account.
+
+- A saved account is skipped: `Skipped you@example.com (already exists, use --force)`.
+- With `--force` its login is replaced in place: `Overwrote you@example.com (slot 2)`.
+  It keeps its slot and its identity, so its threshold, priority, usage
+  history and mappings stay, and so does this machine's rate-limit and
+  cooldown state for it. The file's alias (or none) replaces the local one,
+  and the account is enabled, as a plain `coswap add` sign-in to it leaves
+  it (so a pinned account is never left disabled).
+- An account whose saved refresh token is known dead is replaced without
+  `--force`: `Replaced you@example.com (slot 2 needed sign-in: refresh token
+  dead)`, or `… was quarantined: refresh token dead` when a live auto-switch
+  loop quarantined that very token. A verdict on an older token, from before
+  a refresh, does not count. With `--force` over a dead login, the output adds
+  `└ cleared this slot's stored dead-token verdict`, and warns when the file
+  holds the same token the verdict condemned.
+- A new account is added after the last slot, in the file's order, enabled or
+  disabled as in the file; its slot in the file is not kept, since a slot here
+  is a position in the pool.
+
+Import writes only the login: the routing state in a `--full` file stays
+behind, and an existing selection (the pin, the mode and the router's
+cursors) never changes. A fresh home (no saved accounts before the import)
+starts at the file's active account, as in Claude Swap: the router's cursors
+point at it, in automatic mode, never pinned, so `coswap list` and `status`
+show it as selected. Codex Swap's router starts there; codex-multi-auth's own
+router picks by its own score in automatic mode, whatever the cursor says. An alias another account already uses is dropped with a warning.
+An entry that would give a second saved account the identity (record id and
+workspace) of one already saved here is refused, and nothing is imported.
+The output ends with `Done: 1 imported, 0 overwritten, 2 skipped` (and
+`, 1 replaced (dead token)` when one was). If the selected account's login
+was replaced, a note says that Codex sessions use it from their next request;
+no switch is needed. A running `coswap run` session on a replaced account also
+moves to the imported login at its next request, with a warning naming its
+process. None of the three commands is refused inside a `coswap run`
+session, as in Claude Swap.
+
+### Share usage readings between machines
+
+```sh
+coswap list --json | ssh laptop coswap import-usage - --hold 600
+```
+
+Machines that hold the same accounts each spend the usage endpoint's request
+budget on them. `import-usage` lets one machine poll and hand its readings to
+the others. The input is `coswap list --json` output. Each row with
+`usageStatus: "ok"` is matched to a saved account by the ids the server gave
+it, the same on every machine that signed in to it: `email`, `accountId` and
+`workspaceId` (never the email alone, since one email can have several
+workspaces). It is adopted when it is newer than the reading already stored:
+`Adopted usage for you@example.com → slot 2`, or `Kept slot 2's own reading
+for you@example.com: it is newer`. Its age comes from `usageAgeSeconds`, so
+the two machines' clocks never have to agree; a script that delays the
+hand-over should add the delay to that field. Rows without usage, and
+accounts not saved here, are skipped.
+
+`--hold SECONDS` keeps every collector on this machine (`list`, `status`,
+`auto`, the dashboard) from fetching those accounts for that long, and the
+held reading stays trusted for switch decisions meanwhile, even once this
+machine's saved token for the account has expired. A hold never runs
+past the reading's earliest window reset, nor past an hour after the reading
+was taken. Renew it with each hand-over, or lift it early with `--hold 0`;
+when it lapses, the machine fetches for itself again.
+
 ## Command reference
 
 | Command | Behavior |
@@ -302,6 +419,9 @@ highlighted account stays highlighted when a refresh reorders the list.
 | `move <a> <slot>` | Put an account in a slot, trading places with the account there. |
 | `config [list\|get KEY\|set KEY VALUE\|unset KEY\|path] [--json]` | Show or change settings in `settings.json`, with strict validation. `--json` works with `list` and `get`. |
 | `theme [dark\|light\|auto]` | Open the Theme menu, or save `ui.theme` (`system` means auto). |
+| `export <path\|-> [--account <num\|email\|alias>] [--full]` | Write every saved account (or one) with its login to a file (0600) or stdout; see [Back up and move accounts](#back-up-and-move-accounts). The file holds refresh tokens. |
+| `import <path\|-> [--force]` | Add the file's accounts; skip saved ones, or overwrite them in place with `--force`. A saved login known to be dead is replaced without `--force`. |
+| `import-usage <path\|-> [--hold S]` | Adopt another machine's newer usage readings from its `list --json`; `--hold` keeps this machine from fetching those accounts for S seconds (0 lifts it). |
 | `purge [--yes]` | Remove Codex Swap's own data directory (settings, aliases, directory mappings, usage cache, sessions, log) and the old preferences file after a confirmation. The shared account pool and the Codex home are never touched. Refused while a `coswap run` session is live. |
 | `run [num\|email\|alias] [-- <codex arguments>]` | Launch a local interactive Codex session, resume, or fork through the managed router. With an account (or the current directory's mapping), that account serves this terminal only; see [Session accounts](#session-accounts). Exits with Codex's exit code. |
 | `map [<num\|email\|alias> [path]]` | Map a directory (default: the current one) to an account for `run`, or list the mappings. |
@@ -328,7 +448,11 @@ account `number`, `active`, `alias`, `disabled`, `threshold`, `plan`,
 `pct`, `resetsAt`, `countdown` and `clock`, and weekly pace fields), its age,
 and beside a null `usage` the last reading (`lastGoodUsage`) and the failure
 (`usageError`, `usageRetryAt`), plus `duplicateAccountWarnings` and
-`lockstepUsageWarnings` when there are any. `status --json` adds `active` and
+`lockstepUsageWarnings` when there are any. Each account in `list --json` also
+carries the ids the server gave it, `accountId` and `workspaceId` (added with
+`import-usage`, which matches on them, in place of Claude Swap's
+`organizationUuid`; never a token or the identity Codex Swap keys its own
+files by). `status --json` adds `active` and
 `totalManagedAccounts`. `switch --json` prints `switched`, `from`, `to`,
 `strategy`, `reason`, `message` and `warnings`. `auto --json` prints one
 event per line, each with `schemaVersion`, `event` and `ts`. In JSON mode an
@@ -385,6 +509,8 @@ output is not a terminal.
 | `run` says it needs a file-backed ChatGPT login | Make sure the official CLI completed ChatGPT sign-in using file credential storage in the same Codex home. |
 | Codex shows its "Sign in with ChatGPT" screen under `run` | Codex's own login has expired and could not be renewed. Sign in on that screen, or run `codex login`; your saved accounts are not affected. |
 | A saved account shows Needs sign-in | Sign in again from Add account, using the existing entry and its selected workspace. |
+| An account needs sign-in soon after an export or import | The same login was in use on two machines, and a refresh on one killed the other's copy. Sign in again (`coswap add <slot>`) on the machine that lost it, or import a newer export there. Use exports to move accounts, not to share them. |
+| `import` says the input is not UTF-8 text | It is probably an encrypted backup: decrypt it first, for example `gpg -d accounts.json.gpg \| coswap import -`. |
 | A switch says the workspace changed | Reopen the picker or rerun `list` and select the current entry. |
 | `remove` or `purge` says it asks for confirmation | Run it in a terminal, or add `--yes` in a script. |
 | `switch <email>` says the email is ambiguous | The email has two workspaces; use the slot number from `list`, or an alias (`coswap alias 2 work`). |

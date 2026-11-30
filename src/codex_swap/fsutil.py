@@ -79,14 +79,19 @@ def publish_target(path: os.PathLike[str] | str) -> Path:
     return Path(os.path.realpath(target, strict=_RESOLVE_STRICT))
 
 
-def atomic_write_bytes(path: os.PathLike[str] | str, data: bytes, *, mode: int = 0o600) -> None:
+def atomic_write_bytes(path: os.PathLike[str] | str, data: bytes, *, mode: int = 0o600,
+                       follow_symlinks: bool = True) -> None:
     """Publish ``data`` at ``path`` (through a symlink) by temp file, fsync and rename.
 
     The temp is created 0600 beside the resolved target, so the rename stays on one filesystem.
     A reader sees the old file or the new one, never a partial one; a failure before the rename
     leaves the destination as it was and removes the temp. Parents are not created here.
+
+    ``follow_symlinks`` False is for a destination the user typed, such as an export file under
+    ``/tmp``: a link planted there by someone else must not redirect the write, so the rename
+    replaces the link itself.
     """
-    target = publish_target(path)
+    target = publish_target(path) if follow_symlinks else Path(path)
     descriptor, temp = tempfile.mkstemp(dir=str(target.parent), prefix=f"{target.name[:_TEMP_PREFIX_CHARS]}.",
                                         suffix=".tmp")
     try:
@@ -119,8 +124,9 @@ def atomic_write_bytes(path: os.PathLike[str] | str, data: bytes, *, mode: int =
         raise
 
 
-def atomic_write_text(path: os.PathLike[str] | str, text: str, *, mode: int = 0o600) -> None:
-    atomic_write_bytes(path, text.encode("utf-8"), mode=mode)
+def atomic_write_text(path: os.PathLike[str] | str, text: str, *, mode: int = 0o600,
+                      follow_symlinks: bool = True) -> None:
+    atomic_write_bytes(path, text.encode("utf-8"), mode=mode, follow_symlinks=follow_symlinks)
 
 
 def make_private_dirs(directory: os.PathLike[str] | str) -> None:

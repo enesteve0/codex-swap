@@ -3,9 +3,10 @@
 The verb table, help text and guards are ported from Claude Swap's cli.py (realiti4/claude-swap,
 MIT): memorable verbs are rewritten into hidden flags for one main parser, and the verbs with
 positional arguments (`run`, `map`, `unmap`, `alias`, `threshold`, `priority`, `swap`, `move`,
-`config`) have their own parsers. Differences, for Codex Swap's contract: a usage error exits 1
-(argparse exits 2), and in JSON mode it is printed as the error envelope; `auto` adds the Codex-only
-`auto status` and `auto on`; `--debug` is global, stripped before any `--`.
+`config`) have their own parsers; `export`, `import` and `import-usage` run transfer.py. Differences,
+for Codex Swap's contract: a usage error exits 1 (argparse exits 2), and in JSON mode it is printed as
+the error envelope; `auto` adds the Codex-only `auto status` and `auto on`; `--debug` is global,
+stripped before any `--`.
 
 Every command except `help` and `--version` first recovers the pin of an auto-switch loop that died
 without stopping (autoswitch.recover_dead_owner).
@@ -14,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 from importlib.metadata import PackageNotFoundError, version
@@ -108,7 +110,8 @@ def guard_root() -> None:
 _SUBCOMMAND_FLAGS = {
     "help": "--help", "list": "--list", "ls": "--list", "status": "--status", "add": "--add-account",
     "remove": "--remove-account", "rm": "--remove-account", "disable": "--disable-account",
-    "enable": "--enable-account", "purge": "--purge", "tui": "--tui", "watch": "--watch",
+    "enable": "--enable-account", "export": "--export", "import": "--import", "import-usage": "--import-usage",
+    "purge": "--purge", "tui": "--tui", "watch": "--watch",
 }
 
 
@@ -157,6 +160,9 @@ Commands:
   %(prog)s auto status|on             show auto-switch state, or return to automatic
   %(prog)s config [set KEY VALUE]     show or change settings (settings.json)
   %(prog)s theme [dark|light|auto]    choose the color theme
+  %(prog)s export <path>              export accounts
+  %(prog)s import <path>              import accounts
+  %(prog)s import-usage <path>        adopt usage another machine read (list --json)
   %(prog)s tui                        interactive dashboard (also: bare %(prog)s)
   %(prog)s watch                      dashboard, opened on the live watch page
   %(prog)s purge                      remove all codex-swap data
@@ -168,6 +174,7 @@ EPILOG = """Flags combine with subcommands:
   %(prog)s switch --strategy next-available # rotate, skipping rate-limited accounts
   %(prog)s switch user@example.com
   %(prog)s list --json
+  %(prog)s import-usage usage.json --hold 600  # adopt another machine's list --json
   %(prog)s add --slot 3                      # add to a specific slot
   %(prog)s add --alias dev                   # add and give it a short alias
   %(prog)s remove 2 --yes                    # remove without the confirmation prompt
@@ -188,10 +195,16 @@ def _main_parser() -> Parser:
                              "account with the most headroom; 'next-available' rotates to the next account, "
                              "skipping any at their limit")
     parser.add_argument("--slot", type=int, metavar="NUM", help="Specify slot number when adding account (use with 'add')")
+    parser.add_argument("--account", metavar="NUM|EMAIL", help="Limit export to one account (use with 'export')")
     parser.add_argument("--alias", metavar="NAME", help="Set a short display alias for the account (use with 'add')")
     parser.add_argument("--force", action="store_true",
-                        help="With 'switch <num|email>': pin the account again even when it is already pinned, "
-                             "clearing its rate-limit markers")
+                        help="Overwrite existing accounts during import; with 'switch <num|email>', pin the account "
+                             "again even when it is already pinned, clearing its rate-limit markers")
+    parser.add_argument("--full", action="store_true",
+                        help="Include each account's whole stored pool row in export (default: its login only)")
+    parser.add_argument("--hold", type=float, metavar="SECONDS",
+                        help="With 'import-usage': keep this machine from fetching the imported accounts for this "
+                             "many seconds (0 lifts an earlier hold)")
     parser.add_argument("--yes", action="store_true",
                         help="Skip the confirmation prompt (use with 'add --slot', 'remove' or 'purge')")
     group = parser.add_mutually_exclusive_group(required=False)
@@ -200,6 +213,9 @@ def _main_parser() -> Parser:
         group.add_argument(flag, metavar="NUM|EMAIL", help=argparse.SUPPRESS)
     for flag in ("--list", "--switch", "--status", "--purge", "--tui", "--watch"):
         group.add_argument(flag, action="store_true", help=argparse.SUPPRESS)
+    group.add_argument("--export", metavar="PATH", help=argparse.SUPPRESS)
+    group.add_argument("--import", dest="import_", metavar="PATH", help=argparse.SUPPRESS)
+    group.add_argument("--import-usage", metavar="PATH", help=argparse.SUPPRESS)
     return parser
 
 
@@ -207,22 +223,35 @@ def _guards(parser: Parser, args: argparse.Namespace) -> None:
     """Claude Swap's modifier checks, in its order."""
     if not (args.add_account is not None or args.list or args.switch or args.status or args.purge or args.tui
             or args.watch or args.remove_account is not None or args.disable_account is not None
-            or args.enable_account is not None or args.switch_to is not None):
+            or args.enable_account is not None or args.switch_to is not None or args.export is not None
+            or args.import_ is not None or args.import_usage is not None):
         parser.error(f"no command given — try '{prog_name()} help'")
     for subcommand, value in (("remove", args.remove_account), ("disable", args.disable_account),
                               ("enable", args.enable_account), ("switch", args.switch_to)):
         if value is not None and not value.strip():
             parser.error(f"'{subcommand}' requires a non-empty NUM|EMAIL")
+    # An unset shell variable (`coswap export "$DEST"`) must not look like a completed backup.
+    for subcommand, value in (("export", args.export), ("import", args.import_), ("import-usage", args.import_usage)):
+        if value is not None and not value:
+            parser.error(f"'{subcommand}' requires a non-empty PATH")
     if args.json and not (args.list or args.status or args.switch or args.switch_to):
         parser.error("--json can only be used with 'list', 'status', or 'switch'")
     if args.strategy is not None and not args.switch:
         parser.error("--strategy can only be used with bare 'switch'")
     if args.slot is not None and args.add_account is None:
         parser.error("--slot can only be used with 'add'")
+    if args.account is not None and not args.export:
+        parser.error("--account can only be used with 'export'")
     if args.alias is not None and args.add_account is None:
         parser.error("--alias can only be used with 'add'")
-    if args.force and not args.switch_to:
-        parser.error("--force can only be used with 'switch <num|email>'")
+    if args.force and not (args.import_ or args.switch_to):
+        parser.error("--force can only be used with 'import' or 'switch <num|email>'")
+    if args.full and not args.export:
+        parser.error("--full can only be used with 'export'")
+    if args.hold is not None and args.import_usage is None:
+        parser.error("--hold can only be used with 'import-usage'")
+    if args.hold is not None and not (math.isfinite(args.hold) and args.hold >= 0):
+        parser.error("--hold must be a non-negative number of seconds")
     if args.yes and not (args.add_account is not None or args.remove_account or args.purge):
         parser.error("--yes can only be used with 'add', 'remove' or 'purge'")
 
@@ -752,6 +781,15 @@ def run(argv: list[str], backend: Any) -> int | None:
         payload = switcher.status(backend, as_json=args.json)
     elif args.purge:
         switcher.purge(args.yes, close_log=_close_log)
+    elif args.export:
+        from .transfer import export_accounts
+        export_accounts(args.export, account=args.account, full=args.full)
+    elif args.import_:
+        from .transfer import import_accounts
+        import_accounts(args.import_, force=args.force)
+    elif args.import_usage:
+        from .transfer import import_usage
+        import_usage(args.import_usage, hold_s=args.hold)
     elif args.tui:
         _ui(backend, "home")
     elif args.watch:
