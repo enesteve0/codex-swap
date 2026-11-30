@@ -1,6 +1,8 @@
 name: CI
 on:
+  # Pushes to master, and every pull request: a branch with a pull request is not tested twice.
   push:
+    branches: [master]
   pull_request:
   workflow_dispatch:
 

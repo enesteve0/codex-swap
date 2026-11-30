@@ -788,7 +788,8 @@ def _menubar_extra_missing() -> str | None:
 
     Checked before anything touches launchd. A worker that exits on ``import rumps`` would give
     launchd a service that crash-loops at every login, which is strictly worse than the import error
-    a foreground run shows. Codex Swap installs from a checkout, so the remedies run there.
+    a foreground run shows. The remedy reinstalls the way this copy was installed (from GitHub, a
+    package index or a checkout).
     """
     if _rumps_installed():
         return None

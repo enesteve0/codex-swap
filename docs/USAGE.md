@@ -135,12 +135,17 @@ says so and the view stays in dry-run.
 
 Claude Swap's optional menu bar app shows every account's five-hour and weekly
 use in the macOS menu bar and switches with a click. It needs the `menubar`
-extra (rumps, macOS only), installed from your checkout:
+extra (rumps, macOS only):
 
 ```sh
-uv tool install --force --reinstall '.[menubar]'   # or: pipx install --force '.[menubar]'
+uv tool install --force 'codex-swap-tui[menubar] @ git+https://github.com/enesteve0/codex-swap'
 coswap menubar
 ```
+
+With pipx, `pipx install --force 'codex-swap-tui[menubar] @ git+https://github.com/enesteve0/codex-swap'`;
+from a checkout, `uv tool install --force --reinstall '.[menubar]'` in it. If
+the extra is missing, `coswap menubar` prints the command for the way you
+installed Codex Swap.
 
 The title shows the selected account (its alias, or the start of its email)
 and its 5h and 7d use: `⇄ work · 42% · 13%`. The menu, top to bottom:
@@ -525,13 +530,13 @@ when it lapses, the machine fetches for itself again.
 | `export <path\|-> [--account <num\|email\|alias>] [--full]` | Write every saved account (or one) with its login to a file (0600) or stdout; see [Back up and move accounts](#back-up-and-move-accounts). The file holds refresh tokens. |
 | `import <path\|-> [--force]` | Add the file's accounts; skip saved ones, or overwrite them in place with `--force`. A saved login known to be dead is replaced without `--force`. |
 | `import-usage <path\|-> [--hold S]` | Adopt another machine's newer usage readings from its `list --json`; `--hold` keeps this machine from fetching those accounts for S seconds (0 lifts it). |
-| `purge [--yes]` | Remove Codex Swap's own data directory (settings, aliases, directory mappings, usage cache, sessions, log) and the old preferences file after a confirmation. On macOS a confirmed purge first stops the menu bar's service (which returns its auto-switch pin) and removes its LaunchAgent, wrapper app and logs. It stops no other live auto-switch engine (a `coswap auto` loop, the dashboard's live Auto-switch view, a `menubar --foreground`): stop those first, or the pin each one set stays (`coswap auto on` returns to automatic selection). The shared account pool and the Codex home are never touched. Refused while a `coswap run` session is live. |
+| `purge [--yes]` | Remove Codex Swap's own data directory (settings, aliases, directory mappings, usage cache, sessions, log) and the old preferences file after a confirmation. On macOS a confirmed purge first stops the menu bar's service (which returns its auto-switch pin) and removes its LaunchAgent, wrapper app and logs. Refused while any other live auto-switch engine runs (a `coswap auto` loop, the dashboard's live Auto-switch view, a `menubar --foreground`): stop it first, so it returns its pin. The shared account pool and the Codex home are never touched. Refused while a `coswap run` session is live. |
 | `run [num\|email\|alias] [-- <codex arguments>]` | Launch a local interactive Codex session, resume, or fork through the managed router. With an account (or the current directory's mapping), that account serves this terminal only; see [Session accounts](#session-accounts). Exits with Codex's exit code. |
 | `map [<num\|email\|alias> [path]]` | Map a directory (default: the current one) to an account for `run`, or list the mappings. |
 | `unmap [path]` | Remove a directory's mapping (default: the current directory). |
 | `menubar [--auto-switch\|--no-auto-switch]` | macOS: start the menu bar app through launchd and return (first use registers it at login); `--auto-switch` turns its auto-switch on first. Needs the `menubar` extra; see [Menu bar (macOS)](#menu-bar-macos). |
 | `menubar --install-service [--auto-switch\|--no-auto-switch]`, `--uninstall-service`, `--service-status`, `--foreground` | Register the menu bar at login from this shell and (re)start it; stop it and remove the LaunchAgent, its launchd override, the wrapper app, the logs and the worker stamp; report whether it is installed, running (with its pid and build) and set to start at login, and whether auto-switch is on; or run it attached to this terminal. |
-| `upgrade`, `update` | Upgrade the installed commands with the tool that installed them: `uv tool upgrade --reinstall codex-swap-tui` for a uv install, which rebuilds an install from a checkout from that checkout (update it first, for example with `git pull`), or `pipx upgrade codex-swap-tui`. Then it reports what is on disk: `upgraded: A -> B`, `rebuilt from <checkout>`, `unchanged: … update that checkout first`, or `still at`. Refused before anything runs when the checkout is gone; on Windows it prints the command to run instead. Takes no other options. |
+| `upgrade`, `update` | Upgrade the installed commands with the tool that installed them: `uv tool upgrade --reinstall codex-swap-tui` for a uv install (a GitHub install moves to the latest commit, keeping its extras; an install from a checkout is rebuilt from that checkout, so update it first, for example with `git pull`), or `pipx upgrade codex-swap-tui`. Then it reports what is on disk: `upgraded: A -> B`, `rebuilt from <checkout>`, `unchanged: … update that checkout first`, or `still at`. Refused before anything runs when the checkout is gone; on Windows it prints the command to run instead. Takes no other options. |
 | `help`, `--help`, `--version` | Show CLI help (each verb also has `--help`) or print the installed version. |
 | `--debug` | Added to any command, before a `run` command's `--`: log details to stderr as well as to the log file. |
 
@@ -647,10 +652,10 @@ output is not a terminal.
 | A usage reading looks old | An idle account is asked about every ten minutes, and an account that hit the usage endpoint's rate limit waits longer. Press `f` to fetch every reading older than three minutes. Failed requests are recorded in `codex-swap.log`. |
 | The command is missing after installing | Open a new terminal and check that uv's tool directory is on `PATH` (`uv tool update-shell` adds it). |
 | `upgrade` says the checkout no longer exists | The commands were installed from a checkout that has moved or been deleted. Run the command it prints (`uv tool install --force --reinstall .` for uv) from the checkout's current location. |
-| `coswap menubar` asks for the 'menubar' extra | Install it from your checkout: `uv tool install --force --reinstall '.[menubar]'` (or the pipx command it prints). |
+| `coswap menubar` asks for the 'menubar' extra | Run the command it prints: it installs the extra the way you installed Codex Swap (from GitHub, a package index or your checkout). |
 | The menu bar says auto-switch could not start | Another live auto-switch engine owns the pins: a `coswap auto` loop or the dashboard's Auto-switch view (`coswap auto status` shows its pid). Stop it, then click the menu's first row to restart. Hover that row for the reason. |
 | A menu bar action says the account or workspace has changed | The accounts moved (a swap, move or removal) after the menu was drawn. Open the menu again. |
-| The menu bar is running but no icon appears | On macOS 26 and later a framework Python (Homebrew, python.org) does not draw it; reinstall with a uv-managed Python (`uv tool install --managed-python --force --reinstall '.[menubar]'`). `~/Library/Logs/com.codexswap.menubar.err` has the warning. |
+| The menu bar is running but no icon appears | On macOS 26 and later a framework Python (Homebrew, python.org) does not draw it; reinstall with a uv-managed Python: the warning prints the command (`uv tool install --managed-python --force --reinstall …` with your install's source). `~/Library/Logs/com.codexswap.menubar.err` has the warning. |
 | `upgrade` could not detect the install method | The commands were not installed with `uv tool` or pipx (for example with `pip install -e .`). Use one of the commands it prints from your checkout, or `git pull` for an editable install. |
 | uv says "Nothing to upgrade" during `upgrade` | That is uv's wording for an unchanged version. The line `upgrade` prints after it (`rebuilt`, `unchanged` or `upgraded`) says what changed on disk. |
 

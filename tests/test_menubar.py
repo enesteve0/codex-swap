@@ -252,3 +252,19 @@ def test_a_stamp_that_cannot_be_written_never_fails_the_start(process: dict, mon
     monkeypatch.setenv("CODEX_SWAP_NO_BUNDLE", "1")
     assert menubar.prepare_process(process["data"], current=process["current"], execv=Recorded()) in (
         "CODEX_SWAP_NO_BUNDLE is set", "not macOS")
+
+
+def test_a_github_install_is_told_to_install_the_extra_from_github(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Codex: most people install from GitHub, where `'.[menubar]'` has no checkout to run in."""
+    origin = {"url": "https://example.test/codex-swap.git", "vcs_info": {"vcs": "git", "commit_id": "a" * 40}}
+    spec = "'codex-swap-tui[menubar] @ git+https://example.test/codex-swap.git'"
+    monkeypatch.setattr(upgrade, "_direct_url", lambda: origin)
+    monkeypatch.setattr(upgrade, "_detect_install_method", lambda: "uv")
+    assert menubar.missing_extra_message() == ("The menu bar needs the 'menubar' extra. Install it with: "
+                                               f"uv tool install --force --reinstall {spec}")
+    remedy = menubar.framework_build_warning(framework="Python", mac_ver="26.1").split("\n")[1:]
+    assert remedy == [f"  uv tool install --managed-python --force --reinstall {spec}"]
+    monkeypatch.setattr(upgrade, "_detect_install_method", lambda: "pipx")
+    remedy = menubar.framework_build_warning(framework="Python", mac_ver="26.1").split("\n")[1:]
+    assert remedy == ["  Reinstall against a non-framework interpreter, e.g. one from `uv python install 3.13`:",
+                      f"  pipx install --force --python <that python> {spec}"]

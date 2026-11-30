@@ -859,7 +859,10 @@ slot, when its percentages change.
   and before it deletes the data root, waits (bounded) until the booted-out
   worker no longer owns the pins, and hands back the pin of a worker that died
   first, all while the ownership record still exists. Claude Swap removes its
-  menu bar after the delete.
+  menu bar after the delete. Any other live engine (a `coswap auto` loop, the
+  dashboard's live Auto-switch view, a `menubar --foreground`) refuses the
+  purge before its prompt (`switcher._engine_purge_cannot_stop`): purge cannot
+  stop it, and deleting its record would leave it unable to hand its pin back.
 
 Engine events reach the main thread through a locked queue drained on the
 sync tick, which notifies as Claude Swap does: a live switch, a quarantined

@@ -121,6 +121,47 @@ def _detect_install_method() -> str | None:
     return None
 
 
+def _direct_url() -> dict[str, Any]:
+    """The running install's PEP 610 ``direct_url.json`` (where uv or pipx installed it from), or
+    ``{}`` for an install from a package index or when it cannot be read."""
+    try:
+        from importlib.metadata import PackageNotFoundError, distribution
+        raw = distribution(DIST_NAME).read_text("direct_url.json")
+        data = json.loads(raw) if raw else {}
+    except (PackageNotFoundError, OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+# Each installer's command around the caller's options, in Claude Swap's order (uv's `--managed-python`
+# before `--force`, pipx's `--python` after it).
+_INSTALLERS = {"uv": ("uv tool install", "--force --reinstall"), "pipx": ("pipx install --force", "")}
+
+
+def install_command(extra: str = "", *, method: str | None = None, options: str = "",
+                    origin: dict[str, Any] | None = None) -> tuple[str, bool]:
+    """The command that installs codex-swap again, with ``extra`` (``"[menubar]"``), the way this copy
+    was installed, and whether it must run from the codex-swap checkout.
+
+    Codex: Claude Swap installs from PyPI; Codex Swap from GitHub (``git+https://...``, optionally at a
+    revision), a checkout, or a package index. ``options`` go after the installer's own (uv's
+    ``--managed-python``); ``method`` defaults to this install's, ``origin`` to its direct_url.json."""
+    import shlex
+    method = _detect_install_method() if method is None else method
+    head, tail = _INSTALLERS.get(method or "", ("pip install", ""))
+    tool = " ".join(part for part in (head, options, tail) if part)
+    origin = _direct_url() if origin is None else origin
+    vcs = origin.get("vcs_info")
+    url = origin.get("url")
+    if isinstance(vcs, dict) and vcs.get("vcs") == "git" and isinstance(url, str) and url:
+        revision = vcs.get("requested_revision")
+        at = f"@{revision}" if isinstance(revision, str) and revision else ""
+        return f"{tool} {shlex.quote(f'{DIST_NAME}{extra} @ git+{url}{at}')}", False
+    if not origin and method in _INSTALLERS:
+        return f"{tool} {shlex.quote(DIST_NAME + extra)}", False
+    return f"{tool} '.{extra}'", True
+
+
 def _read_receipt() -> dict[str, Any]:
     """The ``[tool]`` table of this install's uv tool receipt, or ``{}``."""
     try:

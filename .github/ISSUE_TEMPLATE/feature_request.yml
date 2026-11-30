@@ -1,0 +1,20 @@
+name: Feature request
+description: Suggest a change or an addition.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you want to do
+      description: The task, and what gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How it could work
+  - type: textarea
+    id: claude-swap
+    attributes:
+      label: Claude Swap
+      description: If Claude Swap already does this, say how; Codex Swap follows its behaviour where it can.

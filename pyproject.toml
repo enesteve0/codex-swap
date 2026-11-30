@@ -6,6 +6,22 @@ readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE", "NOTICE.md"]
 requires-python = ">=3.12"
+keywords = ["codex", "chatgpt", "account-switcher", "usage", "tui", "cli"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Environment :: MacOS X",
+  "Intended Audience :: Developers",
+  "Operating System :: MacOS",
+  "Operating System :: Microsoft :: Windows",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Topic :: Software Development",
+  "Topic :: Utilities",
+]
 dependencies = [
   "textual>=8.2.8,<9",
   # The OS trust store for HTTPS (Windows' bundled store can be stale).
@@ -18,6 +34,12 @@ dependencies = [
   # Process liveness for the shared pool lock; os.kill(pid, 0) terminates processes on Windows.
   "psutil>=7; sys_platform == 'win32'",
 ]
+
+[project.urls]
+Homepage = "https://github.com/enesteve0/codex-swap"
+Repository = "https://github.com/enesteve0/codex-swap"
+Issues = "https://github.com/enesteve0/codex-swap/issues"
+Documentation = "https://github.com/enesteve0/codex-swap/blob/master/docs/USAGE.md"
 
 [project.optional-dependencies]
 # The macOS menu bar (`coswap menubar`), as Claude Swap's `menubar` extra: rumps and the PyObjC Cocoa

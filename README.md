@@ -10,18 +10,27 @@ The dashboard opens with `codex-swap`, or the short alias `coswap`. Use ↑ and 
 quit from anywhere on the dashboard; `Ctrl+T` cycles the dark, light and auto
 themes.
 
+> **Status: pre-release (0.2.0.dev0).** Tested on macOS with Python 3.12 and
+> 3.14. The code supports Linux and Windows, but this version has not been
+> tested there yet. The remaining hands-on checks are tracked in
+> [issue #3](https://github.com/enesteve0/codex-swap/issues/3).
+
 ## Quick start
 
 Install Python 3.12 or later, [uv](https://docs.astral.sh/uv/), and the
 official Codex CLI. The current compatibility baseline is Codex CLI 0.172.0 and
 the codex-multi-auth 2.26.2 account pool format.
 
-From a checkout on macOS, Linux, or Windows:
+Install the commands from GitHub:
 
 ```sh
-uv tool install .
+uv tool install git+https://github.com/enesteve0/codex-swap
 coswap
 ```
+
+(`pipx install git+https://github.com/enesteve0/codex-swap` works too. To
+develop, clone the repository and run `uv tool install .` in it; see
+[Contributing](CONTRIBUTING.md).)
 
 An existing codex-multi-auth account pool appears on first launch, with no
 migration and no extra sign-in. For an empty setup, choose **Add account** and
@@ -80,9 +89,14 @@ starts it at login and restarts it after a crash; `--service-status`,
 `--uninstall-service` and `--foreground` manage it. Auto-switching is off until
 you turn it on in the menu or with `coswap menubar --auto-switch`: it then runs
 the same engine as `coswap auto`, and returns its pin to automatic selection
-whenever it stops. It needs the optional `menubar` extra
-(`uv tool install --force --reinstall '.[menubar]'` from your checkout). See
-[Menu bar (macOS)](docs/USAGE.md#menu-bar-macos).
+whenever it stops. It needs the optional `menubar` extra:
+
+```sh
+uv tool install --force 'codex-swap-tui[menubar] @ git+https://github.com/enesteve0/codex-swap'
+coswap menubar
+```
+
+See [Menu bar (macOS)](docs/USAGE.md#menu-bar-macos).
 
 ## Documentation
 
@@ -95,15 +109,17 @@ whenever it stops. It needs the optional `menubar` extra
 - [Contributing](CONTRIBUTING.md) and [release checklist](docs/RELEASING.md)
   explain how to develop, verify, and package a change.
 - [Python port plan](docs/PYTHON-PORT.md) records how the Python version was
-  built to stay compatible with codex-multi-auth.
+  built to stay compatible with codex-multi-auth and Claude Swap.
+- [Security](SECURITY.md) says what Codex Swap stores and sends, and how to
+  report a vulnerability privately.
 
-To upgrade, update your checkout (for example with `git pull`) and run
-`coswap upgrade` (or `coswap update`). It rebuilds the installed commands from
-that checkout with `uv tool upgrade --reinstall codex-swap-tui` (`pipx upgrade
-codex-swap-tui` for a pipx install), then says what landed: `upgraded` to a new
-version, `rebuilt` from the checkout, or `unchanged` when the checkout has
-nothing new. Codex Swap never checks for new releases and never pulls the
-checkout for you.
+To upgrade, run `coswap upgrade` (or `coswap update`). It runs
+`uv tool upgrade --reinstall codex-swap-tui` (`pipx upgrade codex-swap-tui` for
+a pipx install), which fetches the latest commit for a GitHub install and keeps
+the extras you installed, then says what landed: `upgraded` to a new version
+or commit, or `still at` when nothing is new. For an install from a checkout,
+update the checkout first (for example with `git pull`); `upgrade` then says
+`rebuilt` or `unchanged`. Codex Swap never checks for new releases on its own.
 
 Use `uv tool uninstall codex-swap-tui` to remove the commands. The shared Codex
 home and account pool are independent of the package. Codex Swap's own
