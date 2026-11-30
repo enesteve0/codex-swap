@@ -12,6 +12,7 @@ Path.read_text fails once for the file under test, as a read meeting a replace d
 from __future__ import annotations
 
 import json
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -61,12 +62,15 @@ def test_a_transient_windows_failure_is_retried(tmp_path: Path, as_on_windows: N
     assert fsutil.read_text_with_retry(path) == "{}" and left == []
 
 
-def test_other_failures_and_posix_raise_at_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_only_windows_retries_and_only_its_transient_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = tmp_path / "f.json"
     path.write_text("{}", encoding="utf-8")
     left = fail_reads(monkeypatch, path, windows_error(5))
-    with pytest.raises(PermissionError):
-        fsutil.read_text_with_retry(path)  # This platform's _transient: never outside Windows.
+    if sys.platform == "win32":
+        assert fsutil.read_text_with_retry(path) == "{}"  # The real rule, on the platform it is for.
+    else:
+        with pytest.raises(PermissionError):
+            fsutil.read_text_with_retry(path)  # Never retried outside Windows.
     assert left == []
     monkeypatch.setattr(fsutil, "_transient", lambda error: getattr(error, "winerror", None) in fsutil._TRANSIENT_WIN_ERRORS)
     left = fail_reads(monkeypatch, path, windows_error(2), windows_error(5))
