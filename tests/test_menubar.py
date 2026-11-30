@@ -1,6 +1,6 @@
 """menubar.py's P8a parts, ported from Claude Swap 1.2.0's menubar.py: the settings file, the
 notification identity, the framework-build warning, the steps before AppKit (prepare_process), and
-run()'s refusal until phase P8b builds the app.
+run()'s error when the extra is missing. The app itself (P8b) is tested in test_menubar_app.py.
 
 MenuBarSettings.load, ensure_notification_identity and framework_build_warning are compared with
 what Claude Swap's own functions returned for the same inputs (tests/data). Every Info.plist is
@@ -159,11 +159,27 @@ def test_the_macos_major_version() -> None:
 # run() and the steps before AppKit
 
 
-def test_run_refuses_until_the_app_is_built(no_real_menubar_service) -> None:
-    assert menubar.APP_READY is False
-    with pytest.raises(BackendError, match=r"^The menu bar app is not built yet \(phase P8b\)$"):
+@pytest.mark.parametrize("method, remedy", [("uv", "uv tool install --force --reinstall '.[menubar]'"),
+                                            ("pipx", "pipx install --force '.[menubar]'"),
+                                            (None, "pip install '.[menubar]'")])
+def test_run_without_rumps_names_the_extra_before_touching_anything(no_real_menubar_service, monkeypatch,
+                                                                   method: str | None, remedy: str) -> None:
+    """rumps is not importable in tests (conftest), as on a Mac without the extra: run() says what to
+    install, before the bundle hop, the stamp or launchd."""
+    from codex_swap import data_paths
+    monkeypatch.setattr(upgrade, "_detect_install_method", lambda: method)
+    with pytest.raises(BackendError) as raised:
         menubar.run(object())
+    assert str(raised.value) == ("The menu bar needs the 'menubar' extra. Install it from your codex-swap "
+                                 f"checkout with: {remedy}")
     assert no_real_menubar_service.calls == [] and list(app_bundle.APPLICATIONS_DIR.iterdir()) == []
+    assert not data_paths.data_root().exists()
+
+
+def test_the_p8a_refusal_is_gone() -> None:
+    from codex_swap import cli
+    assert not hasattr(menubar, "APP_READY") and not hasattr(menubar, "APP_NOT_BUILT")
+    assert not hasattr(cli, "_menubar_app_missing")
 
 
 class Recorded:

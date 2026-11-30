@@ -133,19 +133,57 @@ says so and the view stays in dry-run.
 
 ### Menu bar (macOS)
 
-Claude Swap's optional menu bar app is being ported in two steps. The service
-that runs it, its wrapper app and the commands below are in place; the menu
-itself (account rows, switching, auto-switch, notifications, settings) arrives
-in the next phase, P8b. Until then `coswap menubar` and `coswap menubar
---install-service` print `The menu bar app is not built yet (phase P8b)` and
-install nothing, while `--service-status` and `--uninstall-service` work.
-
-It needs the `menubar` extra (rumps, macOS only), installed from your checkout:
+Claude Swap's optional menu bar app shows every account's five-hour and weekly
+use in the macOS menu bar and switches with a click. It needs the `menubar`
+extra (rumps, macOS only), installed from your checkout:
 
 ```sh
 uv tool install --force --reinstall '.[menubar]'   # or: pipx install --force '.[menubar]'
 coswap menubar
 ```
+
+The title shows the selected account (its alias, or the start of its email)
+and its 5h and 7d use: `⇄ work · 42% · 13%`. The menu, top to bottom:
+
+- **The status row** says whether auto-switch is off, running, or stopped, and
+  how long ago the selected account's usage was read (`usage stale` once the
+  reading is more than 15 minutes old). A stopped
+  auto-switch also puts ⚠ in the title; click the row to restart it, and hover
+  it for the reason it stopped.
+- **One row per account**: the slot, the alias and email, `(disabled)`, then
+  the 5h and 7d use with the time to each reset, and `(ahead)` when the week is
+  being used faster than it passes. An account that cannot be read says why
+  (`token expired`, `re-login needed`, `disabled`); hover it for the remedy.
+  The selected account is checked. Click another to pin it, as `coswap switch
+  N` does.
+- **Rotate to next**, **Switch to best** and **Next available** are `coswap
+  switch`, `coswap switch --strategy best` and `--strategy next-available`.
+- **Add account…** opens a Terminal window running `coswap add` (browser
+  sign-in) in the menu bar's profile. The new account appears in the menu once
+  it is saved.
+- **Disable / enable account** and **Remove account** (after a confirmation)
+  act on the account you pick. In the first, a check mark means disabled.
+- **Switch history** lists the last ten switches, manual and automatic, from
+  `codex-swap.log`; **Open full log…** shows the log in Finder.
+- **Settings**: show the account name in the title; which percentages the
+  title shows (none, session 5h, weekly 7d, or both); how often the menu
+  refreshes (30 seconds, 60 seconds or 5 minutes); **Auto-switch accounts**;
+  the auto-switch threshold (80, 90, 95 or 98%, saved as `autoswitch.threshold`,
+  the setting `coswap auto` reads); and **Start at login**.
+- **Refresh now** and **Quit**.
+
+Each action takes the same path as its command, with the same checks: a switch
+from inside a `coswap run` session shell is refused, removing an account that a
+`coswap run` session uses is refused, and if the accounts changed since the menu
+was drawn (a reorder, a removal) the click asks you to open the menu again
+instead of acting on another account. Results come as notifications, and
+refusals as alerts.
+
+The menu reads usage through the shared usage cache, so it makes no more
+requests than `coswap list` would; while auto-switch runs, the engine does the
+fetching and the menu only reads the cache. **Refresh now** runs one normal
+pass. A switch made anywhere else (a command, the dashboard, the engine) shows
+in the menu within a second.
 
 `coswap menubar` hands the menu bar to launchd and returns: it keeps running
 after you close the terminal, comes back at login, and is restarted if it
@@ -167,11 +205,19 @@ coswap menubar --foreground          # run attached to this terminal, for debugg
 ```
 
 Auto-switching is off until you turn it on, with *Settings → Auto-switch
-accounts* in the menu or `coswap menubar --auto-switch`. It will run the same
-engine as `coswap auto` with the same `autoswitch.*` settings. A menu bar with
-auto-switch on is a live auto-switch engine: it owns the pins it writes and
-hands them back as the loop does when it stops (Quit, turning the toggle off,
-or launchd stopping it for a restart, an upgrade or an uninstall).
+accounts* or `coswap menubar --auto-switch`. It runs the same engine as
+`coswap auto`, with the same `autoswitch.*` settings, and notifies you of each
+switch, a login it quarantined, all accounts at their limit, an error (each
+message at most once an hour) and an engine that stopped. A menu bar with
+auto-switch on is a live auto-switch engine: it owns the pin it sets and, when
+it stops, returns that pin to automatic selection if the pool was automatic
+before, as the loop does. That happens on *Quit*, when you turn auto-switch
+off, when a new threshold restarts it, when launchd stops it (an uninstall, a
+purge, or a restart after an upgrade), and on Ctrl-C or a closed terminal for
+`--foreground`. A menu bar killed outright leaves the pin to the next `coswap`
+command, which returns it. Only one live engine runs at a time: while a
+`coswap auto` loop or the dashboard's Auto-switch view is live, the menu bar
+says auto-switch could not start, and its status row offers a restart.
 
 The service follows the shell that installed it: launchd does not inherit your
 shell's environment, so the LaunchAgent carries the proxy and certificate
@@ -184,8 +230,9 @@ managers (Ice, Bartender and others) can see its icon; set
 `CODEX_SWAP_NO_BUNDLE=1` to run without it. A Homebrew or python.org
 (framework) Python is known not to draw the icon on macOS 26 and later; the
 command warns about it and names a uv-managed reinstall. `coswap upgrade`
-restarts a running menu bar when the build changed, and `coswap purge` removes
-the service, the wrapper app and the logs too.
+restarts a running menu bar when the build changed, and `coswap purge` stops
+it (so it returns its pin first) and removes the service, the wrapper app and
+the logs too.
 
 ### Session accounts
 
@@ -478,12 +525,12 @@ when it lapses, the machine fetches for itself again.
 | `export <path\|-> [--account <num\|email\|alias>] [--full]` | Write every saved account (or one) with its login to a file (0600) or stdout; see [Back up and move accounts](#back-up-and-move-accounts). The file holds refresh tokens. |
 | `import <path\|-> [--force]` | Add the file's accounts; skip saved ones, or overwrite them in place with `--force`. A saved login known to be dead is replaced without `--force`. |
 | `import-usage <path\|-> [--hold S]` | Adopt another machine's newer usage readings from its `list --json`; `--hold` keeps this machine from fetching those accounts for S seconds (0 lifts it). |
-| `purge [--yes]` | Remove Codex Swap's own data directory (settings, aliases, directory mappings, usage cache, sessions, log) and the old preferences file after a confirmation. On macOS a purge that went ahead also removes the menu bar's LaunchAgent, wrapper app and logs. The shared account pool and the Codex home are never touched. Refused while a `coswap run` session is live. |
+| `purge [--yes]` | Remove Codex Swap's own data directory (settings, aliases, directory mappings, usage cache, sessions, log) and the old preferences file after a confirmation. On macOS a confirmed purge first stops the menu bar's service (which returns its auto-switch pin) and removes its LaunchAgent, wrapper app and logs. It stops no other live auto-switch engine (a `coswap auto` loop, the dashboard's live Auto-switch view, a `menubar --foreground`): stop those first, or the pin each one set stays (`coswap auto on` returns to automatic selection). The shared account pool and the Codex home are never touched. Refused while a `coswap run` session is live. |
 | `run [num\|email\|alias] [-- <codex arguments>]` | Launch a local interactive Codex session, resume, or fork through the managed router. With an account (or the current directory's mapping), that account serves this terminal only; see [Session accounts](#session-accounts). Exits with Codex's exit code. |
 | `map [<num\|email\|alias> [path]]` | Map a directory (default: the current one) to an account for `run`, or list the mappings. |
 | `unmap [path]` | Remove a directory's mapping (default: the current directory). |
-| `menubar [--auto-switch\|--no-auto-switch]` | macOS: start the menu bar through launchd and return (first use registers it at login); `--auto-switch` turns its auto-switch on first. Needs the `menubar` extra. Until phase P8b builds the app it refuses and installs nothing; see [Menu bar (macOS)](#menu-bar-macos). |
-| `menubar --install-service [--auto-switch\|--no-auto-switch]`, `--uninstall-service`, `--service-status`, `--foreground` | Register the menu bar at login from this shell and (re)start it (refused until P8b); stop it and remove the LaunchAgent, its launchd override, the wrapper app, the logs and the worker stamp; report whether it is installed, running (with its pid and build) and set to start at login, and whether auto-switch is on; or run it attached to this terminal. |
+| `menubar [--auto-switch\|--no-auto-switch]` | macOS: start the menu bar app through launchd and return (first use registers it at login); `--auto-switch` turns its auto-switch on first. Needs the `menubar` extra; see [Menu bar (macOS)](#menu-bar-macos). |
+| `menubar --install-service [--auto-switch\|--no-auto-switch]`, `--uninstall-service`, `--service-status`, `--foreground` | Register the menu bar at login from this shell and (re)start it; stop it and remove the LaunchAgent, its launchd override, the wrapper app, the logs and the worker stamp; report whether it is installed, running (with its pid and build) and set to start at login, and whether auto-switch is on; or run it attached to this terminal. |
 | `upgrade`, `update` | Upgrade the installed commands with the tool that installed them: `uv tool upgrade --reinstall codex-swap-tui` for a uv install, which rebuilds an install from a checkout from that checkout (update it first, for example with `git pull`), or `pipx upgrade codex-swap-tui`. Then it reports what is on disk: `upgraded: A -> B`, `rebuilt from <checkout>`, `unchanged: … update that checkout first`, or `still at`. Refused before anything runs when the checkout is gone; on Windows it prints the command to run instead. Takes no other options. |
 | `help`, `--help`, `--version` | Show CLI help (each verb also has `--help`) or print the installed version. |
 | `--debug` | Added to any command, before a `run` command's `--`: log details to stderr as well as to the log file. |
@@ -544,7 +591,7 @@ account pool.
 | `mappings.json` | Directory mappings for `coswap run` (`coswap map`), keyed by the account and workspace, not the slot. |
 | `sessions/` | One small file per running `coswap run` (its directory and session account), removed when it ends. |
 | `autoswitch_state.json` | The auto-switch loop's cooldown, last switch, quarantined logins (by a hash of the token, never the token) and, while a live loop runs, the pin it owns and the mode before it. |
-| `codex-swap.log` | Failed usage requests and other notes, rotated at 1 MB with three older copies. |
+| `codex-swap.log` | Switches (by slot, never by email), failed usage requests and other notes, rotated at 1 MB with three older copies. The menu bar's Switch history reads the switches from it, and it logs each account's usage when it changes. |
 | `menubar_settings.json` | The menu bar's display choices and its auto-switch toggle (macOS). |
 | `menubar_worker.json` | The running menu bar's process id and build, so `coswap menubar` and `coswap upgrade` can tell an old build. |
 | `com.codexswap.menubar.plist` | The menu bar's LaunchAgent while *Start at login* is off. |
@@ -600,8 +647,9 @@ output is not a terminal.
 | A usage reading looks old | An idle account is asked about every ten minutes, and an account that hit the usage endpoint's rate limit waits longer. Press `f` to fetch every reading older than three minutes. Failed requests are recorded in `codex-swap.log`. |
 | The command is missing after installing | Open a new terminal and check that uv's tool directory is on `PATH` (`uv tool update-shell` adds it). |
 | `upgrade` says the checkout no longer exists | The commands were installed from a checkout that has moved or been deleted. Run the command it prints (`uv tool install --force --reinstall .` for uv) from the checkout's current location. |
-| `coswap menubar` says the menu bar app is not built yet | This version has the menu bar's service and commands, not the menu itself (phase P8b). Nothing was installed. |
 | `coswap menubar` asks for the 'menubar' extra | Install it from your checkout: `uv tool install --force --reinstall '.[menubar]'` (or the pipx command it prints). |
+| The menu bar says auto-switch could not start | Another live auto-switch engine owns the pins: a `coswap auto` loop or the dashboard's Auto-switch view (`coswap auto status` shows its pid). Stop it, then click the menu's first row to restart. Hover that row for the reason. |
+| A menu bar action says the account or workspace has changed | The accounts moved (a swap, move or removal) after the menu was drawn. Open the menu again. |
 | The menu bar is running but no icon appears | On macOS 26 and later a framework Python (Homebrew, python.org) does not draw it; reinstall with a uv-managed Python (`uv tool install --managed-python --force --reinstall '.[menubar]'`). `~/Library/Logs/com.codexswap.menubar.err` has the warning. |
 | `upgrade` could not detect the install method | The commands were not installed with `uv tool` or pipx (for example with `pip install -e .`). Use one of the commands it prints from your checkout, or `git pull` for an editable install. |
 | uv says "Nothing to upgrade" during `upgrade` | That is uv's wording for an unchanged version. The line `upgrade` prints after it (`rebuilt`, `unchanged` or `upgraded`) says what changed on disk. |

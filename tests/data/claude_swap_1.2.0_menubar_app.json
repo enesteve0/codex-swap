@@ -1,0 +1,6707 @@
+{
+ "account_labels": [
+  {
+   "alias": null,
+   "disabled": false,
+   "email": "alice@example.test",
+   "label": "1  alice@example.test  5h 68% (45m) \u00b7 7d 23% (5d 2h)",
+   "num": 1,
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "disabled": false,
+   "email": "bob@example.test",
+   "label": "2  work  (bob@example.test)  token expired",
+   "num": 2,
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "disabled": true,
+   "email": "carol@example.test",
+   "label": "3  carol@example.test  (disabled)  usage unavailable",
+   "num": 3,
+   "usage": "none"
+  },
+  {
+   "alias": "",
+   "disabled": true,
+   "email": "dave@example.test",
+   "label": "12  dave@example.test  (disabled)  5h 20% (1h 0m) \u00b7 7d 80% (ahead) (5d 0h)",
+   "num": 12,
+   "usage": "weekly-ahead-of-pace"
+  },
+  {
+   "alias": "home",
+   "disabled": true,
+   "email": "erin@example.test",
+   "label": "4  home  (erin@example.test)  (disabled)  5h 42% (2h 13m)",
+   "num": 4,
+   "usage": "five-only"
+  }
+ ],
+ "active_usage_age": {
+  "active-fresh": 125.0,
+  "active-in-future": 0.0,
+  "active-unread": null,
+  "no-accounts": null,
+  "no-active": null
+ },
+ "age": {
+  "-3": "just now",
+  "0": "just now",
+  "200000": "2d 7h ago",
+  "3599": "59m ago",
+  "3600": "1h 0m ago",
+  "3661": "1h 1m ago",
+  "59": "just now",
+  "59.9": "just now",
+  "60": "1m ago",
+  "61": "1m ago",
+  "86399": "23h 59m ago",
+  "86400": "1d 0h ago",
+  "90061": "1d 1h ago"
+ },
+ "constants": {
+  "AUTO_THRESHOLD_CHOICES": [
+   80,
+   90,
+   95,
+   98
+  ],
+  "EMPTY_SNAPSHOT": {
+   "accounts": [],
+   "active_alias": null,
+   "active_email": null,
+   "active_usage": null
+  },
+  "ENGINE_ERROR_REPEAT_S": 3600.0,
+  "EngineStoppedEvent.human": "the engine loop ended on its own",
+  "EngineStoppedEvent.human(error)": "RuntimeError: boom",
+  "EngineStoppedEvent.kind": "engine-stopped",
+  "ICON": "\u21c4",
+  "MENU_NOTE_LIMIT": 40,
+  "MenuBarSettings": {
+   "auto_switch_enabled": false,
+   "refresh_interval": 60,
+   "show_account_name": true,
+   "title_pct": "both",
+   "title_scoped": false
+  },
+  "REFRESH_CHOICES": [
+   30,
+   60,
+   300
+  ],
+  "STALE_REFRESH_INTERVALS": 3,
+  "STALE_USAGE_FLOOR_S": 900,
+  "SWITCH_HISTORY_LIMIT": 10,
+  "TITLE_PCT_CHOICES": [
+   "off",
+   "5h",
+   "7d",
+   "both"
+  ]
+ },
+ "countdown": {
+  "-5": null,
+  "0": null,
+  "0.4": null,
+  "14399.0": "3h 59m",
+  "30": "0m",
+  "3599": "59m",
+  "3600": "1h 0m",
+  "3660": "1h 1m",
+  "59": "0m",
+  "60": "1m",
+  "604740.0": "6d 23h",
+  "61": "1m",
+  "86399.0": "23h 59m",
+  "86400.0": "1d 0h",
+  "90059.0": "1d 1h",
+  "missing": null,
+  "not-a-dict": null
+ },
+ "engine_errors": [
+  {
+   "at": 0.0,
+   "message": "could not freshen any candidate (network?)",
+   "surfaced": true,
+   "table": {
+    "could not freshen any candidate (network?)": 0.0
+   }
+  },
+  {
+   "at": 10.0,
+   "message": "could not freshen any candidate (network?)",
+   "surfaced": false,
+   "table": {
+    "could not freshen any candidate (network?)": 0.0
+   }
+  },
+  {
+   "at": 20.0,
+   "message": "pid 123 owns the pins",
+   "surfaced": true,
+   "table": {
+    "could not freshen any candidate (network?)": 0.0,
+    "pid # owns the pins": 20.0
+   }
+  },
+  {
+   "at": 30.0,
+   "message": "pid 456 owns the pins",
+   "surfaced": false,
+   "table": {
+    "could not freshen any candidate (network?)": 0.0,
+    "pid # owns the pins": 20.0
+   }
+  },
+  {
+   "at": 40.0,
+   "message": "",
+   "surfaced": false,
+   "table": {
+    "could not freshen any candidate (network?)": 0.0,
+    "pid # owns the pins": 20.0
+   }
+  },
+  {
+   "at": 50.0,
+   "message": null,
+   "surfaced": false,
+   "table": {
+    "could not freshen any candidate (network?)": 0.0,
+    "pid # owns the pins": 20.0
+   }
+  },
+  {
+   "at": 3599.0,
+   "message": "could not freshen any candidate (network?)",
+   "surfaced": false,
+   "table": {
+    "could not freshen any candidate (network?)": 0.0,
+    "pid # owns the pins": 20.0
+   }
+  },
+  {
+   "at": 3600.0,
+   "message": "could not freshen any candidate (network?)",
+   "surfaced": true,
+   "table": {
+    "could not freshen any candidate (network?)": 3600.0,
+    "pid # owns the pins": 20.0
+   }
+  },
+  {
+   "at": 3605.0,
+   "message": "could not freshen any candidate (network?)",
+   "surfaced": false,
+   "table": {
+    "could not freshen any candidate (network?)": 3600.0,
+    "pid # owns the pins": 20.0
+   }
+  },
+  {
+   "at": 3620.0,
+   "message": "pid 789 owns the pins",
+   "surfaced": true,
+   "table": {
+    "could not freshen any candidate (network?)": 3600.0,
+    "pid # owns the pins": 3620.0
+   }
+  },
+  {
+   "at": 3630.0,
+   "message": "unexpected KeyError",
+   "surfaced": true,
+   "table": {
+    "could not freshen any candidate (network?)": 3600.0,
+    "pid # owns the pins": 3620.0,
+    "unexpected KeyError": 3630.0
+   }
+  }
+ ],
+ "engine_exit_applies": {
+  "none-current": false,
+  "other": false,
+  "same": true
+ },
+ "generated_with": "Python 3.12.12, HOME=/golden-home, TZ=UTC, now=1900000000.0",
+ "health": [
+  {
+   "age": null,
+   "attention": false,
+   "auto": false,
+   "interval": 30,
+   "label": "Auto-switch off \u00b7 no usage reading yet",
+   "running": false
+  },
+  {
+   "age": 0.0,
+   "attention": false,
+   "auto": false,
+   "interval": 30,
+   "label": "Auto-switch off \u00b7 usage read just now",
+   "running": false
+  },
+  {
+   "age": 59.0,
+   "attention": false,
+   "auto": false,
+   "interval": 30,
+   "label": "Auto-switch off \u00b7 usage read just now",
+   "running": false
+  },
+  {
+   "age": 600.0,
+   "attention": false,
+   "auto": false,
+   "interval": 30,
+   "label": "Auto-switch off \u00b7 usage read 10m ago",
+   "running": false
+  },
+  {
+   "age": 900.0,
+   "attention": false,
+   "auto": false,
+   "interval": 30,
+   "label": "Auto-switch off \u00b7 usage read 15m ago",
+   "running": false
+  },
+  {
+   "age": 901.0,
+   "attention": false,
+   "auto": false,
+   "interval": 30,
+   "label": "Auto-switch off \u00b7 usage stale, read 15m ago",
+   "running": false
+  },
+  {
+   "age": 1000.0,
+   "attention": false,
+   "auto": false,
+   "interval": 30,
+   "label": "Auto-switch off \u00b7 usage stale, read 16m ago",
+   "running": false
+  },
+  {
+   "age": 901,
+   "attention": false,
+   "auto": false,
+   "interval": 30,
+   "label": "Auto-switch off \u00b7 usage stale, read 15m ago",
+   "running": false
+  },
+  {
+   "age": 7200.0,
+   "attention": false,
+   "auto": false,
+   "interval": 30,
+   "label": "Auto-switch off \u00b7 usage stale, read 2h 0m ago",
+   "running": false
+  },
+  {
+   "age": null,
+   "attention": false,
+   "auto": false,
+   "interval": 60,
+   "label": "Auto-switch off \u00b7 no usage reading yet",
+   "running": false
+  },
+  {
+   "age": 0.0,
+   "attention": false,
+   "auto": false,
+   "interval": 60,
+   "label": "Auto-switch off \u00b7 usage read just now",
+   "running": false
+  },
+  {
+   "age": 59.0,
+   "attention": false,
+   "auto": false,
+   "interval": 60,
+   "label": "Auto-switch off \u00b7 usage read just now",
+   "running": false
+  },
+  {
+   "age": 600.0,
+   "attention": false,
+   "auto": false,
+   "interval": 60,
+   "label": "Auto-switch off \u00b7 usage read 10m ago",
+   "running": false
+  },
+  {
+   "age": 900.0,
+   "attention": false,
+   "auto": false,
+   "interval": 60,
+   "label": "Auto-switch off \u00b7 usage read 15m ago",
+   "running": false
+  },
+  {
+   "age": 901.0,
+   "attention": false,
+   "auto": false,
+   "interval": 60,
+   "label": "Auto-switch off \u00b7 usage stale, read 15m ago",
+   "running": false
+  },
+  {
+   "age": 1000.0,
+   "attention": false,
+   "auto": false,
+   "interval": 60,
+   "label": "Auto-switch off \u00b7 usage stale, read 16m ago",
+   "running": false
+  },
+  {
+   "age": 901,
+   "attention": false,
+   "auto": false,
+   "interval": 60,
+   "label": "Auto-switch off \u00b7 usage stale, read 15m ago",
+   "running": false
+  },
+  {
+   "age": 7200.0,
+   "attention": false,
+   "auto": false,
+   "interval": 60,
+   "label": "Auto-switch off \u00b7 usage stale, read 2h 0m ago",
+   "running": false
+  },
+  {
+   "age": null,
+   "attention": false,
+   "auto": false,
+   "interval": 300,
+   "label": "Auto-switch off \u00b7 no usage reading yet",
+   "running": false
+  },
+  {
+   "age": 0.0,
+   "attention": false,
+   "auto": false,
+   "interval": 300,
+   "label": "Auto-switch off \u00b7 usage read just now",
+   "running": false
+  },
+  {
+   "age": 59.0,
+   "attention": false,
+   "auto": false,
+   "interval": 300,
+   "label": "Auto-switch off \u00b7 usage read just now",
+   "running": false
+  },
+  {
+   "age": 600.0,
+   "attention": false,
+   "auto": false,
+   "interval": 300,
+   "label": "Auto-switch off \u00b7 usage read 10m ago",
+   "running": false
+  },
+  {
+   "age": 900.0,
+   "attention": false,
+   "auto": false,
+   "interval": 300,
+   "label": "Auto-switch off \u00b7 usage read 15m ago",
+   "running": false
+  },
+  {
+   "age": 901.0,
+   "attention": false,
+   "auto": false,
+   "interval": 300,
+   "label": "Auto-switch off \u00b7 usage stale, read 15m ago",
+   "running": false
+  },
+  {
+   "age": 1000.0,
+   "attention": false,
+   "auto": false,
+   "interval": 300,
+   "label": "Auto-switch off \u00b7 usage stale, read 16m ago",
+   "running": false
+  },
+  {
+   "age": 901,
+   "attention": false,
+   "auto": false,
+   "interval": 300,
+   "label": "Auto-switch off \u00b7 usage stale, read 15m ago",
+   "running": false
+  },
+  {
+   "age": 7200.0,
+   "attention": false,
+   "auto": false,
+   "interval": 300,
+   "label": "Auto-switch off \u00b7 usage stale, read 2h 0m ago",
+   "running": false
+  },
+  {
+   "age": null,
+   "attention": false,
+   "auto": false,
+   "interval": 30,
+   "label": "Auto-switch off \u00b7 no usage reading yet",
+   "running": true
+  },
+  {
+   "age": 0.0,
+   "attention": false,
+   "auto": false,
+   "interval": 30,
+   "label": "Auto-switch off \u00b7 usage read just now",
+   "running": true
+  },
+  {
+   "age": 59.0,
+   "attention": false,
+   "auto": false,
+   "interval": 30,
+   "label": "Auto-switch off \u00b7 usage read just now",
+   "running": true
+  },
+  {
+   "age": 600.0,
+   "attention": false,
+   "auto": false,
+   "interval": 30,
+   "label": "Auto-switch off \u00b7 usage read 10m ago",
+   "running": true
+  },
+  {
+   "age": 900.0,
+   "attention": false,
+   "auto": false,
+   "interval": 30,
+   "label": "Auto-switch off \u00b7 usage read 15m ago",
+   "running": true
+  },
+  {
+   "age": 901.0,
+   "attention": false,
+   "auto": false,
+   "interval": 30,
+   "label": "Auto-switch off \u00b7 usage stale, read 15m ago",
+   "running": true
+  },
+  {
+   "age": 1000.0,
+   "attention": false,
+   "auto": false,
+   "interval": 30,
+   "label": "Auto-switch off \u00b7 usage stale, read 16m ago",
+   "running": true
+  },
+  {
+   "age": 901,
+   "attention": false,
+   "auto": false,
+   "interval": 30,
+   "label": "Auto-switch off \u00b7 usage stale, read 15m ago",
+   "running": true
+  },
+  {
+   "age": 7200.0,
+   "attention": false,
+   "auto": false,
+   "interval": 30,
+   "label": "Auto-switch off \u00b7 usage stale, read 2h 0m ago",
+   "running": true
+  },
+  {
+   "age": null,
+   "attention": false,
+   "auto": false,
+   "interval": 60,
+   "label": "Auto-switch off \u00b7 no usage reading yet",
+   "running": true
+  },
+  {
+   "age": 0.0,
+   "attention": false,
+   "auto": false,
+   "interval": 60,
+   "label": "Auto-switch off \u00b7 usage read just now",
+   "running": true
+  },
+  {
+   "age": 59.0,
+   "attention": false,
+   "auto": false,
+   "interval": 60,
+   "label": "Auto-switch off \u00b7 usage read just now",
+   "running": true
+  },
+  {
+   "age": 600.0,
+   "attention": false,
+   "auto": false,
+   "interval": 60,
+   "label": "Auto-switch off \u00b7 usage read 10m ago",
+   "running": true
+  },
+  {
+   "age": 900.0,
+   "attention": false,
+   "auto": false,
+   "interval": 60,
+   "label": "Auto-switch off \u00b7 usage read 15m ago",
+   "running": true
+  },
+  {
+   "age": 901.0,
+   "attention": false,
+   "auto": false,
+   "interval": 60,
+   "label": "Auto-switch off \u00b7 usage stale, read 15m ago",
+   "running": true
+  },
+  {
+   "age": 1000.0,
+   "attention": false,
+   "auto": false,
+   "interval": 60,
+   "label": "Auto-switch off \u00b7 usage stale, read 16m ago",
+   "running": true
+  },
+  {
+   "age": 901,
+   "attention": false,
+   "auto": false,
+   "interval": 60,
+   "label": "Auto-switch off \u00b7 usage stale, read 15m ago",
+   "running": true
+  },
+  {
+   "age": 7200.0,
+   "attention": false,
+   "auto": false,
+   "interval": 60,
+   "label": "Auto-switch off \u00b7 usage stale, read 2h 0m ago",
+   "running": true
+  },
+  {
+   "age": null,
+   "attention": false,
+   "auto": false,
+   "interval": 300,
+   "label": "Auto-switch off \u00b7 no usage reading yet",
+   "running": true
+  },
+  {
+   "age": 0.0,
+   "attention": false,
+   "auto": false,
+   "interval": 300,
+   "label": "Auto-switch off \u00b7 usage read just now",
+   "running": true
+  },
+  {
+   "age": 59.0,
+   "attention": false,
+   "auto": false,
+   "interval": 300,
+   "label": "Auto-switch off \u00b7 usage read just now",
+   "running": true
+  },
+  {
+   "age": 600.0,
+   "attention": false,
+   "auto": false,
+   "interval": 300,
+   "label": "Auto-switch off \u00b7 usage read 10m ago",
+   "running": true
+  },
+  {
+   "age": 900.0,
+   "attention": false,
+   "auto": false,
+   "interval": 300,
+   "label": "Auto-switch off \u00b7 usage read 15m ago",
+   "running": true
+  },
+  {
+   "age": 901.0,
+   "attention": false,
+   "auto": false,
+   "interval": 300,
+   "label": "Auto-switch off \u00b7 usage stale, read 15m ago",
+   "running": true
+  },
+  {
+   "age": 1000.0,
+   "attention": false,
+   "auto": false,
+   "interval": 300,
+   "label": "Auto-switch off \u00b7 usage stale, read 16m ago",
+   "running": true
+  },
+  {
+   "age": 901,
+   "attention": false,
+   "auto": false,
+   "interval": 300,
+   "label": "Auto-switch off \u00b7 usage stale, read 15m ago",
+   "running": true
+  },
+  {
+   "age": 7200.0,
+   "attention": false,
+   "auto": false,
+   "interval": 300,
+   "label": "Auto-switch off \u00b7 usage stale, read 2h 0m ago",
+   "running": true
+  },
+  {
+   "age": null,
+   "attention": true,
+   "auto": true,
+   "interval": 30,
+   "label": "\u26a0 Auto-switch stopped, click to restart \u00b7 no usage reading yet",
+   "running": false
+  },
+  {
+   "age": 0.0,
+   "attention": true,
+   "auto": true,
+   "interval": 30,
+   "label": "\u26a0 Auto-switch stopped, click to restart \u00b7 usage read just now",
+   "running": false
+  },
+  {
+   "age": 59.0,
+   "attention": true,
+   "auto": true,
+   "interval": 30,
+   "label": "\u26a0 Auto-switch stopped, click to restart \u00b7 usage read just now",
+   "running": false
+  },
+  {
+   "age": 600.0,
+   "attention": true,
+   "auto": true,
+   "interval": 30,
+   "label": "\u26a0 Auto-switch stopped, click to restart \u00b7 usage read 10m ago",
+   "running": false
+  },
+  {
+   "age": 900.0,
+   "attention": true,
+   "auto": true,
+   "interval": 30,
+   "label": "\u26a0 Auto-switch stopped, click to restart \u00b7 usage read 15m ago",
+   "running": false
+  },
+  {
+   "age": 901.0,
+   "attention": true,
+   "auto": true,
+   "interval": 30,
+   "label": "\u26a0 Auto-switch stopped, click to restart \u00b7 usage stale, read 15m ago",
+   "running": false
+  },
+  {
+   "age": 1000.0,
+   "attention": true,
+   "auto": true,
+   "interval": 30,
+   "label": "\u26a0 Auto-switch stopped, click to restart \u00b7 usage stale, read 16m ago",
+   "running": false
+  },
+  {
+   "age": 901,
+   "attention": true,
+   "auto": true,
+   "interval": 30,
+   "label": "\u26a0 Auto-switch stopped, click to restart \u00b7 usage stale, read 15m ago",
+   "running": false
+  },
+  {
+   "age": 7200.0,
+   "attention": true,
+   "auto": true,
+   "interval": 30,
+   "label": "\u26a0 Auto-switch stopped, click to restart \u00b7 usage stale, read 2h 0m ago",
+   "running": false
+  },
+  {
+   "age": null,
+   "attention": true,
+   "auto": true,
+   "interval": 60,
+   "label": "\u26a0 Auto-switch stopped, click to restart \u00b7 no usage reading yet",
+   "running": false
+  },
+  {
+   "age": 0.0,
+   "attention": true,
+   "auto": true,
+   "interval": 60,
+   "label": "\u26a0 Auto-switch stopped, click to restart \u00b7 usage read just now",
+   "running": false
+  },
+  {
+   "age": 59.0,
+   "attention": true,
+   "auto": true,
+   "interval": 60,
+   "label": "\u26a0 Auto-switch stopped, click to restart \u00b7 usage read just now",
+   "running": false
+  },
+  {
+   "age": 600.0,
+   "attention": true,
+   "auto": true,
+   "interval": 60,
+   "label": "\u26a0 Auto-switch stopped, click to restart \u00b7 usage read 10m ago",
+   "running": false
+  },
+  {
+   "age": 900.0,
+   "attention": true,
+   "auto": true,
+   "interval": 60,
+   "label": "\u26a0 Auto-switch stopped, click to restart \u00b7 usage read 15m ago",
+   "running": false
+  },
+  {
+   "age": 901.0,
+   "attention": true,
+   "auto": true,
+   "interval": 60,
+   "label": "\u26a0 Auto-switch stopped, click to restart \u00b7 usage stale, read 15m ago",
+   "running": false
+  },
+  {
+   "age": 1000.0,
+   "attention": true,
+   "auto": true,
+   "interval": 60,
+   "label": "\u26a0 Auto-switch stopped, click to restart \u00b7 usage stale, read 16m ago",
+   "running": false
+  },
+  {
+   "age": 901,
+   "attention": true,
+   "auto": true,
+   "interval": 60,
+   "label": "\u26a0 Auto-switch stopped, click to restart \u00b7 usage stale, read 15m ago",
+   "running": false
+  },
+  {
+   "age": 7200.0,
+   "attention": true,
+   "auto": true,
+   "interval": 60,
+   "label": "\u26a0 Auto-switch stopped, click to restart \u00b7 usage stale, read 2h 0m ago",
+   "running": false
+  },
+  {
+   "age": null,
+   "attention": true,
+   "auto": true,
+   "interval": 300,
+   "label": "\u26a0 Auto-switch stopped, click to restart \u00b7 no usage reading yet",
+   "running": false
+  },
+  {
+   "age": 0.0,
+   "attention": true,
+   "auto": true,
+   "interval": 300,
+   "label": "\u26a0 Auto-switch stopped, click to restart \u00b7 usage read just now",
+   "running": false
+  },
+  {
+   "age": 59.0,
+   "attention": true,
+   "auto": true,
+   "interval": 300,
+   "label": "\u26a0 Auto-switch stopped, click to restart \u00b7 usage read just now",
+   "running": false
+  },
+  {
+   "age": 600.0,
+   "attention": true,
+   "auto": true,
+   "interval": 300,
+   "label": "\u26a0 Auto-switch stopped, click to restart \u00b7 usage read 10m ago",
+   "running": false
+  },
+  {
+   "age": 900.0,
+   "attention": true,
+   "auto": true,
+   "interval": 300,
+   "label": "\u26a0 Auto-switch stopped, click to restart \u00b7 usage read 15m ago",
+   "running": false
+  },
+  {
+   "age": 901.0,
+   "attention": true,
+   "auto": true,
+   "interval": 300,
+   "label": "\u26a0 Auto-switch stopped, click to restart \u00b7 usage stale, read 15m ago",
+   "running": false
+  },
+  {
+   "age": 1000.0,
+   "attention": true,
+   "auto": true,
+   "interval": 300,
+   "label": "\u26a0 Auto-switch stopped, click to restart \u00b7 usage stale, read 16m ago",
+   "running": false
+  },
+  {
+   "age": 901,
+   "attention": true,
+   "auto": true,
+   "interval": 300,
+   "label": "\u26a0 Auto-switch stopped, click to restart \u00b7 usage stale, read 15m ago",
+   "running": false
+  },
+  {
+   "age": 7200.0,
+   "attention": true,
+   "auto": true,
+   "interval": 300,
+   "label": "\u26a0 Auto-switch stopped, click to restart \u00b7 usage stale, read 2h 0m ago",
+   "running": false
+  },
+  {
+   "age": null,
+   "attention": false,
+   "auto": true,
+   "interval": 30,
+   "label": "Auto-switch running \u00b7 no usage reading yet",
+   "running": true
+  },
+  {
+   "age": 0.0,
+   "attention": false,
+   "auto": true,
+   "interval": 30,
+   "label": "Auto-switch running \u00b7 usage read just now",
+   "running": true
+  },
+  {
+   "age": 59.0,
+   "attention": false,
+   "auto": true,
+   "interval": 30,
+   "label": "Auto-switch running \u00b7 usage read just now",
+   "running": true
+  },
+  {
+   "age": 600.0,
+   "attention": false,
+   "auto": true,
+   "interval": 30,
+   "label": "Auto-switch running \u00b7 usage read 10m ago",
+   "running": true
+  },
+  {
+   "age": 900.0,
+   "attention": false,
+   "auto": true,
+   "interval": 30,
+   "label": "Auto-switch running \u00b7 usage read 15m ago",
+   "running": true
+  },
+  {
+   "age": 901.0,
+   "attention": false,
+   "auto": true,
+   "interval": 30,
+   "label": "Auto-switch running \u00b7 usage stale, read 15m ago",
+   "running": true
+  },
+  {
+   "age": 1000.0,
+   "attention": false,
+   "auto": true,
+   "interval": 30,
+   "label": "Auto-switch running \u00b7 usage stale, read 16m ago",
+   "running": true
+  },
+  {
+   "age": 901,
+   "attention": false,
+   "auto": true,
+   "interval": 30,
+   "label": "Auto-switch running \u00b7 usage stale, read 15m ago",
+   "running": true
+  },
+  {
+   "age": 7200.0,
+   "attention": false,
+   "auto": true,
+   "interval": 30,
+   "label": "Auto-switch running \u00b7 usage stale, read 2h 0m ago",
+   "running": true
+  },
+  {
+   "age": null,
+   "attention": false,
+   "auto": true,
+   "interval": 60,
+   "label": "Auto-switch running \u00b7 no usage reading yet",
+   "running": true
+  },
+  {
+   "age": 0.0,
+   "attention": false,
+   "auto": true,
+   "interval": 60,
+   "label": "Auto-switch running \u00b7 usage read just now",
+   "running": true
+  },
+  {
+   "age": 59.0,
+   "attention": false,
+   "auto": true,
+   "interval": 60,
+   "label": "Auto-switch running \u00b7 usage read just now",
+   "running": true
+  },
+  {
+   "age": 600.0,
+   "attention": false,
+   "auto": true,
+   "interval": 60,
+   "label": "Auto-switch running \u00b7 usage read 10m ago",
+   "running": true
+  },
+  {
+   "age": 900.0,
+   "attention": false,
+   "auto": true,
+   "interval": 60,
+   "label": "Auto-switch running \u00b7 usage read 15m ago",
+   "running": true
+  },
+  {
+   "age": 901.0,
+   "attention": false,
+   "auto": true,
+   "interval": 60,
+   "label": "Auto-switch running \u00b7 usage stale, read 15m ago",
+   "running": true
+  },
+  {
+   "age": 1000.0,
+   "attention": false,
+   "auto": true,
+   "interval": 60,
+   "label": "Auto-switch running \u00b7 usage stale, read 16m ago",
+   "running": true
+  },
+  {
+   "age": 901,
+   "attention": false,
+   "auto": true,
+   "interval": 60,
+   "label": "Auto-switch running \u00b7 usage stale, read 15m ago",
+   "running": true
+  },
+  {
+   "age": 7200.0,
+   "attention": false,
+   "auto": true,
+   "interval": 60,
+   "label": "Auto-switch running \u00b7 usage stale, read 2h 0m ago",
+   "running": true
+  },
+  {
+   "age": null,
+   "attention": false,
+   "auto": true,
+   "interval": 300,
+   "label": "Auto-switch running \u00b7 no usage reading yet",
+   "running": true
+  },
+  {
+   "age": 0.0,
+   "attention": false,
+   "auto": true,
+   "interval": 300,
+   "label": "Auto-switch running \u00b7 usage read just now",
+   "running": true
+  },
+  {
+   "age": 59.0,
+   "attention": false,
+   "auto": true,
+   "interval": 300,
+   "label": "Auto-switch running \u00b7 usage read just now",
+   "running": true
+  },
+  {
+   "age": 600.0,
+   "attention": false,
+   "auto": true,
+   "interval": 300,
+   "label": "Auto-switch running \u00b7 usage read 10m ago",
+   "running": true
+  },
+  {
+   "age": 900.0,
+   "attention": false,
+   "auto": true,
+   "interval": 300,
+   "label": "Auto-switch running \u00b7 usage read 15m ago",
+   "running": true
+  },
+  {
+   "age": 901.0,
+   "attention": false,
+   "auto": true,
+   "interval": 300,
+   "label": "Auto-switch running \u00b7 usage stale, read 15m ago",
+   "running": true
+  },
+  {
+   "age": 1000.0,
+   "attention": false,
+   "auto": true,
+   "interval": 300,
+   "label": "Auto-switch running \u00b7 usage stale, read 16m ago",
+   "running": true
+  },
+  {
+   "age": 901,
+   "attention": false,
+   "auto": true,
+   "interval": 300,
+   "label": "Auto-switch running \u00b7 usage stale, read 15m ago",
+   "running": true
+  },
+  {
+   "age": 7200.0,
+   "attention": false,
+   "auto": true,
+   "interval": 300,
+   "label": "Auto-switch running \u00b7 usage stale, read 2h 0m ago",
+   "running": true
+  }
+ ],
+ "local_part": {
+  "": "",
+  "@leading": "",
+  "alice@example.test": "alice",
+  "averyveryverylongname@example.test": "averyveryve*",
+  "noat": "noat",
+  "thirteenchars@x.y": "thirteencha*",
+  "twelvechars@x.y": "twelvechars"
+ },
+ "menu_note": {
+  "  padded state  \u2014 remedy": "padded state",
+  "no dash - just a hyphen that is long enough to be cut off here": "no dash - just a hyphen that is long en\u2026",
+  "re-login needed \u2014 sign in again: coswap add 3": "re-login needed",
+  "token expired": "token expired",
+  "token expired \u2014 refreshed when a router next uses it, or by a live auto-switch loop; retries automatically": "token expired",
+  "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\u2026",
+  "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy zzzzzzzzzz": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\u2026"
+ },
+ "now": 1900000000.0,
+ "rolled": {
+  "future": {
+   "pct": 64.0,
+   "reset_in": 86400.0,
+   "resets_at": "2030-03-18T17:46:40+00:00"
+  },
+  "just-passed": {
+   "pct": 0.0,
+   "reset_in": -1.0,
+   "resets_at": "2030-03-24T17:46:39+00:00"
+  },
+  "missing": {
+   "pct": 64.0,
+   "reset_in": null,
+   "resets_at": null
+  },
+  "passed-2h": {
+   "pct": 0.0,
+   "reset_in": -7200.0,
+   "resets_at": "2030-03-24T15:46:40+00:00"
+  },
+  "passed-8d": {
+   "pct": 0.0,
+   "reset_in": -691200.0,
+   "resets_at": "2030-03-23T17:46:40+00:00"
+  },
+  "passed-exactly-7d": {
+   "pct": 0.0,
+   "reset_in": -604800.0,
+   "resets_at": "2030-03-24T17:46:40+00:00"
+  }
+ },
+ "source": "claude-swap 1.2.0 (realiti4/claude-swap, MIT): menubar.py pure display helpers",
+ "switch_history": {
+  "default": [
+   "9 \u2192 10   2026-12-01 09:00",
+   "8 \u2192 9   2026-12-01 08:00",
+   "7 \u2192 8   2026-12-01 07:00",
+   "6 \u2192 7   2026-12-01 06:00",
+   "5 \u2192 6   2026-12-01 05:00",
+   "4 \u2192 5   2026-12-01 04:00",
+   "3 \u2192 4   2026-12-01 03:00",
+   "2 \u2192 3   2026-12-01 02:00",
+   "1 \u2192 2   2026-12-01 01:00",
+   "10 \u2192 11   2026-11-30 10:10"
+  ],
+  "empty": [],
+  "limit-3": [
+   "9 \u2192 10   2026-12-01 09:00",
+   "8 \u2192 9   2026-12-01 08:00",
+   "7 \u2192 8   2026-12-01 07:00"
+  ],
+  "log": "2026-11-30 09:58:01,123 - INFO - Updated config file\n2026-11-30 09:58:01,456 - INFO - Switched from account 1 to 2\n2026-11-30 10:02:13,001 - WARNING - Usage fetch failed for account #3: http-500\n2026-11-30 10:06:59,999 - INFO - Switched from account 2 to 3\ngarbage line Switched from account 9 to 8 without a stamp\n2026-11-30 10:07:00,000 - INFO - Activated account 4 (no prior live account)\n2026-11-30 10:10:00,000 - INFO - Switched from account 10 to 11\n2026-11-30 10:10:30,000 - INFO - Switched from account x to 2\n\n2026-12-01 01:00:00,000 - INFO - Switched from account 1 to 2\n2026-12-01 02:00:00,000 - INFO - Switched from account 2 to 3\n2026-12-01 03:00:00,000 - INFO - Switched from account 3 to 4\n2026-12-01 04:00:00,000 - INFO - Switched from account 4 to 5\n2026-12-01 05:00:00,000 - INFO - Switched from account 5 to 6\n2026-12-01 06:00:00,000 - INFO - Switched from account 6 to 7\n2026-12-01 07:00:00,000 - INFO - Switched from account 7 to 8\n2026-12-01 08:00:00,000 - INFO - Switched from account 8 to 9\n2026-12-01 09:00:00,000 - INFO - Switched from account 9 to 10"
+ },
+ "titles": [
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "5h",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "5h",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "5h",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "5h",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "7d",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "7d",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "7d",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "7d",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "both",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "both",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "both",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "both",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "5h",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "5h",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "5h",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "5h",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "7d",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "7d",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "7d",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "7d",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "both",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "both",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "both",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "both",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "5h",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "5h",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "5h",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "5h",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "7d",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "7d",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "7d",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "7d",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "both",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "both",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "both",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "both",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "5h",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "5h",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "5h",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "5h",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "7d",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "7d",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "7d",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "7d",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "both",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "both",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "both",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "both",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "5h",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "5h",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "5h",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "5h",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "7d",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "7d",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "7d",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "7d",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "both",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "both",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "both",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "both",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "5h",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "5h",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "5h",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "5h",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "7d",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "7d",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "7d",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "7d",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "both",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "both",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "both",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "both",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "5h",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "5h",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "5h",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "5h",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "7d",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "7d",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "7d",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "7d",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "both",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "both",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "both",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "both",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "5h",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "5h",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "5h",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "5h",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "7d",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "7d",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "7d",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "7d",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "both",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "both",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "both",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "both",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "5h",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "5h",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "5h",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "5h",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "7d",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "7d",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "7d",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "7d",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "both",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "both",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "both",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "both",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "5h",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "5h",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "5h",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "5h",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "7d",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "7d",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "7d",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "7d",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "both",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "both",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "both",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "both",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "5h",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "5h",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "5h",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "5h",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "7d",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "7d",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "7d",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "7d",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "both",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "both",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": true,
+   "title": "\u21c4",
+   "title_pct": "both",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": true,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "both",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "5h",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "5h",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "5h",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "5h",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "7d",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "7d",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "7d",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "7d",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "both",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "both",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": null,
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "both",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": null,
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "both",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 alice",
+   "title_pct": "off",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 alice",
+   "title_pct": "off",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 work",
+   "title_pct": "off",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work",
+   "title_pct": "off",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 alice \u00b7 68%",
+   "title_pct": "5h",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 alice \u00b7 68%",
+   "title_pct": "5h",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 work \u00b7 68%",
+   "title_pct": "5h",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work \u00b7 68%",
+   "title_pct": "5h",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 alice \u00b7 23%",
+   "title_pct": "7d",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 alice \u00b7 23%",
+   "title_pct": "7d",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 work \u00b7 23%",
+   "title_pct": "7d",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work \u00b7 23%",
+   "title_pct": "7d",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 alice \u00b7 68% \u00b7 23%",
+   "title_pct": "both",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 alice \u00b7 68% \u00b7 23%",
+   "title_pct": "both",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 work \u00b7 68% \u00b7 23%",
+   "title_pct": "both",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work \u00b7 68% \u00b7 23%",
+   "title_pct": "both",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4 68%",
+   "title_pct": "5h",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4 68%",
+   "title_pct": "5h",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4 68%",
+   "title_pct": "5h",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4 68%",
+   "title_pct": "5h",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4 23%",
+   "title_pct": "7d",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4 23%",
+   "title_pct": "7d",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4 23%",
+   "title_pct": "7d",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4 23%",
+   "title_pct": "7d",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4 68% \u00b7 23%",
+   "title_pct": "both",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4 68% \u00b7 23%",
+   "title_pct": "both",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4 68% \u00b7 23%",
+   "title_pct": "both",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4 68% \u00b7 23%",
+   "title_pct": "both",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 alice",
+   "title_pct": "off",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 alice",
+   "title_pct": "off",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 work",
+   "title_pct": "off",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work",
+   "title_pct": "off",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 alice",
+   "title_pct": "5h",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 alice",
+   "title_pct": "5h",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 work",
+   "title_pct": "5h",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work",
+   "title_pct": "5h",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 alice",
+   "title_pct": "7d",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 alice",
+   "title_pct": "7d",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 work",
+   "title_pct": "7d",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work",
+   "title_pct": "7d",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 alice",
+   "title_pct": "both",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 alice",
+   "title_pct": "both",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 work",
+   "title_pct": "both",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work",
+   "title_pct": "both",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "5h",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "5h",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "5h",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "5h",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "7d",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "7d",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "7d",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "7d",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "both",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "both",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "both",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "both",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 alice",
+   "title_pct": "off",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 alice",
+   "title_pct": "off",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 work",
+   "title_pct": "off",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work",
+   "title_pct": "off",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 alice",
+   "title_pct": "5h",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 alice",
+   "title_pct": "5h",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 work",
+   "title_pct": "5h",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work",
+   "title_pct": "5h",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 alice",
+   "title_pct": "7d",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 alice",
+   "title_pct": "7d",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 work",
+   "title_pct": "7d",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work",
+   "title_pct": "7d",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 alice",
+   "title_pct": "both",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 alice",
+   "title_pct": "both",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 work",
+   "title_pct": "both",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work",
+   "title_pct": "both",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "5h",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "5h",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "5h",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "5h",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "7d",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "7d",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "7d",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "7d",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "both",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "both",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "both",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "both",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 alice",
+   "title_pct": "off",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 alice",
+   "title_pct": "off",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 work",
+   "title_pct": "off",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work",
+   "title_pct": "off",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 alice \u00b7 42%",
+   "title_pct": "5h",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 alice \u00b7 42%",
+   "title_pct": "5h",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 work \u00b7 42%",
+   "title_pct": "5h",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work \u00b7 42%",
+   "title_pct": "5h",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 alice",
+   "title_pct": "7d",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 alice",
+   "title_pct": "7d",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 work",
+   "title_pct": "7d",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work",
+   "title_pct": "7d",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 alice \u00b7 42%",
+   "title_pct": "both",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 alice \u00b7 42%",
+   "title_pct": "both",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 work \u00b7 42%",
+   "title_pct": "both",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work \u00b7 42%",
+   "title_pct": "both",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4 42%",
+   "title_pct": "5h",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4 42%",
+   "title_pct": "5h",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4 42%",
+   "title_pct": "5h",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4 42%",
+   "title_pct": "5h",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "7d",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "7d",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "7d",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "7d",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4 42%",
+   "title_pct": "both",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4 42%",
+   "title_pct": "both",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4 42%",
+   "title_pct": "both",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4 42%",
+   "title_pct": "both",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 alice",
+   "title_pct": "off",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 alice",
+   "title_pct": "off",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 work",
+   "title_pct": "off",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work",
+   "title_pct": "off",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 alice \u00b7 5%",
+   "title_pct": "5h",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 alice \u00b7 5%",
+   "title_pct": "5h",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 work \u00b7 5%",
+   "title_pct": "5h",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work \u00b7 5%",
+   "title_pct": "5h",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 alice \u00b7 0%",
+   "title_pct": "7d",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 alice \u00b7 0%",
+   "title_pct": "7d",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 work \u00b7 0%",
+   "title_pct": "7d",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work \u00b7 0%",
+   "title_pct": "7d",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 alice \u00b7 5% \u00b7 0%",
+   "title_pct": "both",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 alice \u00b7 5% \u00b7 0%",
+   "title_pct": "both",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 work \u00b7 5% \u00b7 0%",
+   "title_pct": "both",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work \u00b7 5% \u00b7 0%",
+   "title_pct": "both",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4 5%",
+   "title_pct": "5h",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4 5%",
+   "title_pct": "5h",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4 5%",
+   "title_pct": "5h",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4 5%",
+   "title_pct": "5h",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4 0%",
+   "title_pct": "7d",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4 0%",
+   "title_pct": "7d",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4 0%",
+   "title_pct": "7d",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4 0%",
+   "title_pct": "7d",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4 5% \u00b7 0%",
+   "title_pct": "both",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4 5% \u00b7 0%",
+   "title_pct": "both",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4 5% \u00b7 0%",
+   "title_pct": "both",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4 5% \u00b7 0%",
+   "title_pct": "both",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 alice",
+   "title_pct": "off",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 alice",
+   "title_pct": "off",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 work",
+   "title_pct": "off",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work",
+   "title_pct": "off",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 alice",
+   "title_pct": "5h",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 alice",
+   "title_pct": "5h",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 work",
+   "title_pct": "5h",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work",
+   "title_pct": "5h",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 alice \u00b7 50%",
+   "title_pct": "7d",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 alice \u00b7 50%",
+   "title_pct": "7d",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 work \u00b7 50%",
+   "title_pct": "7d",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work \u00b7 50%",
+   "title_pct": "7d",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 alice \u00b7 50%",
+   "title_pct": "both",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 alice \u00b7 50%",
+   "title_pct": "both",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u21c4 work \u00b7 50%",
+   "title_pct": "both",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work \u00b7 50%",
+   "title_pct": "both",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "5h",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "5h",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "5h",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "5h",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4 50%",
+   "title_pct": "7d",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4 50%",
+   "title_pct": "7d",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4 50%",
+   "title_pct": "7d",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4 50%",
+   "title_pct": "7d",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4 50%",
+   "title_pct": "both",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4 50%",
+   "title_pct": "both",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u21c4 50%",
+   "title_pct": "both",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "alice@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4 50%",
+   "title_pct": "both",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 averyveryve*",
+   "title_pct": "off",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 averyveryve*",
+   "title_pct": "off",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 work",
+   "title_pct": "off",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work",
+   "title_pct": "off",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 averyveryve* \u00b7 68%",
+   "title_pct": "5h",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 averyveryve* \u00b7 68%",
+   "title_pct": "5h",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 work \u00b7 68%",
+   "title_pct": "5h",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work \u00b7 68%",
+   "title_pct": "5h",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 averyveryve* \u00b7 23%",
+   "title_pct": "7d",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 averyveryve* \u00b7 23%",
+   "title_pct": "7d",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 work \u00b7 23%",
+   "title_pct": "7d",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work \u00b7 23%",
+   "title_pct": "7d",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 averyveryve* \u00b7 68% \u00b7 23%",
+   "title_pct": "both",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 averyveryve* \u00b7 68% \u00b7 23%",
+   "title_pct": "both",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 work \u00b7 68% \u00b7 23%",
+   "title_pct": "both",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work \u00b7 68% \u00b7 23%",
+   "title_pct": "both",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4 68%",
+   "title_pct": "5h",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4 68%",
+   "title_pct": "5h",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4 68%",
+   "title_pct": "5h",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4 68%",
+   "title_pct": "5h",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4 23%",
+   "title_pct": "7d",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4 23%",
+   "title_pct": "7d",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4 23%",
+   "title_pct": "7d",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4 23%",
+   "title_pct": "7d",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4 68% \u00b7 23%",
+   "title_pct": "both",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4 68% \u00b7 23%",
+   "title_pct": "both",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4 68% \u00b7 23%",
+   "title_pct": "both",
+   "usage": "both"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4 68% \u00b7 23%",
+   "title_pct": "both",
+   "usage": "both"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 averyveryve*",
+   "title_pct": "off",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 averyveryve*",
+   "title_pct": "off",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 work",
+   "title_pct": "off",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work",
+   "title_pct": "off",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 averyveryve*",
+   "title_pct": "5h",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 averyveryve*",
+   "title_pct": "5h",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 work",
+   "title_pct": "5h",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work",
+   "title_pct": "5h",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 averyveryve*",
+   "title_pct": "7d",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 averyveryve*",
+   "title_pct": "7d",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 work",
+   "title_pct": "7d",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work",
+   "title_pct": "7d",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 averyveryve*",
+   "title_pct": "both",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 averyveryve*",
+   "title_pct": "both",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 work",
+   "title_pct": "both",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work",
+   "title_pct": "both",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "5h",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "5h",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "5h",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "5h",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "7d",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "7d",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "7d",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "7d",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "both",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "both",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "both",
+   "usage": "none"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "both",
+   "usage": "none"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 averyveryve*",
+   "title_pct": "off",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 averyveryve*",
+   "title_pct": "off",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 work",
+   "title_pct": "off",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work",
+   "title_pct": "off",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 averyveryve*",
+   "title_pct": "5h",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 averyveryve*",
+   "title_pct": "5h",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 work",
+   "title_pct": "5h",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work",
+   "title_pct": "5h",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 averyveryve*",
+   "title_pct": "7d",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 averyveryve*",
+   "title_pct": "7d",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 work",
+   "title_pct": "7d",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work",
+   "title_pct": "7d",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 averyveryve*",
+   "title_pct": "both",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 averyveryve*",
+   "title_pct": "both",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 work",
+   "title_pct": "both",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work",
+   "title_pct": "both",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "5h",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "5h",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "5h",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "5h",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "7d",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "7d",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "7d",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "7d",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "both",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "both",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "both",
+   "usage": "note"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "both",
+   "usage": "note"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 averyveryve*",
+   "title_pct": "off",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 averyveryve*",
+   "title_pct": "off",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 work",
+   "title_pct": "off",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work",
+   "title_pct": "off",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 averyveryve* \u00b7 42%",
+   "title_pct": "5h",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 averyveryve* \u00b7 42%",
+   "title_pct": "5h",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 work \u00b7 42%",
+   "title_pct": "5h",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work \u00b7 42%",
+   "title_pct": "5h",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 averyveryve*",
+   "title_pct": "7d",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 averyveryve*",
+   "title_pct": "7d",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 work",
+   "title_pct": "7d",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work",
+   "title_pct": "7d",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 averyveryve* \u00b7 42%",
+   "title_pct": "both",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 averyveryve* \u00b7 42%",
+   "title_pct": "both",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 work \u00b7 42%",
+   "title_pct": "both",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work \u00b7 42%",
+   "title_pct": "both",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4 42%",
+   "title_pct": "5h",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4 42%",
+   "title_pct": "5h",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4 42%",
+   "title_pct": "5h",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4 42%",
+   "title_pct": "5h",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "7d",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "7d",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "7d",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "7d",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4 42%",
+   "title_pct": "both",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4 42%",
+   "title_pct": "both",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4 42%",
+   "title_pct": "both",
+   "usage": "five-only"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4 42%",
+   "title_pct": "both",
+   "usage": "five-only"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 averyveryve*",
+   "title_pct": "off",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 averyveryve*",
+   "title_pct": "off",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 work",
+   "title_pct": "off",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work",
+   "title_pct": "off",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 averyveryve* \u00b7 5%",
+   "title_pct": "5h",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 averyveryve* \u00b7 5%",
+   "title_pct": "5h",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 work \u00b7 5%",
+   "title_pct": "5h",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work \u00b7 5%",
+   "title_pct": "5h",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 averyveryve* \u00b7 0%",
+   "title_pct": "7d",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 averyveryve* \u00b7 0%",
+   "title_pct": "7d",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 work \u00b7 0%",
+   "title_pct": "7d",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work \u00b7 0%",
+   "title_pct": "7d",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 averyveryve* \u00b7 5% \u00b7 0%",
+   "title_pct": "both",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 averyveryve* \u00b7 5% \u00b7 0%",
+   "title_pct": "both",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 work \u00b7 5% \u00b7 0%",
+   "title_pct": "both",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work \u00b7 5% \u00b7 0%",
+   "title_pct": "both",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4 5%",
+   "title_pct": "5h",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4 5%",
+   "title_pct": "5h",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4 5%",
+   "title_pct": "5h",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4 5%",
+   "title_pct": "5h",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4 0%",
+   "title_pct": "7d",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4 0%",
+   "title_pct": "7d",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4 0%",
+   "title_pct": "7d",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4 0%",
+   "title_pct": "7d",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4 5% \u00b7 0%",
+   "title_pct": "both",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4 5% \u00b7 0%",
+   "title_pct": "both",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4 5% \u00b7 0%",
+   "title_pct": "both",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4 5% \u00b7 0%",
+   "title_pct": "both",
+   "usage": "weekly-reset-passed"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 averyveryve*",
+   "title_pct": "off",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 averyveryve*",
+   "title_pct": "off",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 work",
+   "title_pct": "off",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work",
+   "title_pct": "off",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 averyveryve*",
+   "title_pct": "5h",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 averyveryve*",
+   "title_pct": "5h",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 work",
+   "title_pct": "5h",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work",
+   "title_pct": "5h",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 averyveryve* \u00b7 50%",
+   "title_pct": "7d",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 averyveryve* \u00b7 50%",
+   "title_pct": "7d",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 work \u00b7 50%",
+   "title_pct": "7d",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work \u00b7 50%",
+   "title_pct": "7d",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 averyveryve* \u00b7 50%",
+   "title_pct": "both",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 averyveryve* \u00b7 50%",
+   "title_pct": "both",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u21c4 work \u00b7 50%",
+   "title_pct": "both",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": true,
+   "title": "\u26a0 \u21c4 work \u00b7 50%",
+   "title_pct": "both",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "off",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "off",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "5h",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "5h",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4",
+   "title_pct": "5h",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4",
+   "title_pct": "5h",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4 50%",
+   "title_pct": "7d",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4 50%",
+   "title_pct": "7d",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4 50%",
+   "title_pct": "7d",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4 50%",
+   "title_pct": "7d",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4 50%",
+   "title_pct": "both",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": null,
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4 50%",
+   "title_pct": "both",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": false,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u21c4 50%",
+   "title_pct": "both",
+   "usage": "pct-missing"
+  },
+  {
+   "alias": "work",
+   "attention": true,
+   "email": "averyveryverylongname@example.test",
+   "show": false,
+   "title": "\u26a0 \u21c4 50%",
+   "title_pct": "both",
+   "usage": "pct-missing"
+  }
+ ],
+ "usage": {
+  "bad-reset": {
+   "fetched_at": null,
+   "five_pct": 33.0,
+   "log_key": [
+    33.0,
+    null
+   ],
+   "seven_pct": null,
+   "summary": "5h 33%",
+   "summary_unfetched": "5h 33%",
+   "tightest_pct": 33.0,
+   "value": {
+    "five_hour": {
+     "pct": 33.0,
+     "resets_at": "not a time"
+    }
+   }
+  },
+  "both": {
+   "fetched_at": 1899999880.0,
+   "five_pct": 67.6,
+   "log_key": [
+    67.6,
+    23.0
+   ],
+   "seven_pct": 23.0,
+   "summary": "5h 68% (45m) \u00b7 7d 23% (5d 2h)",
+   "summary_unfetched": "5h 68% (45m) \u00b7 7d 23% (5d 2h)",
+   "tightest_pct": 67.6,
+   "value": {
+    "five_hour": {
+     "pct": 67.6,
+     "resets_at": "2030-03-17T18:32:10+00:00"
+    },
+    "seven_day": {
+     "pct": 23.0,
+     "resets_at": "2030-03-22T19:46:40+00:00"
+    }
+   }
+  },
+  "both-no-resets": {
+   "fetched_at": null,
+   "five_pct": 10.0,
+   "log_key": [
+    10.0,
+    20.0
+   ],
+   "seven_pct": 20.0,
+   "summary": "5h 10% \u00b7 7d 20%",
+   "summary_unfetched": "5h 10% \u00b7 7d 20%",
+   "tightest_pct": 20.0,
+   "value": {
+    "five_hour": {
+     "pct": 10.0
+    },
+    "seven_day": {
+     "pct": 20.0
+    }
+   }
+  },
+  "empty": {
+   "fetched_at": null,
+   "five_pct": null,
+   "log_key": [
+    null,
+    null
+   ],
+   "seven_pct": null,
+   "summary": "usage unavailable",
+   "summary_unfetched": "usage unavailable",
+   "tightest_pct": null,
+   "value": {}
+  },
+  "five-only": {
+   "fetched_at": null,
+   "five_pct": 42.4,
+   "log_key": [
+    42.4,
+    null
+   ],
+   "seven_pct": null,
+   "summary": "5h 42% (2h 13m)",
+   "summary_unfetched": "5h 42% (2h 13m)",
+   "tightest_pct": 42.4,
+   "value": {
+    "five_hour": {
+     "pct": 42.4,
+     "resets_at": "2030-03-17T20:00:00+00:00"
+    }
+   }
+  },
+  "five-reset-passed": {
+   "fetched_at": null,
+   "five_pct": 88.0,
+   "log_key": [
+    88.0,
+    30.0
+   ],
+   "seven_pct": 30.0,
+   "summary": "5h 88% \u00b7 7d 30% (1d 0h)",
+   "summary_unfetched": "5h 88% \u00b7 7d 30% (1d 0h)",
+   "tightest_pct": 88.0,
+   "value": {
+    "five_hour": {
+     "pct": 88.0,
+     "resets_at": "2030-03-17T17:36:40+00:00"
+    },
+    "seven_day": {
+     "pct": 30.0,
+     "resets_at": "2030-03-18T17:46:40+00:00"
+    }
+   }
+  },
+  "full": {
+   "fetched_at": null,
+   "five_pct": 100.0,
+   "log_key": [
+    100.0,
+    100.0
+   ],
+   "seven_pct": 100.0,
+   "summary": "5h 100% (20m) \u00b7 7d 100% (6d 0h)",
+   "summary_unfetched": "5h 100% (20m) \u00b7 7d 100% (6d 0h)",
+   "tightest_pct": 100.0,
+   "value": {
+    "five_hour": {
+     "pct": 100.0,
+     "resets_at": "2030-03-17T18:06:40+00:00"
+    },
+    "seven_day": {
+     "pct": 100.0,
+     "resets_at": "2030-03-23T17:46:40+00:00"
+    }
+   }
+  },
+  "none": {
+   "fetched_at": null,
+   "five_pct": null,
+   "log_key": [
+    null,
+    null
+   ],
+   "seven_pct": null,
+   "summary": "usage unavailable",
+   "summary_unfetched": "usage unavailable",
+   "tightest_pct": null,
+   "value": null
+  },
+  "note": {
+   "fetched_at": null,
+   "five_pct": null,
+   "log_key": [
+    null,
+    null
+   ],
+   "seven_pct": null,
+   "summary": "token expired",
+   "summary_unfetched": "token expired",
+   "tightest_pct": null,
+   "value": "token expired"
+  },
+  "pct-missing": {
+   "fetched_at": null,
+   "five_pct": null,
+   "log_key": [
+    null,
+    50.0
+   ],
+   "seven_pct": 50.0,
+   "summary": "7d 50% (4d 0h)",
+   "summary_unfetched": "7d 50% (4d 0h)",
+   "tightest_pct": 50.0,
+   "value": {
+    "five_hour": {
+     "resets_at": "2030-03-17T18:46:40+00:00"
+    },
+    "seven_day": {
+     "pct": 50.0,
+     "resets_at": "2030-03-21T17:46:40+00:00"
+    }
+   }
+  },
+  "under-a-minute": {
+   "fetched_at": null,
+   "five_pct": 99.9,
+   "log_key": [
+    99.9,
+    null
+   ],
+   "seven_pct": null,
+   "summary": "5h 100% (0m)",
+   "summary_unfetched": "5h 100% (0m)",
+   "tightest_pct": 99.9,
+   "value": {
+    "five_hour": {
+     "pct": 99.9,
+     "resets_at": "2030-03-17T17:47:10+00:00"
+    }
+   }
+  },
+  "weekly-ahead-of-pace": {
+   "fetched_at": 1899999940.0,
+   "five_pct": 20.0,
+   "log_key": [
+    20.0,
+    80.0
+   ],
+   "seven_pct": 80.0,
+   "summary": "5h 20% (1h 0m) \u00b7 7d 80% (ahead) (5d 0h)",
+   "summary_unfetched": "5h 20% (1h 0m) \u00b7 7d 80% (5d 0h)",
+   "tightest_pct": 80.0,
+   "value": {
+    "five_hour": {
+     "pct": 20.0,
+     "resets_at": "2030-03-17T18:46:40+00:00"
+    },
+    "seven_day": {
+     "pct": 80.0,
+     "resets_at": "2030-03-22T17:46:40+00:00"
+    }
+   }
+  },
+  "weekly-just-reset": {
+   "fetched_at": 1899999940.0,
+   "five_pct": null,
+   "log_key": [
+    null,
+    40.0
+   ],
+   "seven_pct": 40.0,
+   "summary": "7d 40% (6d 12h)",
+   "summary_unfetched": "7d 40% (6d 12h)",
+   "tightest_pct": 40.0,
+   "value": {
+    "seven_day": {
+     "pct": 40.0,
+     "resets_at": "2030-03-24T05:46:40+00:00"
+    }
+   }
+  },
+  "weekly-on-pace": {
+   "fetched_at": 1899999940.0,
+   "five_pct": null,
+   "log_key": [
+    null,
+    30.0
+   ],
+   "seven_pct": 30.0,
+   "summary": "7d 30% (5d 0h)",
+   "summary_unfetched": "7d 30% (5d 0h)",
+   "tightest_pct": 30.0,
+   "value": {
+    "seven_day": {
+     "pct": 30.0,
+     "resets_at": "2030-03-22T17:46:40+00:00"
+    }
+   }
+  },
+  "weekly-only": {
+   "fetched_at": null,
+   "five_pct": null,
+   "log_key": [
+    null,
+    12.4
+   ],
+   "seven_pct": 12.4,
+   "summary": "7d 12% (3d 4h)",
+   "summary_unfetched": "7d 12% (3d 4h)",
+   "tightest_pct": 12.4,
+   "value": {
+    "seven_day": {
+     "pct": 12.4,
+     "resets_at": "2030-03-20T21:46:40+00:00"
+    }
+   }
+  },
+  "weekly-reset-passed": {
+   "fetched_at": null,
+   "five_pct": 5.0,
+   "log_key": [
+    5.0,
+    91.0
+   ],
+   "seven_pct": 91.0,
+   "summary": "5h 5% (1h 0m) \u00b7 7d 0% (6d 22h)",
+   "summary_unfetched": "5h 5% (1h 0m) \u00b7 7d 0% (6d 22h)",
+   "tightest_pct": 91.0,
+   "value": {
+    "five_hour": {
+     "pct": 5.0,
+     "resets_at": "2030-03-17T18:46:40+00:00"
+    },
+    "seven_day": {
+     "pct": 91.0,
+     "resets_at": "2030-03-17T15:46:40+00:00"
+    }
+   }
+  },
+  "weekly-reset-passed-long-ago": {
+   "fetched_at": null,
+   "five_pct": null,
+   "log_key": [
+    null,
+    77.0
+   ],
+   "seven_pct": 77.0,
+   "summary": "7d 0% (5d 0h)",
+   "summary_unfetched": "7d 0% (5d 0h)",
+   "tightest_pct": 77.0,
+   "value": {
+    "seven_day": {
+     "pct": 77.0,
+     "resets_at": "2030-03-08T17:46:40+00:00"
+    }
+   }
+  },
+  "zero": {
+   "fetched_at": null,
+   "five_pct": 0.0,
+   "log_key": [
+    0.0,
+    0.0
+   ],
+   "seven_pct": 0.0,
+   "summary": "5h 0% (5h 0m) \u00b7 7d 0% (6d 23h)",
+   "summary_unfetched": "5h 0% (5h 0m) \u00b7 7d 0% (6d 23h)",
+   "tightest_pct": 0.0,
+   "value": {
+    "five_hour": {
+     "pct": 0.0,
+     "resets_at": "2030-03-17T22:46:40+00:00"
+    },
+    "seven_day": {
+     "pct": 0.0,
+     "resets_at": "2030-03-24T17:46:39+00:00"
+    }
+   }
+  }
+ },
+ "usage_log": {
+  "both": "usage a@example.test: 5h 40% \u00b7 7d 13%",
+  "empty": null,
+  "five-only": "usage a@example.test: 5h 100%",
+  "none": null,
+  "note": null,
+  "pct-missing": null,
+  "weekly-only": "usage a@example.test: 7d 0%"
+ }
+}

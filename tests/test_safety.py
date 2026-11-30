@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import PROTECTED, REAL_HOME, REFUSED, SERVICE_COMMANDS, _guard
+from conftest import GUI_MODULES, PROTECTED, REAL_HOME, REFUSED, SERVICE_COMMANDS, _guard
 
 
 def test_writes_under_real_codex_home_are_refused() -> None:
@@ -147,3 +147,36 @@ def test_every_test_has_a_fake_launchd_and_a_temporary_applications_folder(no_re
         launch_agent.kickstart()
     assert [argv[1] for argv in no_real_menubar_service.violations] == ["kickstart"]
     no_real_menubar_service.violations.clear()
+
+
+def test_the_menu_bars_commands_need_a_fake_runner() -> None:
+    from codex_swap import menubar
+    from conftest import NoCommands
+    assert isinstance(menubar.RUNNER, NoCommands)
+    with pytest.raises(AssertionError, match="without a fake"):
+        menubar.RUNNER(["osascript", "-e", "beep"], 1.0)
+    assert menubar.RUNNER.calls == [["osascript", "-e", "beep"]]
+    menubar.RUNNER.calls.clear()
+
+
+@pytest.mark.parametrize("name", sorted(GUI_MODULES))
+def test_the_real_gui_modules_never_load_even_when_installed(name: str, tmp_path: Path,
+                                                             monkeypatch: pytest.MonkeyPatch) -> None:
+    """A module of that name on sys.path (as an installed extra would be) is still refused by an
+    import statement, the way menubar.run imports rumps and AppKit, as if it were missing; a fake in
+    sys.modules (what the menu bar's tests use) is reached without an import."""
+    import importlib
+    import types
+    (tmp_path / f"{name}.py").write_text("raise SystemExit('the real module ran')\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, name, raising=False)
+    importlib.invalidate_caches()
+    with pytest.raises(ModuleNotFoundError, match="tests never load the real GUI"):
+        exec(f"import {name}", {})
+    with pytest.raises(ModuleNotFoundError, match="tests never load the real GUI"):
+        exec(f"from {name} import anything", {})
+    fake = types.ModuleType(name)
+    monkeypatch.setitem(sys.modules, name, fake)
+    scope: dict = {}
+    exec(f"import {name} as found", scope)
+    assert scope["found"] is fake

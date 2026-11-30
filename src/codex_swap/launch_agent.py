@@ -116,7 +116,10 @@ _STAMP_GRACE_SECONDS = 60.0
 # `launchctl bootout` can return before launchd has finished tearing the job down, and a `bootstrap`
 # inside that window fails with "Operation already in progress". Poll until the job is really gone
 # instead of assuming bootout was synchronous (Homebrew's services code does the same).
-_UNLOAD_TIMEOUT_SECONDS = 5.0
+# Codex: 20 seconds where Claude Swap waits 5. A menu bar with auto-switch on hands its engine's pin back
+# on the bootout's SIGTERM before it exits (up to menubar.SIGNAL_HANDBACK_TIMEOUT_S, 15 seconds), and a
+# bootstrap before then fails. The poll ends as soon as the job is gone.
+_UNLOAD_TIMEOUT_SECONDS = 20.0
 _UNLOAD_POLL_SECONDS = 0.1
 
 # After a bootstrap or kickstart launchd spawns the job asynchronously; wait briefly for a pid so the

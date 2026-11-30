@@ -63,22 +63,58 @@ commit, and pass or fail for each platform.
   `coswap upgrade` once unchanged and once after a change in that checkout,
   and confirm it says `unchanged` and then `rebuilt`. On Windows it prints the
   command to run instead.
-- macOS menu bar, on the release machine only (it registers a real
-  LaunchAgent). Before and after, note `ls ~/Library/LaunchAgents` and whether
-  `/Applications/codex-swap Menubar.app` exists. Until phase P8b: with the
-  `menubar` extra installed from the checkout
-  (`uv tool install --force --reinstall '.[menubar]'`), confirm
-  `coswap menubar` and `coswap menubar --install-service` print
-  `The menu bar app is not built yet (phase P8b)` and leave both unchanged,
-  and that `coswap menubar --service-status` says it is not installed. After
-  P8b: on a test pool, run `coswap menubar` and check the icon appears (also
-  with a menu bar manager), `--service-status` (running, pid, starts at login,
-  build), Quit and a second `coswap menubar`, Settings → Start at login off
-  and on, `coswap menubar --auto-switch` (restarts it; the pin goes back to
-  automatic selection when it stops), `coswap upgrade` after a change in the
-  checkout (`Menu bar restarted onto ...`), and `coswap menubar
-  --uninstall-service`, after which the LaunchAgent, the logs and the
-  wrapper app are gone.
+- macOS menu bar, on the release machine only: it registers a real
+  LaunchAgent and builds `/Applications/codex-swap Menubar.app`. Use a test
+  pool of disposable accounts, never a copy of your real pool: a refresh
+  token works once, so the first refresh in a copy (the live engine in steps
+  6 to 8 refreshes expiring logins) signs that account out of the real pool.
+  In the shell you run these from, point `CODEX_MULTI_AUTH_DIR` at an empty
+  scratch directory and sign the accounts in with `coswap add`; the service,
+  Add account's Terminal and every `coswap` run from that shell follow it.
+  The data root does not: on macOS it is always `~/.codex-swap`, so the
+  threshold set in step 4 is your real `autoswitch.threshold` (note it first
+  and set it back after), and a live `coswap auto` loop or dashboard
+  Auto-switch view on your real pool would make the menu bar's engine fail
+  to start (they share `autoswitch_state.json`). From step 2 on, the steps
+  write: the installed tool (2, 8), the LaunchAgent and the wrapper app, the
+  test pool, and `~/.codex-swap` (usage cache, log, settings). Step by step:
+  1. Note `ls ~/Library/LaunchAgents` (with `shasum -a 256` of each file) and
+     whether `/Applications/codex-swap Menubar.app` exists.
+  2. Install the extra from the checkout:
+     `uv tool install --force --reinstall '.[menubar]'`.
+  3. Run `coswap menubar`. It says `Menu bar started (pid N).`, names the
+     plist and the logs, and warns `auto-switch: off`. The ⇄ icon appears with
+     the selected account and its 5h and 7d use (check it with a menu bar
+     manager such as Ice or Bartender too).
+  4. Look at the menu: the status row (`Auto-switch off · usage read …`),
+     one row per account with its use and reset times, the selected one
+     checked. Rotate to next, Switch to best and Next available each switch
+     with a notification; Switch history lists them and Open full log… shows
+     the log in Finder; Add account… opens Terminal on `coswap add`; Disable /
+     enable and Remove (cancel once, then confirm on a disposable account)
+     act on the account picked. In Settings, change the name, the title
+     percentages, the refresh interval and the threshold (`coswap config get
+     autoswitch.threshold` shows it), and turn Start at login off and on (the
+     plist moves between `~/Library/LaunchAgents` and the data root).
+  5. `coswap menubar --service-status` shows it running with its pid, whether
+     it starts at login, its build, and whether auto-switch is on.
+  6. Turn on Settings → Auto-switch accounts with the threshold at 80% so it
+     switches. An "Auto-switched account" notification comes, and `coswap auto
+     status` shows a live loop with the menu bar's pid. Turn it off: `coswap
+     auto status` shows automatic mode and no loop. Turn it on again and,
+     while it owns a pin, run `coswap menubar --uninstall-service`, then check
+     `coswap auto status` shows automatic mode and no loop: the SIGTERM
+     hand-back under the real Cocoa run loop. Run `coswap menubar` again.
+  7. Start a live `coswap auto` in another terminal (with the same
+     `CODEX_MULTI_AUTH_DIR`), then turn auto-switch on
+     in the menu: a notification says it could not start, the status row
+     offers a restart, and the title shows ⚠. Stop the loop and click the row.
+  8. `coswap menubar --auto-switch` restarts it with auto-switch on; `coswap
+     upgrade` after a change in the checkout says `Menu bar restarted onto …`.
+  9. Quit from the menu: the icon goes, `coswap auto status` shows no loop,
+     and `--service-status` shows it stopped. `coswap menubar` starts it again.
+  10. `coswap menubar --uninstall-service`: the LaunchAgent, the logs and the
+      wrapper app are gone. Compare `~/Library/LaunchAgents` with step 1.
 - Uninstall the test package and confirm the Codex home and saved pool remain
   available to their original tools.
 

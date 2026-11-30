@@ -22,6 +22,7 @@ from . import model, sessions, settings
 from .accounts_meta import (AccountMeta, AccountsMeta, MetadataError, normalize_account_priority,
                             normalize_account_threshold, normalize_alias)
 from .backend import THEMES, BackendError, Snapshot, Theme
+from .logging_config import log_switch
 from .model import (AccountRef, Operation, Quota, Row, SelectionError, key, mutate, place_windows, ref, rows,
                     selected_index)
 from .pool import store
@@ -44,6 +45,13 @@ _logger = logging.getLogger("codex-swap")
 
 def _now_ms() -> int:
     return int(time.time() * 1000)
+
+
+def _selected_slot(pool: Mapping[str, Any]) -> int | None:
+    """The selected entry's slot (1-based), or None."""
+    index = selected_index(pool)
+    accounts = pool.get("accounts") or []
+    return index + 1 if index is not None and 0 <= index < len(accounts) else None
 
 
 def _read() -> dict[str, Any] | None:
@@ -225,8 +233,18 @@ class LocalBackend:
         if action == "remove" and target is not None:
             self.remove(target)
             return
-        self._edit(lambda pool: mutate(pool, action, target, _now_ms()))
+        slots: dict[str, int | None] = {}
+
+        def edit(pool: dict[str, Any]) -> dict[str, Any]:
+            revised = mutate(pool, action, target, _now_ms())
+            slots.update(before=_selected_slot(pool), after=_selected_slot(revised))
+            return revised
+
+        self._edit(edit)
         if action == "switch" and target is not None:
+            after = slots.get("after")
+            if after is not None:
+                log_switch(slots.get("before"), after)
             self._replan_new_active(target)
 
     def remove(self, target: AccountRef) -> int:

@@ -4,8 +4,8 @@ The verb table, help text and guards are ported from Claude Swap's cli.py (reali
 MIT): memorable verbs are rewritten into hidden flags for one main parser, and the verbs with
 positional arguments (`run`, `map`, `unmap`, `alias`, `threshold`, `priority`, `swap`, `move`,
 `config`) have their own parsers; `export`, `import` and `import-usage` run transfer.py, and
-`upgrade` (alias `update`) upgrade.py, and `menubar` launch_agent.py (the menu bar app itself
-arrives in phase P8b). Differences, for Codex Swap's contract: a usage error exits 1
+`upgrade` (alias `update`) upgrade.py, and `menubar` launch_agent.py and menubar.py. Differences,
+for Codex Swap's contract: a usage error exits 1
 (argparse exits 2), and in JSON mode it is printed as the error envelope; `auto` adds the
 Codex-only `auto status` and `auto on`; `--debug` is global, stripped before any `--`.
 
@@ -792,24 +792,8 @@ def _menubar_extra_missing() -> str | None:
     """
     if _rumps_installed():
         return None
-    from .upgrade import _detect_install_method
-    method = _detect_install_method()
-    if method == "uv":
-        remedy = "uv tool install --force --reinstall '.[menubar]'"
-    elif method == "pipx":
-        remedy = "pipx install --force '.[menubar]'"
-    else:
-        remedy = "pip install '.[menubar]'"
-    return f"The menu bar needs the 'menubar' extra. Install it from your codex-swap checkout with: {remedy}"
-
-
-def _menubar_app_missing() -> None:
-    """P8a only (remove with P8b): the menu bar app is not built yet, so `menubar` and
-    `--install-service` stop here, before launchd is asked anything and before the toggle is saved:
-    no build of this branch may hand launchd a worker that fails at every login."""
-    from . import menubar
-    if not menubar.APP_READY:
-        raise BackendError(menubar.APP_NOT_BUILT)
+    from .menubar import missing_extra_message
+    return missing_extra_message()
 
 
 def _menubar_foreground(backend: Any, service_pid: int | None, *, worker: bool) -> int:
@@ -824,7 +808,7 @@ def _menubar_foreground(backend: Any, service_pid: int | None, *, worker: bool) 
                       f"run '{prog_name()} menubar --uninstall-service', before running it in the foreground.")
         return 1
     # menubar is import-safe without the extra; a missing rumps surfaces from run() as a BackendError
-    # with the install hint (P8b).
+    # with the install hint.
     from .menubar import run as menubar_run
     return menubar_run(backend)
 
@@ -896,7 +880,6 @@ def _menubar_service(args: argparse.Namespace) -> int:
     prog = prog_name()
 
     if args.install_service:
-        _menubar_app_missing()  # P8a: remove with P8b.
         # Installing a service for a menu bar that this interpreter cannot draw is the worst version
         # of the bug: it survives reboots and shows nothing. Say so here too, not only when the menu
         # bar is launched.
@@ -982,8 +965,6 @@ def _menubar_command(args: argparse.Namespace, backend: Any) -> int:
     if args.install_service or args.uninstall_service or args.service_status:
         return _menubar_service(args)
     from . import launch_agent
-    if not args.foreground:
-        _menubar_app_missing()  # P8a: remove with P8b.
     service_pid = launch_agent.service_pid()
     worker = service_pid is not None and service_pid == os.getpid()
     if args.foreground or worker:
@@ -991,18 +972,45 @@ def _menubar_command(args: argparse.Namespace, backend: Any) -> int:
     return _menubar_start(args)
 
 
-def _remove_menubar_after_purge() -> None:
+# How long purge waits for a booted-out menu bar to hand its engine's pin back: the menu bar's own
+# bounded wait after a SIGTERM, plus a margin.
+MENUBAR_PURGE_WAIT_S = 20.0
+
+
+def _remove_menubar_for_purge() -> dict | None:
     """Claude Swap's purge also removes the menu bar's LaunchAgent, wrapper app and logs, which live
-    outside the data root ("all traces" means them too). Only after a purge that went ahead: a
-    refused or cancelled purge leaves the menu bar alone."""
+    outside the data root ("all traces" means them too). Only for a purge that goes ahead: a refused
+    or cancelled purge leaves the menu bar alone.
+
+    Codex: this runs once the purge is confirmed and BEFORE the data root goes (Claude Swap removes the
+    menu bar after). A menu bar with auto-switch on owns the pin it set, and the bootout's SIGTERM makes
+    it hand that back, which needs its ownership record in autoswitch_state.json. So the purge waits
+    (bounded) until the booted-out worker no longer owns the pins, and hands back the pin of one that
+    died first, while the record still exists."""
+    import time
+
     from . import data_paths, launch_agent
+    from .autoswitch import engine_status, recover_dead_owner
     try:
+        worker = launch_agent.service_pid()
         gone = launch_agent.uninstall(data_dir=data_paths.data_root())
     except BackendError as error:
         printer.warning(f"Menu bar service not removed: {error}", file=sys.stderr)
-    else:
-        if gone["was_loaded"] or gone["removed"]:
-            print("Removed the menu bar service, its app bundle and logs.")
+        return None
+    if worker is not None:
+        deadline = time.monotonic() + MENUBAR_PURGE_WAIT_S
+        while (status := engine_status()).running and status.pid == worker and time.monotonic() < deadline:
+            time.sleep(0.1)
+        try:
+            recover_dead_owner()
+        except Exception as error:  # noqa: BLE001 - the purge goes on; the warning below says what is left
+            import logging
+            logging.getLogger("codex-swap").warning("Auto-switch pin recovery failed: %s", type(error).__name__)
+        status = engine_status()
+        if status.running and status.pid == worker:
+            printer.warning("The menu bar's auto-switch engine did not hand its pin back in time; run "
+                            f"`{prog_name()} auto on` to return to automatic selection.", file=sys.stderr)
+    return gone
 
 
 def recover_engine_pin(argv: list[str]) -> None:
@@ -1084,8 +1092,12 @@ def run(argv: list[str], backend: Any) -> int | None:
     elif args.status:
         payload = switcher.status(backend, as_json=args.json)
     elif args.purge:
-        if switcher.purge(args.yes, close_log=_close_log) and sys.platform == "darwin":
-            _remove_menubar_after_purge()
+        menubar: list[dict | None] = []
+        before_delete = (lambda: menubar.append(_remove_menubar_for_purge())) if sys.platform == "darwin" else None
+        switcher.purge(args.yes, close_log=_close_log, before_delete=before_delete)
+        gone = menubar[0] if menubar else None
+        if gone is not None and (gone["was_loaded"] or gone["removed"]):
+            print("Removed the menu bar service, its app bundle and logs.")
     elif args.export:
         from .transfer import export_accounts
         export_accounts(args.export, account=args.account, full=args.full)

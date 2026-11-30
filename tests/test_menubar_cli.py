@@ -1,12 +1,13 @@
 """`coswap menubar` and its flags, ported from Claude Swap 1.2.0's cli.py (the verb, its help lines,
 --install-service, --uninstall-service, --service-status, --foreground, --auto-switch/--no-auto-switch,
 their guards, the non-macOS refusal, and the dispatch that recognises launchd's worker by pid), plus
-purge's removal of the menu bar and the P8a refusal.
+purge's removal of the menu bar, which boots the menu bar out (so a live engine hands its pin back)
+before the data root goes.
 
 The service is a FakeLaunchd (launch_agent.RUNNER) on the temporary HOME's LaunchAgents and the
-temporary data root; conftest's audit hook refuses the real launchctl. Until phase P8b builds the app,
-plain `menubar` and `--install-service` refuse before launchd is asked anything; the ported start and
-install flows are tested with that refusal switched off (``built``), as P8b will run them.
+temporary data root; conftest's audit hook refuses the real launchctl. ``built`` is a Mac with the
+extra (rumps) installed; without it, `menubar` and `--install-service` name the extra before launchd
+is asked anything.
 """
 from __future__ import annotations
 
@@ -14,7 +15,9 @@ import json
 import os
 import plistlib
 import re
+import shutil
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +32,6 @@ from test_launch_agent import assert_no_claude_names
 
 PROGRAM = ["/opt/codex/bin/coswap"]
 IDENTITY = {"version": "0.2.0", "source": None, "directory": "/work/codex-swap", "editable": False, "build": "a" * 64}
-NOT_BUILT = "Error: The menu bar app is not built yet (phase P8b)\n"
 OFF = ("  auto-switch: off -- the menu bar shows usage but will not switch accounts; turn it on from the menu, or "
        "re-run with --auto-switch\n")
 OFF_STATUS = ("  auto-switch: off -- the menu bar shows usage but will not switch accounts; turn it on from the menu, "
@@ -55,8 +57,7 @@ def launchd(monkeypatch: pytest.MonkeyPatch) -> FakeLaunchd:
 
 @pytest.fixture
 def built(monkeypatch: pytest.MonkeyPatch, launchd: FakeLaunchd) -> FakeLaunchd:
-    """As P8b will run it: the app exists and its extra (rumps) is installed."""
-    monkeypatch.setattr(menubar, "APP_READY", True)
+    """A Mac with the menu bar's extra (rumps) installed."""
     monkeypatch.setattr(cli_module, "_rumps_installed", lambda: True)
     return launchd
 
@@ -163,41 +164,53 @@ def test_root_is_refused(capfd, monkeypatch: pytest.MonkeyPatch, no_real_menubar
     assert no_real_menubar_service.calls == []
 
 
-# P8a: the app is not built yet
+# The P8a refusal is gone (P8b)
+
+
+EXTRA = ("Error: The menu bar needs the 'menubar' extra. Install it from your codex-swap checkout with: "
+         "uv tool install --force --reinstall '.[menubar]'\n")
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="the menu bar is macOS-only")
-@pytest.mark.parametrize("argv", [["menubar"], ["menubar", "--auto-switch"], ["menubar", "--no-auto-switch"],
-                                  ["--menubar"], ["menubar", "--install-service"],
-                                  ["menubar", "--install-service", "--auto-switch"]])
-def test_until_p8b_starting_or_installing_refuses_before_launchd(capfd, temp_home: Path,
-                                                                 no_real_menubar_service: FakeLaunchd,
-                                                                 monkeypatch: pytest.MonkeyPatch,
-                                                                 argv: list[str]) -> None:
-    monkeypatch.setattr(cli_module, "_rumps_installed", lambda: True)
-    assert cli(capfd, *argv) == (1, "", NOT_BUILT)
-    assert no_real_menubar_service.calls == []
+@pytest.mark.parametrize("argv", [["menubar"], ["menubar", "--auto-switch"], ["--menubar"],
+                                  ["menubar", "--install-service"], ["menubar", "--install-service", "--auto-switch"]])
+def test_starting_or_installing_without_the_extra_names_it_before_launchd(capfd, temp_home: Path,
+                                                                          no_real_menubar_service: FakeLaunchd,
+                                                                          monkeypatch: pytest.MonkeyPatch,
+                                                                          argv: list[str]) -> None:
+    """Plain `menubar` asks launchd for the service's pid first (launchd's own worker is recognised by
+    it); `--install-service` asks launchd nothing. Neither saves the toggle or writes a plist."""
+    monkeypatch.setattr(cli_module, "_rumps_installed", lambda: False)
+    monkeypatch.setattr(upgrade, "_detect_install_method", lambda: "uv")
+    code, out, err = cli(capfd, *argv)
+    assert (code, out, err) == (1, "", EXTRA.removeprefix("Error: "))
+    assert no_real_menubar_service.changes() == [] and set(no_real_menubar_service.verbs()) <= {"print"}
     assert settings() is None and not login_plist(temp_home).exists() and not data_paths.data_root().exists()
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="the menu bar is macOS-only")
-def test_until_p8b_the_refusal_comes_before_the_missing_extra(capfd, monkeypatch: pytest.MonkeyPatch,
-                                                              no_real_menubar_service: FakeLaunchd) -> None:
-    monkeypatch.setattr(cli_module, "_rumps_installed", lambda: False)
-    assert cli(capfd, "menubar") == (1, "", NOT_BUILT)
-    assert cli(capfd, "menubar", "--install-service") == (1, "", NOT_BUILT)
+@pytest.mark.parametrize("argv", [["menubar"], ["menubar", "--install-service"]])
+def test_starting_or_installing_with_the_extra_reaches_launchd(capfd, temp_home: Path, built: FakeLaunchd,
+                                                               argv: list[str]) -> None:
+    code, out, _ = cli(capfd, *argv)
+    assert code == 0 and re.match(r"Menu bar (started \(pid 4242\)|service installed \(com\.codexswap\.menubar\))\.\n",
+                                  out)
+    assert "bootstrap" in built.verbs() and login_plist(temp_home).exists()
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="the menu bar is macOS-only")
-def test_until_p8b_the_foreground_app_refuses_after_one_status_read(capfd, temp_home: Path,
-                                                                    no_real_menubar_service: FakeLaunchd) -> None:
-    assert cli(capfd, "menubar", "--foreground") == (1, "", NOT_BUILT)
+def test_the_foreground_app_without_the_extra_says_what_to_install(capfd, temp_home: Path,
+                                                                   no_real_menubar_service: FakeLaunchd,
+                                                                   monkeypatch: pytest.MonkeyPatch) -> None:
+    """run() itself: rumps cannot be imported (conftest), as on a Mac without the extra."""
+    monkeypatch.setattr(upgrade, "_detect_install_method", lambda: "uv")
+    assert cli(capfd, "menubar", "--foreground") == (1, "", EXTRA)
     assert no_real_menubar_service.verbs() == ["print"]
     assert settings() is None and not data_paths.data_root().exists()
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="the menu bar is macOS-only")
-def test_until_p8b_uninstall_and_status_work(capfd, temp_home: Path, launchd: FakeLaunchd) -> None:
+def test_uninstall_and_status_with_nothing_installed(capfd, temp_home: Path, launchd: FakeLaunchd) -> None:
     assert cli(capfd, "menubar", "--service-status") == (
         0, "Menu bar service is not installed.\nStart it with: coswap menubar\n", "")
     assert cli(capfd, "menubar", "--uninstall-service") == (0, "Menu bar service was not installed.\n", "")
@@ -467,7 +480,8 @@ def test_purge_removes_the_menu_bar_service(capfd, temp_home: Path, built: FakeL
     code, out, _ = cli(capfd, "purge", "--yes")
     assert code == 0 and out.endswith("Purge complete.\nRemoved the menu bar service, its app bundle and logs.\n")
     assert not built.loaded and not login_plist(temp_home).exists()
-    assert built.verbs() == ["print", "bootout", "print-disabled"]
+    # The worker's pid (whose pin hand-back purge waits for), then Claude Swap's uninstall.
+    assert built.verbs() == ["print", "print", "bootout", "print-disabled"]
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Claude Swap's purge removes the menu bar on macOS")
@@ -492,7 +506,7 @@ def test_a_cancelled_or_refused_purge_leaves_the_menu_bar(capfd, temp_home: Path
 def test_purge_with_nothing_installed_says_nothing_more(capfd, no_real_menubar_service: FakeLaunchd) -> None:
     code, out, _ = cli(capfd, "purge", "--yes")
     assert code == 0 and out.endswith("Purge complete.\n")
-    assert no_real_menubar_service.verbs() == ["print", "print-disabled"]
+    assert no_real_menubar_service.verbs() == ["print", "print", "print-disabled"]
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Claude Swap's purge removes the menu bar on macOS")
@@ -503,6 +517,134 @@ def test_a_menu_bar_that_cannot_be_removed_after_purge_is_a_warning(capfd, built
     assert code == 0 and out.endswith("Purge complete.\n")
     assert err == ("Menu bar service not removed: launchctl bootout failed (exit 1): Boot-out failed: 1: Operation not "
                    "permitted\n")
+
+
+class BootoutHandsBack(FakeLaunchd):
+    """A fake launchd whose bootout plays the worker's SIGTERM: ``on_bootout`` runs with the job."""
+
+    def __init__(self, on_bootout: Any) -> None:
+        super().__init__()
+        self.on_bootout = on_bootout
+
+    def __call__(self, argv: Any, timeout: float | None = None) -> Any:
+        if list(argv)[:2] == ["launchctl", "bootout"]:
+            self.on_bootout()
+        return super().__call__(argv, timeout)
+
+
+def live_menubar_engine(monkeypatch: pytest.MonkeyPatch, on_bootout: Any) -> BootoutHandsBack:
+    """The pool pinned at b by a live menu bar engine (this process plays the worker: its pid, and an
+    engine id it counts as live), before which the pool was in automatic mode."""
+    from autoswitch_fixtures import write_pool
+    from codex_swap import autoswitch
+    from codex_swap.fsutil import atomic_write_json
+    from test_autoswitch_owner import owner_record
+    write_pool("abc", pinnedAccountIndex=1, activeIndex=1)
+    record = owner_record("b", before={"mode": "automatic"}, pid=os.getpid(), beat=time.time())
+    atomic_write_json(data_paths.autoswitch_state_path(), {"schemaVersion": 1, "owner": record})
+    with autoswitch._LIVE_IDS_LOCK:
+        autoswitch._LIVE_IDS.add(record["id"])
+    fake = BootoutHandsBack(on_bootout)
+    fake.running(pid=os.getpid())
+    monkeypatch.setattr(launch_agent, "RUNNER", fake)
+    monkeypatch.setattr(cli_module, "MENUBAR_PURGE_WAIT_S", 2.0)
+    return fake
+
+
+def forget_live_engine() -> None:
+    from codex_swap import autoswitch
+    with autoswitch._LIVE_IDS_LOCK:
+        autoswitch._LIVE_IDS.discard("another-engine")
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Claude Swap's purge removes the menu bar on macOS")
+def test_purge_boots_the_menu_bar_out_before_deleting_its_engines_record(capfd, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The worker's hand-back on SIGTERM needs its ownership record: purge boots the menu bar out
+    first, waits until the worker no longer owns the pins, and only then deletes the data root."""
+    from autoswitch_fixtures import pool
+    from codex_swap.autoswitch_pool import PoolSource
+    seen: list[Any] = []
+
+    def worker_hands_back() -> None:
+        state = json.loads(data_paths.autoswitch_state_path().read_text())
+        seen.append(state.get("owner", {}).get("account"))
+        PoolSource().restore_automatic([state["owner"]["account"]])  # what its stop does
+        data_paths.autoswitch_state_path().write_text(json.dumps({"schemaVersion": 1}))
+        forget_live_engine()
+
+    live_menubar_engine(monkeypatch, worker_hands_back)
+    try:
+        code, out, err = cli(capfd, "purge", "--yes")
+    finally:
+        forget_live_engine()
+    assert (code, err) == (0, "") and out.endswith("Removed the menu bar service, its app bundle and logs.\n")
+    from autoswitch_fixtures import keyof
+    assert seen == [keyof("b")], "the record was still there at the bootout"
+    saved = pool()
+    assert "pinnedAccountIndex" not in saved and saved["activeIndex"] == 1
+    assert not data_paths.data_root().exists()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Claude Swap's purge removes the menu bar on macOS")
+def test_purge_waits_for_a_worker_that_hands_back_after_the_bootout_returns(capfd,
+                                                                            monkeypatch: pytest.MonkeyPatch) -> None:
+    """launchd's bootout can return before the worker has finished its SIGTERM hand-back: purge waits
+    until the worker no longer owns the pins before it deletes the data root."""
+    import threading
+    from autoswitch_fixtures import pool
+    from codex_swap.autoswitch_pool import PoolSource
+    order: list[str] = []
+
+    def hand_back_later() -> None:
+        def later() -> None:
+            time.sleep(0.3)
+            state = json.loads(data_paths.autoswitch_state_path().read_text())
+            PoolSource().restore_automatic([state["owner"]["account"]])
+            data_paths.autoswitch_state_path().write_text(json.dumps({"schemaVersion": 1}))
+            order.append("handed back")
+            forget_live_engine()
+        threading.Thread(target=later).start()
+
+    live_menubar_engine(monkeypatch, hand_back_later)
+    real_rmtree = shutil.rmtree
+    monkeypatch.setattr(shutil, "rmtree", lambda path, *a, **k: (order.append("deleted"), real_rmtree(path, *a, **k)))
+    try:
+        code, _, err = cli(capfd, "purge", "--yes")
+    finally:
+        forget_live_engine()
+    assert (code, err) == (0, "") and order == ["handed back", "deleted"]
+    saved = pool()
+    assert "pinnedAccountIndex" not in saved and saved["activeIndex"] == 1
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Claude Swap's purge removes the menu bar on macOS")
+def test_purge_hands_back_the_pin_of_a_worker_that_died_at_the_bootout(capfd, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A worker killed before its hand-back (launchd's SIGKILL after its exit timeout) leaves a dead
+    owner: purge hands its pin back while the record still exists."""
+    from autoswitch_fixtures import pool
+    live_menubar_engine(monkeypatch, forget_live_engine)
+    try:
+        code, out, err = cli(capfd, "purge", "--yes")
+    finally:
+        forget_live_engine()
+    assert (code, err) == (0, "")
+    saved = pool()
+    assert "pinnedAccountIndex" not in saved and saved["activeIndex"] == 1
+    assert not data_paths.data_root().exists()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Claude Swap's purge removes the menu bar on macOS")
+def test_purge_says_so_when_the_worker_never_hands_back(capfd, monkeypatch: pytest.MonkeyPatch) -> None:
+    from autoswitch_fixtures import pinned_name
+    live_menubar_engine(monkeypatch, lambda: None)
+    monkeypatch.setattr(cli_module, "MENUBAR_PURGE_WAIT_S", 0.2)
+    try:
+        code, out, err = cli(capfd, "purge", "--yes")
+    finally:
+        forget_live_engine()
+    assert code == 0 and err == ("The menu bar's auto-switch engine did not hand its pin back in time; run `coswap "
+                                 "auto on` to return to automatic selection.\n")
+    assert pinned_name() == "b" and not data_paths.data_root().exists()
 
 
 def test_off_macos_purge_never_asks_launchd(capfd, monkeypatch: pytest.MonkeyPatch,
@@ -526,8 +668,7 @@ def test_no_other_tools_name_in_the_menu_bar_commands_output(capfd, built: FakeL
                 cli(capfd, "menubar", "--foreground"), cli(capfd, "menubar", "--uninstall-service")]
     monkeypatch.setattr(cli_module, "_rumps_installed", lambda: False)
     outputs.append(cli(capfd, "menubar"))
-    monkeypatch.setattr(menubar, "APP_READY", False)
-    outputs.append(cli(capfd, "menubar"))
+    outputs.append(cli(capfd, "menubar", "--install-service"))
     monkeypatch.setattr(sys, "platform", "linux")
     outputs.append(cli(capfd, "menubar"))
     monkeypatch.undo()

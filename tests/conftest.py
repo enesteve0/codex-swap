@@ -18,8 +18,15 @@ session (`gui/<uid>`) and the wrapper app goes to the absolute `/Applications`. 
 to start `launchctl`, `sfltool`, `osascript`, `open`, `defaults` and `killall`, refuses any exec, and
 protects the real `~/Library/LaunchAgents`, `/Applications`, `~/Applications`, the menu bar's logs
 and an `Info.plist` beside this interpreter. Every test runs with a fake launchd that refuses any
-change (launch_agent.RUNNER) and a temporary applications directory (app_bundle.APPLICATIONS_DIR).
+change (launch_agent.RUNNER), a temporary applications directory (app_bundle.APPLICATIONS_DIR) and a
+menu bar command runner (menubar.RUNNER, for `osascript` and `open`) that fails the test when called.
 Every refusal is recorded and fails the test, even when the code under test swallows the error.
+
+The menu bar's GUI never starts in a test: an import statement for the real rumps or PyObjC
+(`rumps`, `AppKit`, `Foundation`, `objc`, `PyObjCTools`; menubar.run imports them so) fails as if the
+extra were not installed, so a test that wants the app injects a fake module into sys.modules
+(tests/rumps_fake.py), which no import machinery reaches. (`importlib.import_module` raises no
+audit event, so it is not covered; nothing imports these that way.)
 """
 from __future__ import annotations
 
@@ -86,6 +93,8 @@ def _is_protected(target: object) -> bool:
 
 
 _PACKAGE_MANAGERS = {"uv", "pipx"}
+# The menu bar's GUI modules: never the real ones in a test (rumps_fake.py stands in).
+GUI_MODULES = {"rumps", "AppKit", "Foundation", "objc", "PyObjCTools", "Cocoa"}
 # Commands that act on the user's real login session whatever HOME says. No test starts them, not
 # even a fake of the same name.
 SERVICE_COMMANDS = {"launchctl", "sfltool", "osascript", "open", "defaults", "killall"}
@@ -147,6 +156,9 @@ def _refuse_real_package_manager(args: tuple) -> None:
 
 
 def _guard(event: str, args: tuple) -> None:
+    if event == "import" and isinstance(args[0], str) and args[0].split(".")[0] in GUI_MODULES:
+        # Fired only for a module not already in sys.modules, so a fake one never gets here.
+        raise ModuleNotFoundError(f"No module named {args[0]!r} (tests never load the real GUI)", name=args[0])
     if event == "subprocess.Popen":
         _refuse_real_package_manager(args)
     elif event == "os.system":
@@ -200,19 +212,45 @@ def no_refused_operations() -> object:
     assert not refused, f"the audit hook refused: {refused}"
 
 
+class NoCommands:
+    """menubar.RUNNER in every test: `osascript` (Add account) and `open` (Open full log) act on the
+    real desktop, so any call fails the test; tests of those items pass a recording runner."""
+
+    def __init__(self) -> None:
+        self.calls: list[list[str]] = []
+
+    def __call__(self, argv: object, timeout: float | None = None) -> object:
+        self.calls.append(list(argv))  # type: ignore[call-overload]
+        raise AssertionError(f"a test reached the menu bar's command runner without a fake: {argv}")
+
+
 @pytest.fixture(autouse=True)
 def no_real_menubar_service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> object:
-    """A fake launchd that refuses any change, and a temporary applications directory, in every test.
-    Tests of the service layer install a FakeLaunchd of their own."""
-    from codex_swap import app_bundle, launch_agent
+    """A fake launchd that refuses any change, a temporary applications directory, and a menu bar
+    command runner that refuses everything, in every test. Tests of the service layer install a
+    FakeLaunchd of their own; tests of Add account and Open full log pass a recording runner."""
+    from codex_swap import app_bundle, launch_agent, menubar
     from launchd_fakes import FakeLaunchd
     fake = FakeLaunchd(allow_changes=False)
     applications = tmp_path / "Applications"
     applications.mkdir()
+    commands = NoCommands()
     monkeypatch.setattr(launch_agent, "RUNNER", fake)
     monkeypatch.setattr(app_bundle, "APPLICATIONS_DIR", applications)
+    monkeypatch.setattr(menubar, "RUNNER", commands)
     yield fake
     assert not fake.violations, f"launchd changes without a fake launchd: {fake.violations}"
+    assert not commands.calls, f"menu bar commands without a fake runner: {commands.calls}"
+
+
+@pytest.fixture(autouse=True)
+def fresh_printer() -> object:
+    """printer caches its color decision for the process: a test that fakes a terminal must not leave
+    colors on for the next test in the same worker."""
+    from codex_swap import printer
+    printer.reset()
+    yield
+    printer.reset()
 
 
 @pytest.fixture(autouse=True)

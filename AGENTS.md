@@ -12,9 +12,17 @@ history. Scheduled warmups are managed separately.
   auto-switch engine, the menu bar, or resume. A live auto-switch engine (the
   `coswap auto` loop, the dashboard's Auto-switch view once it goes live, or the
   macOS menu bar with auto-switch on) owns the pins it writes and must hand them
-  back on every stop path (in the dashboard, every quit, by key, mouse or footer
-  click, goes through `quit_app`; in the menu bar, Quit, the toggle going off and
-  launchd's SIGTERM); never run any of them live against a real pool.
+  back on every stop path. In the dashboard, every quit, by key, mouse or footer
+  click, goes through `quit_app`. In the menu bar (`menubar.MenuBar`) they are
+  Quit (`on_quit`, which waits for the hand-back), the toggle going off, a
+  threshold restart (the new engine starts only after the old one handed back),
+  SIGTERM, SIGHUP and SIGINT (`terminate`, reached through `TerminationWatch`'s
+  wakeup-fd thread, never the main thread), any end of the app through Cocoa
+  (rumps' `before_quit`), an engine thread that ends on its own, and `purge`
+  (which boots the launchd menu bar out before it deletes the data root; it
+  stops no other live engine, a known gap); every pool write the menu makes
+  waits for a pending hand-back first.
+  Never run any of them live against a real pool.
 - Write the pool only through `codex_swap.pool.store.transaction`. Match
   changes to the saved account and workspace, and keep quota watching
   read-only; a live auto-switch engine refreshes expired candidates through
@@ -45,9 +53,13 @@ history. Scheduled warmups are managed separately.
   `defaults` or `killall`, and never write `~/Library/LaunchAgents`,
   `/Applications` or `~/Applications`. Call `launch_agent` and `app_bundle`
   with a fake `launch_agent.RUNNER` (`tests/launchd_fakes.py`) and temporary
-  directories. On macOS `coswap purge` and `coswap upgrade` (when the build
-  changed) reach launchd too: `purge` boots the real service out, and
-  `upgrade` restarts a running one, whatever HOME or `UV_TOOL_DIR` says.
+  directories, and the menu bar app with a fake `menubar.RUNNER` (for
+  `osascript` and `open`) and the fake rumps (`tests/rumps_fake.py`): never
+  import the real rumps or PyObjC in a test, never start the GUI, and never
+  instantiate a real `rumps.App`. On macOS `coswap purge` and `coswap upgrade`
+  (when the build changed) reach launchd too: `purge` boots the real service
+  out, and `upgrade` restarts a running one, whatever HOME or `UV_TOOL_DIR`
+  says, so never run either as a command.
 - Use test fixtures or an isolated Codex home for account writes. Keep
   credentials, saved user data, and live conversations out of the repo
   and artifacts.

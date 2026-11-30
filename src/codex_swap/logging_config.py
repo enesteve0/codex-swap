@@ -61,3 +61,16 @@ def setup_logging(debug: bool = False, log_path: Path | None = None) -> logging.
         console.setFormatter(logging.Formatter("%(levelname)s: %(message)s"))
         logger.addHandler(console)
     return logger
+
+
+def log_switch(before: int | None, after: int) -> None:
+    """Record a switch of the selected account by slot (Claude Swap's ``_perform_switch`` lines):
+    "Switched from account 1 to 2", or "Activated account 2 (no prior live account)" when nothing was
+    selected. A pin of the account already selected is not a switch and logs nothing. Every manual
+    switch (``LocalBackend.change``) and every engine switch (``PoolSource.switch_to``) logs here; the
+    menu bar's Switch history reads these lines (``menubar.parse_switch_history``)."""
+    logger = logging.getLogger(LOGGER_NAME)
+    if before is None:
+        logger.info("Activated account %d (no prior live account)", after)
+    elif before != after:
+        logger.info("Switched from account %d to %d", before, after)

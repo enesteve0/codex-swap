@@ -154,9 +154,13 @@ def test_the_constants_match_claude_swaps() -> None:
     assert list(launch_agent._PROFILE_ENV_KEYS) == ["CODEX_HOME", "CODEX_MULTI_AUTH_DIR", "XDG_DATA_HOME"]
     assert list(launch_agent._EXTRA_PATH_DIRS) == constants["_EXTRA_PATH_DIRS"]
     assert list(launch_agent._BASE_PATH_DIRS) == constants["_BASE_PATH_DIRS"]
-    for name in ("_STAMP_GRACE_SECONDS", "_UNLOAD_TIMEOUT_SECONDS", "_UNLOAD_POLL_SECONDS", "_SPAWN_TIMEOUT_SECONDS",
-                 "_BTM_DUMP_TIMEOUT_SECONDS"):
+    for name in ("_STAMP_GRACE_SECONDS", "_UNLOAD_POLL_SECONDS", "_SPAWN_TIMEOUT_SECONDS", "_BTM_DUMP_TIMEOUT_SECONDS"):
         assert getattr(launch_agent, name) == constants[name], name
+    # Codex: the unload wait outlasts the menu bar's SIGTERM hand-back, as purge's wait does (Claude Swap: 5 s).
+    from codex_swap import cli, menubar
+    assert constants["_UNLOAD_TIMEOUT_SECONDS"] == 5.0
+    assert launch_agent._UNLOAD_TIMEOUT_SECONDS > menubar.SIGNAL_HANDBACK_TIMEOUT_S
+    assert cli.MENUBAR_PURGE_WAIT_S > menubar.SIGNAL_HANDBACK_TIMEOUT_S
 
 
 def test_the_paths_match_claude_swaps_with_codex_names() -> None:
@@ -545,6 +549,31 @@ def test_a_bootout_that_settles_late_is_waited_for(places: dict, launchd: FakeLa
     launchd.unload_lag = 3
     assert ensure(places)["action"] == "restarted"
     assert launchd.verbs().count("print") >= 5 and launchd.bootstrapped == [str(places["login"])]
+
+
+def test_a_worker_handing_its_pin_back_is_waited_for_past_claude_swaps_five_seconds(
+        places: dict, launchd: FakeLaunchd, identity: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Codex: after the bootout's SIGTERM a menu bar with auto-switch on hands its pin back before it
+    exits, which can take up to menubar.SIGNAL_HANDBACK_TIMEOUT_S; the reload waits for that rather than
+    fail with "still shutting down" after Claude Swap's five seconds. The clock is simulated."""
+    import time
+    import types
+
+    from codex_swap import menubar
+    clock = [0.0]
+
+    def sleep(seconds: float) -> None:
+        clock[0] += seconds
+
+    monkeypatch.setattr(launch_agent, "time", types.SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep,
+                                                                    time=time.time))
+    monkeypatch.setattr(launch_agent, "_UNLOAD_POLL_SECONDS", 0.1)
+    places["login"].parent.mkdir(parents=True)
+    places["login"].write_bytes(launch_agent.build_plist(["/old/coswap"], home=places["home"]))
+    launchd.running(pid=50)
+    launchd.unload_lag = int(menubar.SIGNAL_HANDBACK_TIMEOUT_S / 0.1)  # one poll each simulated 0.1 s
+    assert ensure(places)["action"] == "restarted"
+    assert launchd.bootstrapped == [str(places["login"])] and clock[0] > menubar.SIGNAL_HANDBACK_TIMEOUT_S - 1
 
 
 def test_a_slow_spawn_reports_no_pid(places: dict, launchd: FakeLaunchd, identity: dict,
