@@ -152,7 +152,7 @@ VERBS: dict[str, list[str]] = {
     "swap": ["swap", "1", "9"], "move": ["move", "1", "9"], "config": ["config", "path"], "theme": ["theme", "dark"],
     "tui": ["tui"], "watch": ["watch"], "run": ["run"], "purge": ["purge"], "auto-status": ["auto", "status"],
     "auto-dry-once": ["auto", "--dry-run", "--once"], "auto-once": ["auto", "--once"],
-    "auto-live-loop": ["auto", "--interval", "15"],
+    "auto-live-loop": ["auto", "--interval", "15"], "upgrade": ["upgrade"], "update": ["update"],
 }
 
 

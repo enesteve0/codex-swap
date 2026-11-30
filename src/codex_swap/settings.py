@@ -78,7 +78,8 @@ class UiSettings:
 
 @dataclass(frozen=True)
 class UpdateSettings:
-    """``check`` turns the daily release lookup behind the "newer version" hint on or off."""
+    """``check`` is Claude Swap's switch for its daily release lookup. Codex Swap has no update
+    check, so the key is accepted and validated but has no effect."""
 
     check: bool = True
 
@@ -133,7 +134,7 @@ SETTING_SPECS: dict[str, SettingSpec] = {spec.dotted: spec for spec in (
     SettingSpec("ui", "orgTag", "org_tag", "choice", choices=ORG_TAG_CHOICES,
                 help="Show the [workspace] tag beside accounts; auto only where accounts share an email"),
     SettingSpec("updates", "check", "check", "bool",
-                help="Check for a newer release once a day and print a hint when one exists"),
+                help="Kept for Claude Swap's settings; no effect (Codex Swap has no update check)"),
 )}
 
 _AUTOSWITCH_KEYS: dict[str, str] = {spec.field: spec.json_key for spec in SETTING_SPECS.values()

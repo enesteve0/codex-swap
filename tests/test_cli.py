@@ -215,7 +215,7 @@ def test_usage_errors_exit_1_with_the_usage_line_and_the_message(capsys, argv: l
 def test_help_and_version_exit_0(capsys) -> None:
     code, out, _ = cli(capsys, "--help")
     assert code == 0 and has_line(out, r"  coswap switch <num\|email>\s+switch to a specific account")
-    assert has_line(out, r"Aliases: ls=list  rm=remove")
+    assert has_line(out, r"Aliases: ls=list  rm=remove  update=upgrade")
     for verb in ("alias", "threshold", "priority", "swap", "move", "config"):
         code, out, _ = cli(capsys, verb, "--help")
         assert code == 0 and out.startswith(f"usage: coswap {verb}"), verb

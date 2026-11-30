@@ -30,6 +30,10 @@ history. Scheduled warmups are managed separately.
   `codex-swap.log`, and the files reserved for later phases.
   Write those atomically through `fsutil`, never into the pool, and keep tokens
   out of them and the log.
+- `coswap upgrade` runs the user's own uv or pipx and makes no update check
+  or release lookup. Tests use fake package managers; check a real upgrade
+  only in a throwaway tool directory (`UV_TOOL_DIR`, `UV_TOOL_BIN_DIR`),
+  never against the installed tool.
 - Use test fixtures or an isolated Codex home for account writes. Keep
   credentials, saved user data, and live conversations out of the repo
   and artifacts.
