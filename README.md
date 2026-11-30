@@ -40,7 +40,9 @@ Switching pins one saved account and workspace. Automatic mode lets the
 router choose among eligible accounts. `coswap auto` watches usage and moves
 the pin before the active account reaches its limit, as Claude Swap's
 auto-switch does; when it stops it returns to automatic selection if that was
-the mode before. All of these operate within managed Codex sessions that use
+the mode before. The dashboard's Auto-switch view (`g`) runs the same engine
+while it is open, in dry-run until you go live with `l`. All of these operate
+within managed Codex sessions that use
 the existing local conversation history. Managed sessions
 also need the official Codex CLI's own ChatGPT login; see the
 [user guide](docs/USAGE.md#set-up-accounts).

@@ -54,7 +54,7 @@ ModeRow {
 }
 
 /* Cards and rows never wrap: a line too long for the terminal ends in an ellipsis. */
-AccountsPanel, AccountCard, #waiting {
+AccountsPanel, AccountCard, #candidates {
     text-wrap: nowrap;
     text-overflow: ellipsis;
 }
@@ -74,17 +74,17 @@ AccountsPanel, AccountCard, #waiting {
     color: $secondary;
 }
 
-#menu, #accounts, #auto-menu {
+#menu, #accounts {
     background: $background;
     padding: 1 2 0 1;
     scrollbar-size-vertical: 1;
 }
 
-#menu:focus, #accounts:focus, #auto-menu:focus {
+#menu:focus, #accounts:focus {
     background-tint: $foreground 0%;
 }
 
-#menu ListItem, #accounts ListItem, #auto-menu ListItem {
+#menu ListItem, #accounts ListItem {
     background: transparent;
     padding: 0 1;
     border-left: thick $background;
@@ -97,9 +97,7 @@ AccountsPanel, AccountCard, #waiting {
 #menu ListItem.-highlight,
 #menu:focus ListItem.-highlight,
 #accounts ListItem.-highlight,
-#accounts:focus ListItem.-highlight,
-#auto-menu ListItem.-highlight,
-#auto-menu:focus ListItem.-highlight {
+#accounts:focus ListItem.-highlight {
     color: $foreground;
     background: $surface;
     text-style: none;
@@ -109,23 +107,65 @@ AccountsPanel, AccountCard, #waiting {
 MenuItem Static { color: $foreground; }
 MenuItem Static.menu-item-muted { color: $secondary; }
 
-/* -- auto-switch view ---------------------------------------------------------- */
+/* -- auto-switch view (Claude Swap's auto screen) -------------------------------- */
 
 #auto-top {
     height: auto;
     background: $background;
+    padding: 1 2;
 }
 
-#auto-reason, #waiting {
+#auto-title-row {
+    height: 1;
+}
+
+#engine-badge {
+    width: auto;
+    text-style: bold;
+}
+
+#engine-badge.dry {
+    background: $panel;
+    color: $warning;
+}
+
+#engine-badge.live {
+    background: $primary;
+    color: $background;
+}
+
+#auto-summary {
+    width: 1fr;
+    color: $secondary;
+    padding-left: 2;
+}
+
+/* The Codex-only pool mode line, under the engine's: inside the box, so no padding of its own. */
+#auto-top ModeRow {
+    margin-top: 0;
+    padding: 0;
+}
+
+#auto-reason {
     height: auto;
-    padding: 0 3;
-    margin-top: 1;
     color: $secondary;
 }
 
-/* -- remove confirmation ---------------------------------------------------- */
+#candidates {
+    height: auto;
+    margin-top: 1;
+}
 
-RemoveConfirm {
+#event-log {
+    background: $background;
+    border-top: solid $panel;
+    padding: 0 1;
+    scrollbar-size-vertical: 1;
+}
+
+/* -- confirmations ---------------------------------------------------------- */
+
+RemoveConfirm, ConfirmModal {
     align: center middle;
     background: $background 60%;
 }

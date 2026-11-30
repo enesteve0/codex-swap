@@ -529,6 +529,7 @@ def select_best(items: list[Row], current: Row | None,
     return None, "stay"
 
 
+# Why `best` stays put: (JSON reason, message, the hint the command line adds).
 _BEST_NOTES = {
     "current-unavailable": ("usage-unavailable", "Current account usage is unavailable — staying on Account-{n}.",
                             " Run coswap switch to rotate."),
@@ -536,7 +537,30 @@ _BEST_NOTES = {
                       " Run coswap switch to rotate."),
     "incomplete-comparison": ("usage-unavailable", "No account with known usage has more remaining quota; some usage "
                               "is unavailable — staying on Account-{n}.", ""),
+    "stay": ("already-best", "Already on the account with the most remaining quota (Account-{n}).", ""),
+    "exhausted": ("candidates-exhausted", "All accounts are at their 5h/7d limit — staying on Account-{n}.", ""),
 }
+ONLY_ONE = "Only one account is managed. Add more accounts to switch between."
+NO_TARGET = "No other accounts are ready to switch to."
+
+
+def best_pick(backend: Any) -> tuple[Row | None, str]:
+    """`switch --strategy best`'s choice without printing or writing, for the dashboard's Best pick
+    (Claude Swap's SwitchScreen ``b``): ``(target, "")``, or ``(None, message)`` with the message the
+    command's JSON result carries. The caller pins the target as a manual switch."""
+    snapshot = backend.snapshot()
+    items = snapshot.accounts
+    if not items:
+        raise BackendError("No accounts are managed yet")
+    current = snapshot.selected
+    if len(items) < 2:
+        return None, ONLY_ONE
+    target, note = select_best(items, current, backend.switch_decisions(items))
+    if target is not None:
+        return target, ""
+    if note in _BEST_NOTES:
+        return None, _BEST_NOTES[note][1].format(n=current.slot if current else "?")
+    return None, NO_TARGET  # "none": rotation would find no target either.
 
 
 def switch(backend: LocalBackend, *, strategy: str | None = None, as_json: bool = False) -> dict | None:
@@ -549,17 +573,13 @@ def switch(backend: LocalBackend, *, strategy: str | None = None, as_json: bool 
         raise BackendError("No accounts are managed yet")
     current = snapshot.selected
     if len(items) < 2:
-        message = "Only one account is managed. Add more accounts to switch between."
+        message = ONLY_ONE
         if as_json:
             return _noop(strategy_label, "only-one-account", message, current, warnings)
         print(dimmed(message))
         return None
     n = current.slot if current else "?"
-    decisions: dict[str, Quota | str | None] = {}
-    if strategy is not None:
-        now = time.time()
-        found = backend.account_usage()
-        decisions = {key(row.ref): _usage_of(found, row).decision(now)[0] for row in items}
+    decisions = backend.switch_decisions(items) if strategy is not None else {}
 
     if strategy == "best":
         target, note = select_best(items, current, decisions)
@@ -570,19 +590,12 @@ def switch(backend: LocalBackend, *, strategy: str | None = None, as_json: bool 
             message = text.format(n=n)
             if as_json:
                 return _noop(strategy_label, reason, message, current, warnings)
-            print(dimmed(message + hint))
-            return None
-        if note == "stay":
-            if as_json:
-                return _noop(strategy_label, "already-best",
-                             f"Already on the account with the most remaining quota (Account-{n}).", current, warnings)
-            print(f"{accent('Already on the account with the most remaining quota')} (Account-{n}).")
-            return None
-        if note == "exhausted":
-            message = f"All accounts are at their 5h/7d limit — staying on Account-{n}."
-            if as_json:
-                return _noop(strategy_label, "candidates-exhausted", message, current, warnings)
-            warning(message)
+            if note == "stay":
+                print(f"{accent('Already on the account with the most remaining quota')} (Account-{n}).")
+            elif note == "exhausted":
+                warning(message)
+            else:
+                print(dimmed(message + hint))
             return None
         # note == "none": fall through; rotation reports the lack of targets.
 
@@ -622,7 +635,7 @@ def switch(backend: LocalBackend, *, strategy: str | None = None, as_json: bool 
         warning(message)
         return None
     if target is None:
-        message = "No other accounts are ready to switch to."
+        message = NO_TARGET
         if as_json:
             return _noop(strategy_label, "no-valid-target", message, current, warnings)
         print(dimmed(message + "\nSign in again to a skipped account with: coswap add <number>"))

@@ -9,7 +9,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 
 from .model import AccountRef, Operation, Quota, Row
 
@@ -40,16 +40,24 @@ class Backend(Protocol):
     def snapshot(self) -> Snapshot:
         """Read the pool and cached runtime state. Raises BackendError when the pool is unreadable."""
 
-    def usage(self, cancel: threading.Event, *, force: bool = False,
-              on_fetch: Callable[[], None] | None = None) -> dict[str, Quota]:
+    def usage(self, cancel: threading.Event, *, force: bool = False, on_fetch: Callable[[], None] | None = None,
+              store_only: bool = False) -> dict[str, Quota]:
         """Usage for every entry from the shared usage store, merged with the cached quota.
 
         The store decides what is fetched (read-only GETs, never a model request): a reading
         younger than three minutes, or not yet due by its schedule, is served as stored. `force`
         (the dashboard's refresh key) also fetches a reading past three minutes before its
-        schedule; backoff and 429 holds still apply. `on_fetch` runs once just before a request
-        goes out. Stops early once `cancel` is set.
+        schedule; backoff and 429 holds still apply. `store_only` (the Auto screen, whose engine
+        is the only fetcher) reads the store and fetches nothing. `on_fetch` runs once just before
+        a request goes out. Stops early once `cancel` is set.
         """
+
+    def switch_decisions(self, items: list[Row]) -> dict[str, Quota | str | None]:
+        """Per entry (by model.key), the value the usage-aware switch strategies compare: a trusted
+        reading, a sentinel such as "token-expired", or None when unknown."""
+
+    def auto_engine(self, on_event: Callable[[Any], None]) -> Any:
+        """A dry-run auto-switch engine (autoswitch.AutoSwitchEngine) reporting to `on_event`."""
 
     def change(self, action: Operation, target: AccountRef | None) -> None:
         """Apply one edit inside the pool transaction, re-matching `target` first."""

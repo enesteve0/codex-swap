@@ -29,9 +29,9 @@ any screen. Results and errors appear as short notifications.
 
 | Action | Expected behavior |
 | --- | --- |
-| Switch account | List saved entries by slot, email, and workspace. Pin the exact selected entry for the next request in a managed session. Surface an unavailable entry clearly. |
+| Switch account | List saved entries by slot, email, and workspace. Pin the exact selected entry for the next request in a managed session. Surface an unavailable entry clearly. `b` (Best pick) pins the account with the most quota left, as `coswap switch --strategy best` chooses it, and stays on the list; when no account has strictly more, it changes nothing and says so. |
 | Watch accounts | Show five-hour and weekly usage, reported reset times, and account health for every account. Mark unavailable readings, missing individual windows, and stale cached readings separately. Use read-only quota requests. Opens as a monitor without a cursor; `s` arms selection, Enter pins the highlighted account and stays on Watch, and Escape disarms before leaving. |
-| Auto-switch view | Show automatic or pinned mode, the selected entry, the last routed entry when known, and relevant availability information. Offer a path back to automatic mode. |
+| Auto-switch view | Claude Swap's auto screen: the selected account's card with the switch line marked on its bars, the auto-switch engine running in dry-run (a DRY-RUN or LIVE badge and its threshold), the Pinned or Automatic mode with the selected and last routed entries, the accounts it would switch to ranked best first ("Next best"), and a log of its decisions. It opens in dry-run, so opening it never switches; `l` goes live after a confirmation, and `l` again returns to dry-run. `t` then ← and → adjust the threshold for this session only. `a` returns a pinned pool to automatic mode. The engine runs only while the view is open: leaving it, quitting, Ctrl+C, closing the terminal or SIGTERM stops it, and a live engine first returns its pin to automatic selection if the pool was automatic before. |
 | Add account | Start browser sign-in for a new account or a selected saved entry. Return to the dashboard after sign-in finishes or is cancelled. |
 | Disable / enable account | Take the selected saved entry out of routing or return it to the pool while preserving its login. Clearing the pin on a disabled entry restores automatic selection. |
 | Remove account | Ask for confirmation using the exact label and workspace, with Cancel focused first. Remove the saved entry from the pool, preserve local history, and clear its pin if selected. |
@@ -41,9 +41,11 @@ any screen. Results and errors appear as short notifications.
 While the main menu, Switch account or Watch accounts is shown, the dashboard
 checks every three seconds and refreshes usage with read-only quota requests
 when a reading is due: at most once per account every three minutes, and less
-often for idle accounts. The account cards stay current. Auto-switch view
-re-reads the selection every three seconds. Polling stops when the dashboard
-quits or hands over to browser sign-in. A highlighted account stays
+often for idle accounts. The account cards stay current. While Auto-switch
+view is open its engine is the only thing that requests usage; the dashboard
+re-reads the selection and the shared usage cache every three seconds without
+requesting. Polling stops when the dashboard quits or hands over to browser
+sign-in. A highlighted account stays
 highlighted when a refresh reorders the list.
 
 Treat a saved entry's account identity and selected workspace as its target.
@@ -69,7 +71,8 @@ to choose again.
   owns the pins it sets: when it stops, it returns to automatic selection if
   that was the mode before its first switch, and leaves a pin the user chose
   alone. The next command recovers a loop that was killed. `--dry-run` only
-  reports, and `--once` keeps its pin.
+  reports, and `--once` keeps its pin. Auto-switch view runs the same engine,
+  in dry-run until the user goes live, and only while it is open.
 - Managed launches keep conversations in the existing Codex home. Users
   should be able to reopen ordinary, imported, and compressed threads under
   their original IDs. Resuming a thread uses the same provider metadata that

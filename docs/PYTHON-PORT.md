@@ -493,6 +493,46 @@ Deliberate differences from Claude Swap:
   is not a target until a router refreshes it: Codex Swap never refreshes a
   token to read usage (P1).
 
+### P3b status (2026-11-30): the Auto screen and Best pick
+
+Claude Swap's `tui/autoview.py` is ported (`tui/autoview.py`), with its
+`ConfirmModal` (`tui/modals.py`) and the threshold tick on the card's bars
+(`widgets.bar_cells`, checked cell for cell against Claude Swap's). The view
+runs the engine in a thread worker, opens in dry-run, and has the badge,
+summary line, "Next best" list and decision log, Claude Swap's keys (`l`, `t`
+with ← → and Enter, Escape or `q`) and store-only polling while it is up. The
+Switch screen has Claude Swap's `b` Best pick (`switcher.best_pick`, shared
+with `switch --strategy best`).
+
+Deliberate differences from Claude Swap:
+- One engine per view: `l` switches it with `set_live` instead of starting a
+  new engine, because a live engine owns the pins it writes.
+- Leaving pops the view at once, as in Claude Swap, but the app keeps the
+  stopping engine until its hand-back (`stop(wait=True)`, in a worker) is
+  done. The user's next pool write and every exit wait for it; a second Ctrl+C
+  closes the dashboard at once while the process still finishes the
+  hand-back. SIGHUP and SIGTERM, which Textual leaves at their default
+  (end the process at once), get handlers while an engine exists.
+- Engine events reach the view with `post_message` instead of
+  `call_from_thread`, so the engine thread never waits on the UI thread.
+- The session threshold is applied to the engine once, when adjusting ends:
+  the ported engine's `apply_threshold` also wakes it, which Claude Swap does
+  only at the end. The card's tick and "Next best" follow each step.
+- Best pick's no-switch notice shows the command's message (Claude Swap's
+  shows the JSON reason code, such as `already-best`).
+- "Next best" rows carry the `[workspace]` tag, as every Codex Swap row does
+  until `ui.orgTag` reaches the dashboard, and never wrap; candidates are the
+  routable accounts (`Row.routable`, the engine's own rule), and ties are
+  broken by slot number rather than Claude Swap's slot string.
+- Codex-only: the PINNED/AUTOMATIC line with the router's reason, and `a`,
+  shown while the pool is pinned, for automatic selection.
+- Claude Swap's bindings are kept as they are. On Textual 8.2.8 (the version
+  Claude Swap 1.2.0 also requires) the footer then hides the ← → step labels
+  while adjusting, because the focused log has arrow bindings of its own; the
+  keys still work and the summary line says "← → adjust · enter done". This
+  was shown with a minimal screen with the same bindings, not by running
+  Claude Swap itself.
+
 ### Not applicable to Codex
 
 These Claude Swap features depend on Claude-only internals and are left out:
@@ -520,7 +560,10 @@ These Claude Swap features depend on Claude-only internals and are left out:
   `config-warning` event for an unknown model name, the unmanaged-live-login
   hold, the Keychain and credential-store freshen refusals
   (`store-unmirrored`, `invalid_client`, `stash-unreadable`, `consume-busy`),
-  the identity-conflict quarantine and `skip-live-login`.
+  the identity-conflict quarantine and `skip-live-login`;
+- in the Auto screen: the re-login notes on "Next best" rows and the
+  usage-sentinel rows (setup-token, API-key and re-login sentinels); accounts
+  that cannot be pinned are left out of the list instead.
 
 ## Risks, ranked, with mitigation
 1. **Pool interop** (lock, schema, pending-auth, recordId). Mitigated by

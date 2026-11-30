@@ -106,7 +106,7 @@ class LocalBackend:
         if not pool:
             return Snapshot(accounts=[], selected=None, last_routed=None, mode="automatic")
         now = _now_ms()
-        items = self._with_aliases(rows(pool["accounts"], now))
+        items = self._with_meta(rows(pool["accounts"], now))
         index = selected_index(pool)
         selected = items[index] if index is not None and 0 <= index < len(items) else None
         mode = "pinned" if isinstance(pool.get("pinnedAccountIndex"), int) else "automatic"
@@ -125,10 +125,12 @@ class LocalBackend:
         return Snapshot(accounts=items, selected=selected, last_routed=last_routed, mode=mode, quotas=quotas)
 
     @staticmethod
-    def _with_aliases(items: list[Row]) -> list[Row]:
-        """Rows carrying their alias from accounts.json (an unreadable file reads as no aliases)."""
+    def _with_meta(items: list[Row]) -> list[Row]:
+        """Rows carrying their alias and own threshold from accounts.json (an unreadable file reads as
+        neither)."""
         meta = AccountsMeta().load(key(row.ref) for row in items)
-        return [dataclasses.replace(row, alias=meta[key(row.ref)].alias) if meta[key(row.ref)].alias else row
+        return [dataclasses.replace(row, alias=found.alias, threshold=found.policy.threshold)
+                if (found := meta[key(row.ref)]).alias or found.policy.threshold is not None else row
                 for row in items]
 
     def metadata(self, items: list[Row]) -> dict[str, AccountMeta]:
@@ -155,11 +157,12 @@ class LocalBackend:
                   for account, entry in zip(accounts, read_runtime_state(pool, now_ms=_now_ms()).cached_quota)}
         return {account_key: AccountUsage(entry, cached.get(account_key)) for account_key, entry in entries.items()}
 
-    def usage(self, cancel: threading.Event, *, force: bool = False,
-              on_fetch: Callable[[], None] | None = None) -> dict[str, Quota]:
+    def usage(self, cancel: threading.Event, *, force: bool = False, on_fetch: Callable[[], None] | None = None,
+              store_only: bool = False) -> dict[str, Quota]:
         now = time.time()
         found = {}
-        for account_key, account_usage in self._collect(cancel, force=force, on_fetch=on_fetch).items():
+        only: Collection[str] | None = () if store_only else None
+        for account_key, account_usage in self._collect(cancel, force=force, on_fetch=on_fetch, only=only).items():
             quota = account_usage.display(now)
             if quota is not None:
                 found[account_key] = quota
@@ -170,6 +173,25 @@ class LocalBackend:
         """Every account's usage for `list`, `status` and the switch strategies, from one store pass
         that fetches only what is due (``only`` limits what may be fetched)."""
         return self._collect(cancel or threading.Event(), only=only)
+
+    def switch_decisions(self, items: list[Row]) -> dict[str, Quota | str | None]:
+        """The value each account's usage-aware switch is decided on (``AccountUsage.decision``), from
+        one store pass that fetches only what is due: what `switch --strategy` and the dashboard's
+        Best pick compare."""
+        from .usage_store import UsageEntry
+        now = time.time()
+        found = self.account_usage()
+        return {key(row.ref): (found.get(key(row.ref)) or AccountUsage(UsageEntry())).decision(now)[0]
+                for row in items}
+
+    # The auto-switch engine (the dashboard's Auto screen)
+
+    def auto_engine(self, on_event: Callable[[Any], None], *, source: Any = None) -> Any:
+        """A dry-run auto-switch engine over the shared pool and usage store, with the saved settings.
+        The Auto screen runs it in a thread while the screen is up and goes live only on request.
+        ``source`` replaces the engine's view of the pool (tests inject their usage fetcher there)."""
+        from .autoswitch import AutoSwitchEngine
+        return AutoSwitchEngine(source, settings.load_settings(), on_event, dry_run=True)
 
     # Edits
 

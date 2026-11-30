@@ -1,25 +1,34 @@
 """The Textual dashboard: Claude Swap-style screens over the shared Codex account pool.
 
 The layout and keys follow Claude Swap's TUI (realiti4/claude-swap, MIT): an accounts panel over a
-nested menu, full-card Switch and Watch screens, the Auto-switch view, a remove confirmation and
-toasts for results. Backend calls block, so they run in Textual thread workers and hand results back
-with `call_from_thread`. Only the newest snapshot read is applied, one edit runs at a time (keys are
-ignored meanwhile), and every list highlight follows its account rather than its position.
+nested menu, full-card Switch and Watch screens, the Auto-switch view (autoview.py), a remove
+confirmation and toasts for results. Backend calls block, so they run in Textual thread workers and
+hand results back with `call_from_thread`. Only the newest snapshot read is applied, one edit runs at
+a time (keys are ignored meanwhile), and every list highlight follows its account rather than its
+position.
 
 Like Claude Swap's app, a 3-second tick re-reads the snapshot and asks the shared usage store for
 usage; the store decides whether anything is actually fetched, so the tick rate never sets the
-request rate.
+request rate. While the Auto-switch view is up its engine is the only fetcher, and the tick reads the
+store without fetching.
+
+The app keeps every auto-switch engine an Auto-switch view started until it has finished. A live
+engine owns the pins it writes and hands them back when it stops, so the app's later pool writes and
+every way out of the app (Quit, Ctrl+C, sign-in, SIGHUP when the terminal closes, SIGTERM) wait for
+that hand-back first, off the UI thread.
 """
 from __future__ import annotations
 
 import asyncio
+import logging
+import os
+import signal
 import threading
 import time
 from dataclasses import replace
 from functools import partial
-from typing import Any, Callable, ClassVar, Literal
+from typing import Any, Callable, Literal
 
-from rich.text import Text
 from textual import events
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -29,18 +38,20 @@ from textual.screen import ModalScreen, Screen
 from textual.timer import Timer
 from textual.widgets import Button, Footer, ListView, Static
 
+from .. import settings, switcher
 from ..backend import THEMES, Backend, BackendError, LoginRequest, Snapshot, Theme
 from ..format import age_text
 from ..model import Operation, Quota, Row, key
 from .appearance import Background
+from .autoview import AutoScreen
+from .base import CodexScreen, Polling
 from .widgets import (DARK_THEME, EMPTY_HINT, LIGHT_THEME, LOADING_TEXT, AccountItem, AccountList, AccountsPanel,
-                      Choices, MenuItem, ModeRow, Palette, compact_row_text, row_name, shown_quota)
+                      Choices, MenuItem, ModeRow, row_name, shown_quota)
 
 View = Literal["home", "switch", "watch", "auto", "add", "toggle", "remove", "theme"]
 VIEWS: tuple[View, ...] = ("home", "switch", "watch", "auto", "add", "toggle", "remove", "theme")
 MENU_VIEWS = ("home", "add", "toggle", "remove", "theme")
 ACCOUNT_MENUS = ("add", "toggle", "remove")
-Polling = Literal["usage", "snapshot"]
 
 # The eight actions; "…" marks the ones that ask more.
 ROOT_MENU: tuple[tuple[str, str], ...] = (
@@ -67,21 +78,15 @@ UNREADABLE = "Saved accounts could not be read. Check the Codex account store."
 USAGE_FAILED = "Usage refresh unavailable. Cached readings are still shown."
 THEME_FAILED = "Could not save the theme."
 SAVING = " · saving…"
+# The longest an exit or a later pool write waits for an auto-switch engine to hand its pin back. A
+# stopping engine finishes its current tick first: a usage request (5 s timeout) or a token refresh.
+HANDBACK_TIMEOUT_S = 30.0
+# After a SIGHUP or SIGTERM, the hand-back done, the process ends this long after the graceful exit
+# was asked for even if that exit cannot finish (a closed terminal can stall the output thread).
+SIGNAL_EXIT_GRACE_S = 5.0
+TERMINATE_SIGNALS = ("SIGHUP", "SIGTERM")
 
-
-class CodexScreen(Screen):
-    """A dashboard screen: names the polling it wants and redraws when the app's state changes."""
-
-    POLL: ClassVar[Polling | None] = None
-    view: str = ""
-
-    @property
-    def codex(self) -> CodexSwapApp:
-        return self.app  # type: ignore[return-value]
-
-    def on_screen_resume(self) -> None:
-        if self.app.screen is self:
-            self.codex.set_polling(self.POLL)
+_logger = logging.getLogger("codex-swap")
 
 
 class DashboardScreen(CodexScreen):
@@ -272,6 +277,8 @@ class SwitchScreen(CodexScreen):
     BINDINGS = [
         # Priority, so the footer shows it; the list's own Enter would otherwise take it.
         Binding("enter", "choose", "Switch", priority=True),
+        # Claude Swap's Best pick: the best strategy's choice, pinned as a manual switch.
+        Binding("b", "app.switch_best", "Best pick"),
         Binding("escape,q", "back", "Back"),
         Binding("j", "cursor_down", show=False),
         Binding("k", "cursor_up", show=False),
@@ -425,71 +432,6 @@ class WatchScreen(CodexScreen):
             listview.scroll_up(animate=False)
 
 
-class AutoScreen(CodexScreen):
-    """The selected account's card, the mode, the router's reason, the entries that cannot route now and
-    the way back to automatic selection. The snapshot is re-read every tick; no usage is requested."""
-
-    POLL = "snapshot"
-    view = "auto"
-    BINDINGS = [Binding("escape,q", "back", "Back")]
-
-    def compose(self) -> ComposeResult:
-        yield AccountsPanel(compact=False, id="auto-active-panel")
-        with Vertical(id="auto-top"):
-            yield ModeRow()
-            yield Static("", id="auto-reason", markup=False)
-            yield Static("", id="waiting")
-        yield Choices(id="auto-menu")
-        yield Footer()
-
-    async def on_mount(self) -> None:
-        menu = self.query_one("#auto-menu", Choices)
-        await menu.extend([MenuItem(self._choice(), "auto")])
-        menu.index = 0
-        menu.focus()
-        self.watch(self.app, "revision", self._redraw)
-
-    def _choice(self) -> str:
-        snapshot = self.codex.snapshot
-        return "Use automatic selection" if snapshot is not None and snapshot.mode == "pinned" \
-            else "Automatic selection is on"
-
-    def _redraw(self, _revision: int = 0) -> None:
-        app = self.codex
-        snapshot = app.snapshot
-        self.query_one(AccountsPanel).refresh(layout=True)
-        self.query_one(ModeRow).show(snapshot, app.saving_note)
-        reason = self.query_one("#auto-reason", Static)
-        reason.update(snapshot.reason if snapshot is not None else "")
-        reason.display = bool(snapshot is not None and snapshot.reason)
-        self.query_one("#waiting", Static).update(self._waiting_text())
-        for item in self.query(MenuItem):
-            item.set_label(self._choice())
-
-    def _waiting_text(self) -> Text:
-        app = self.codex
-        palette = Palette.from_theme(app.current_theme)
-        waiting = [row for row in app.accounts if row.health != "Ready"]
-        if not app.accounts:
-            return Text()
-        if not waiting:
-            return Text("every account is ready to route", style=palette.muted)
-        text = Text("not ready", style=palette.muted, no_wrap=True, overflow="ellipsis")
-        width = self.query_one("#waiting", Static).size.width or None
-        for row in waiting:
-            text.append("\n")
-            text.append(compact_row_text(row, app.quota(row), palette=palette, width=width))
-        return text
-
-    def on_list_view_selected(self, event: ListView.Selected) -> None:
-        snapshot = self.codex.snapshot
-        if snapshot is not None and snapshot.mode == "pinned":
-            self.codex.change("auto", None)
-
-    def action_back(self) -> None:
-        self.app.pop_screen()
-
-
 class RemoveConfirm(ModalScreen[bool]):
     """Confirms a removal with the exact label and workspace. Cancel has focus first."""
 
@@ -526,6 +468,14 @@ class RemoveConfirm(ModalScreen[bool]):
 
 
 SCREEN_TYPES: dict[str, type[CodexScreen]] = {"switch": SwitchScreen, "watch": WatchScreen, "auto": AutoScreen}
+
+
+def _wait_for(engines: Any) -> None:
+    """Wait, within HANDBACK_TIMEOUT_S in all, until each engine has stopped and handed its pin back."""
+    deadline = time.monotonic() + HANDBACK_TIMEOUT_S
+    for engine in engines:
+        if not engine.stop(wait=True, timeout=max(0.0, deadline - time.monotonic())):
+            _logger.warning("An auto-switch engine did not hand its pin back within %.0f s", HANDBACK_TIMEOUT_S)
 
 
 class CodexSwapApp(App[LoginRequest]):
@@ -571,6 +521,21 @@ class CodexSwapApp(App[LoginRequest]):
         self._force_next = False
         self._theme_lock = threading.Lock()
         self._theme_generation = 0
+        # The auto-switch lines, drawn as ticks on the selected card's bars (Claude Swap loads them
+        # once at startup too; the Auto-switch view re-syncs them). Unreadable settings: defaults.
+        try:
+            loaded = settings.load_settings()
+            self.threshold_pct: float | None = loaded.threshold
+            self.weekly_threshold_pct: float | None = loaded.weekly_threshold
+        except Exception:  # noqa: BLE001 - the tick is cosmetic
+            self.threshold_pct, self.weekly_threshold_pct = None, None
+        # Auto-switch engines started by an Auto-switch view and not finished yet, and those of
+        # them already stopping (their hand-back running in a worker). Changed on the UI thread only.
+        self._engines: list[Any] = []
+        self._releasing: list[Any] = []
+        self._quitting = False
+        self._saved_handlers: dict[int, Any] | None = None
+        self._signalled = False
 
     def get_default_screen(self) -> Screen:
         return DashboardScreen(self.initial_view if self.initial_view in MENU_VIEWS else "home")
@@ -594,10 +559,13 @@ class CodexSwapApp(App[LoginRequest]):
 
     def on_unmount(self) -> None:
         self._stop_polling()
+        self._restore_signal_handlers()
 
     async def on_event(self, event: events.Event) -> None:
         # Input is ignored while an edit saves; Ctrl+C still quits and Ctrl+T still changes the theme.
-        if self.busy and isinstance(event, events.Key) and event.key not in ("ctrl+c", "ctrl+t"):
+        # While a quit waits for an engine's hand-back, only Ctrl+C (leave at once) gets through.
+        if isinstance(event, events.Key) and ((self.busy and event.key not in ("ctrl+c", "ctrl+t"))
+                                              or (self._quitting and event.key != "ctrl+c")):
             return
         await super().on_event(event)
 
@@ -637,9 +605,26 @@ class CodexSwapApp(App[LoginRequest]):
             self.push_screen(screen_type())
 
     def quit_app(self, result: LoginRequest | None = None) -> None:
-        """Every exit stops polling first, including the hand-off to sign-in."""
+        """Every exit stops polling first, including the hand-off to sign-in.
+
+        An auto-switch engine still running or stopping hands its pin back before the app exits: the
+        engines stop at once and the wait runs in a worker, so the screen never freezes. A second
+        quit (Ctrl+C) while it waits leaves at once; the process still ends only after the hand-back,
+        whose thread the interpreter joins on the way out.
+        """
         self._stop_polling()
-        self.exit(result)
+        if self._quitting or not self._engines:
+            self.exit(result)
+            return
+        self._quitting = True
+        engines = list(self._engines)
+        for engine in engines:
+            engine.stop()
+        self.run_worker(partial(self._exit_after_handback, engines, result), thread=True, group="handback")
+
+    def _exit_after_handback(self, engines: list[Any], result: LoginRequest | None) -> None:
+        _wait_for(engines)
+        self._call(self.exit, result)
 
     async def action_quit(self) -> None:
         self.quit_app()
@@ -648,6 +633,137 @@ class CodexSwapApp(App[LoginRequest]):
         """Leave so the CLI can run browser sign-in in the plain terminal, then relaunch the dashboard."""
         self.quit_app(LoginRequest(row.ref if row is not None else None))
 
+    # Auto-switch engines (the Auto-switch view's thread worker)
+
+    def adopt_engine(self, engine: Any) -> None:
+        """Keep an engine an Auto-switch view started until it has finished, and while any exists,
+        hand its pin back on SIGHUP and SIGTERM too."""
+        self._engines.append(engine)
+        self._install_signal_handlers()
+
+    def release_engine(self, engine: Any) -> None:
+        """Stop an engine as its view goes away. It stops switching at once; the wait for its hand-back
+        (``stop(wait=True)``) runs in a worker. Idempotent."""
+        engine.stop()
+        if engine in self._releasing or engine not in self._engines:
+            return
+        self._releasing.append(engine)
+        if self.is_running:  # Else the app is closing: run_dashboard waits (stop_engines).
+            self.run_worker(partial(self._await_release, engine), thread=True, group="handback")
+
+    def _await_release(self, engine: Any) -> None:
+        _wait_for([engine])
+        self._call(self._engine_finished, engine)
+
+    def _engine_finished(self, engine: Any) -> None:
+        for registry in (self._releasing, self._engines):
+            if engine in registry:
+                registry.remove(engine)
+        if not self._engines:
+            self._restore_signal_handlers()
+        self.reload()  # The pool may be back in automatic mode.
+
+    def wait_for_handbacks(self) -> None:
+        """From a worker: wait until every engine already stopping has handed its pin back, so a pool
+        write the user asks for next lands after it."""
+        _wait_for(tuple(self._releasing))
+
+    def stop_engines(self) -> None:
+        """Stop every engine and wait for its hand-back, blocking. For after the app has exited (an exit
+        that did not go through quit_app), and for the signal handler."""
+        engines = tuple(self._engines)
+        for engine in engines:
+            engine.stop()
+        _wait_for(engines)
+
+    def _install_signal_handlers(self) -> None:
+        """SIGHUP (the terminal closed) and SIGTERM end the process at once by default, which would
+        leave a live engine's pin in place: codex-multi-auth alone never restores it. Textual 8.2
+        installs handlers only for SIGTSTP and SIGCONT, so these are free. Main thread only."""
+        if self._saved_handlers is not None or threading.current_thread() is not threading.main_thread():
+            return
+        saved: dict[int, Any] = {}
+        for name in TERMINATE_SIGNALS:
+            signum = getattr(signal, name, None)
+            if signum is None:
+                continue
+            try:
+                saved[signum] = signal.signal(signum, self._on_terminate_signal)
+            except (OSError, ValueError):
+                continue
+        self._saved_handlers = saved
+
+    def _restore_signal_handlers(self) -> None:
+        saved, self._saved_handlers = self._saved_handlers, None
+        if not saved or threading.current_thread() is not threading.main_thread():
+            return
+        for signum, handler in saved.items():
+            try:
+                signal.signal(signum, handler if handler is not None else signal.SIG_DFL)
+            except (OSError, ValueError, TypeError):
+                pass
+
+    def _on_terminate_signal(self, signum: int, _frame: object) -> None:
+        """SIGHUP or SIGTERM: stop every engine and wait (bounded) for its hand-back, then exit.
+
+        This runs on the main thread between bytecodes, even while the event loop is stuck (a closed
+        terminal can block the output queue), so the hand-back never depends on the loop: engine
+        events reach the screen by post_message, which only queues. Then the app exits gracefully,
+        which restores a terminal that is still there; a watchdog ends the process if that exit
+        cannot finish.
+        """
+        if self._signalled:
+            return
+        self._signalled = True
+        self.stop_engines()
+
+        def watchdog() -> None:
+            time.sleep(SIGNAL_EXIT_GRACE_S)
+            os._exit(128 + signum)
+
+        threading.Thread(target=watchdog, name="codex-swap-signal-exit", daemon=True).start()
+        loop = self._loop
+        if loop is not None:
+            try:
+                loop.call_soon_threadsafe(self._signal_exit)
+            except RuntimeError:  # The loop has already closed.
+                pass
+
+    def _signal_exit(self) -> None:
+        self._stop_polling()
+        self.exit()
+
+    # Best pick (the Switch screen's b)
+
+    def action_switch_best(self) -> None:
+        """Claude Swap's Best pick: the best strategy's choice (raw headroom, strictly better than the
+        current account, earliest slot on ties), applied as a manual switch with its notice."""
+        if self.busy:
+            return
+        self.busy = True
+        self._touch()
+        self.run_worker(partial(self._apply_best, tuple(self._releasing)), thread=True)
+
+    def _apply_best(self, releasing: tuple[Any, ...]) -> None:
+        _wait_for(releasing)
+        try:
+            target, message = switcher.best_pick(self.backend)
+        except BackendError as error:
+            self._call(self._change_failed, str(error))
+            return
+        except Exception:  # noqa: BLE001 - raw system or upstream details never reach the screen
+            self._call(self._change_failed, CHANGE_FAILED)
+            return
+        if target is None:
+            self._call(self._no_switch, message)
+        else:
+            self._apply_change("switch", target, None, ())
+
+    def _no_switch(self, message: str) -> None:
+        self.busy = False
+        self.notify(message, title="No switch", severity="warning", markup=False)
+        self._touch()
+
     # Worker plumbing: bodies run in threads, callbacks run on the event loop.
 
     def _call(self, callback: Callable[..., Any], *args: Any) -> Any:
@@ -655,6 +771,8 @@ class CodexSwapApp(App[LoginRequest]):
         if not self.is_running:
             return None
         return self.call_from_thread(lambda: callback(*args) if self.is_running else None)
+
+    call_in_app = _call
 
     def reload(self) -> None:
         """Re-read the snapshot in a worker."""
@@ -696,9 +814,12 @@ class CodexSwapApp(App[LoginRequest]):
             return
         self.busy = True
         self._touch()
-        self.run_worker(partial(self._apply_change, action, row, on_done), thread=True)
+        self.run_worker(partial(self._apply_change, action, row, on_done, tuple(self._releasing)), thread=True)
 
-    def _apply_change(self, action: Operation, row: Row | None, on_done: Callable[[], Any] | None) -> None:
+    def _apply_change(self, action: Operation, row: Row | None, on_done: Callable[[], Any] | None,
+                      releasing: tuple[Any, ...]) -> None:
+        # An engine that is still handing its pin back goes first, so this edit is never undone by it.
+        _wait_for(releasing)
         try:
             self.backend.change(action, row.ref if row is not None else None)
         except BackendError as error:  # Written for users.
@@ -769,7 +890,8 @@ class CodexSwapApp(App[LoginRequest]):
         self.choose_theme(THEMES[(THEMES.index(self.theme_choice) + 1) % len(THEMES)])
 
     # Polling: every TICK_SECONDS, the snapshot plus the usage store while the dashboard, Switch or Watch
-    # is shown, the snapshot alone while the Auto-switch view is; nothing once the app quits.
+    # is shown; the snapshot plus the store without any fetch while the Auto-switch view is (its engine
+    # is the only fetcher, Claude Swap's store-only lane); nothing once the app quits.
 
     def set_polling(self, mode: Polling | None) -> None:
         """Called as each screen becomes current; the same mode keeps the running cycle."""
@@ -803,16 +925,20 @@ class CodexSwapApp(App[LoginRequest]):
             self._observe(force=True)
 
     def _observe(self, force: bool = False) -> None:
-        """One tick: a usage pass when none is running, else (and on the Auto-switch view) a
+        """One tick: a usage pass (store-only on the Auto-switch view) when none is running, else a
         snapshot-only read, so other processes' changes still show while a slow pass runs."""
         cancel = self._cancel
         if cancel is None:
             return
-        if self._poll_mode == "usage" and not self._querying:
+        if not self._querying:
             # One pass at a time, so usage requests never exceed the backend's own concurrency.
-            force, self._force_next = force or self._force_next, False
+            store_only = self._poll_mode == "store"
+            if store_only:
+                force = False
+            else:
+                force, self._force_next = force or self._force_next, False
             self._querying = True
-            self.run_worker(partial(self._poll, cancel, force), thread=True)
+            self.run_worker(partial(self._poll, cancel, force, store_only), thread=True)
             return
         if force:
             self._force_next = True  # The refresh key while a pass runs: the next pass forces.
@@ -830,11 +956,12 @@ class CodexSwapApp(App[LoginRequest]):
         if cancel is self._cancel:
             self._reading = False
 
-    def _poll(self, cancel: threading.Event, force: bool) -> None:
+    def _poll(self, cancel: threading.Event, force: bool, store_only: bool = False) -> None:
         try:
             self._read_snapshot()
             if not cancel.is_set():
-                found = self.backend.usage(cancel, force=force, on_fetch=partial(self._call, self._set_checking, cancel))
+                found = self.backend.usage(cancel, force=force, store_only=store_only,
+                                           on_fetch=partial(self._call, self._set_checking, cancel))
                 if not cancel.is_set():
                     self._call(self._merge_quotas, cancel, found)
         except Exception:

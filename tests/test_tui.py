@@ -15,9 +15,13 @@ from rich.text import Text
 from textual.pilot import Pilot
 from textual.widgets import ListView, Static
 
+from autoswitch_fixtures import STARTED, stop_all_engines
+from codex_swap.autoswitch import AutoSwitchEngine, AutoSwitchEvent
+from codex_swap.autoswitch_pool import PoolSource
 from codex_swap.backend import BackendError, LoginRequest, Snapshot, Theme
 from codex_swap.format import clock_text
 from codex_swap.model import AccountRef, Operation, Quota, Row, Window, key
+from codex_swap.settings import AutoSwitchSettings
 from codex_swap.tui import CodexSwapApp
 from codex_swap.tui.app import ROOT_MENU, UNREADABLE, USAGE_FAILED
 from codex_swap.tui.widgets import AccountItem, AccountList, MenuItem
@@ -39,17 +43,34 @@ class FixtureBackend:
         self.actions: list[tuple[str, object]] = []
         self.cancels: list[threading.Event] = []  # One per usage pass.
         self.forced: list[bool] = []
+        self.store_only: list[bool] = []  # Per usage pass: whether it was a store-only read.
+        self.decided: list[list[Row]] = []
         self.snapshot_reads = 0
 
     def snapshot(self) -> Snapshot:
         self.snapshot_reads += 1
         return self.state
 
-    def usage(self, cancel: threading.Event, *, force: bool = False,
-              on_fetch: Callable[[], None] | None = None) -> dict[str, Quota]:
+    def usage(self, cancel: threading.Event, *, force: bool = False, on_fetch: Callable[[], None] | None = None,
+              store_only: bool = False) -> dict[str, Quota]:
         self.cancels.append(cancel)
         self.forced.append(force)
+        self.store_only.append(store_only)
         return dict(self.live)
+
+    def fetching_passes(self) -> int:
+        """Usage passes that could have fetched (not store-only reads)."""
+        return self.store_only.count(False)
+
+    def switch_decisions(self, items: list[Row]) -> dict[str, Quota | str | None]:
+        self.decided.append(items)
+        return {key(row.ref): self.live.get(key(row.ref)) for row in items}
+
+    def auto_engine(self, on_event: Callable[[AutoSwitchEvent], None]) -> AutoSwitchEngine:
+        """A real dry-run engine over the test's empty fixture pool (no account, so no request)."""
+        engine = AutoSwitchEngine(PoolSource(), AutoSwitchSettings(), on_event, dry_run=True)
+        STARTED.append(engine)
+        return engine
 
     def change(self, action: Operation, target: AccountRef | None) -> None:
         self.actions.append((action, target))
@@ -62,6 +83,12 @@ class FixtureBackend:
 
     def set_theme(self, theme: Theme) -> None:
         self.actions.append(("theme", theme))
+
+
+@pytest.fixture(autouse=True)
+def no_engine_outlives_its_test() -> object:
+    yield
+    stop_all_engines()
 
 
 def screen(app: CodexSwapApp) -> str:
@@ -108,7 +135,8 @@ async def settle(pilot: Pilot) -> None:
     previous = None
     for _ in range(50):
         await pilot.pause()
-        running = [worker for worker in pilot.app.workers if not worker.is_finished]
+        # An Auto-switch view's engine runs until the view goes away.
+        running = [worker for worker in pilot.app.workers if not worker.is_finished and worker.group != "engine"]
         if running:
             await pilot.app.workers.wait_for_complete(running)
             continue
@@ -203,12 +231,21 @@ async def test_theme_submenu_marks_the_saved_choice_and_moving_does_not_preview(
 async def test_automatic_mode_clears_a_pin() -> None:
     backend = FixtureBackend()
     async with dashboard(backend, "auto") as (app, pilot):
-        assert highlighted(app) == "Use automatic selection"
-        assert "PINNED" in screen(app)
-        await press(pilot, "enter")
+        assert re.search(r"^\s*PINNED   selected #1 · last routed — · 2 accounts\s*$", screen(app), re.M)
+        assert re.search(r"\ba Automatic\b", screen(app))
+        await press(pilot, "a")
         assert backend.actions == [("auto", None)]
         assert ("Automatic selection is on.", "information") in toasts(app)
         assert app.view == "auto"
+        # In automatic mode `a` is hidden and does nothing.
+        backend.state = replace(STATE, mode="automatic")
+        app.reload()
+        await settle(pilot)
+        assert not re.search(r"\ba Automatic\b", screen(app))
+        await press(pilot, "a")
+        app.screen.action_automatic()  # type: ignore[attr-defined]
+        await settle(pilot)
+        assert backend.actions == [("auto", None)]
 
 
 async def test_watch_opens_in_monitor_mode_and_labels_missing_quota() -> None:
@@ -422,20 +459,21 @@ async def test_system_follows_the_detected_background_and_falls_back_to_dark() -
             assert app.current_theme.background == ("#faf7f2" if expected.endswith("light") else "#141414")
 
 
-async def test_auto_view_shows_the_reason_and_entries_that_cannot_route() -> None:
-    rows = [ROWS[0], replace(ROWS[1], health="Needs sign-in")]
+async def test_auto_view_shows_the_mode_the_reason_and_only_routable_candidates() -> None:
+    rows = [ROWS[0], replace(ROWS[1], health="Needs sign-in", routable=False),
+            Row(ref=AccountRef("record-2", "Team"), slot=3, email="other@example.test", workspace="Team",
+                health="Ready", enabled=True)]
     backend = FixtureBackend(Snapshot(accounts=rows, selected=ROWS[0], last_routed=ROWS[0], mode="automatic",
                                       reason="Routing to the account with the most quota left."))
     async with dashboard(backend, "auto") as (app, pilot):
         text = screen(app)
-        assert "AUTOMATIC   selected #1 · last routed #1 · 2 accounts" in text
+        assert re.search(r"^\s*AUTOMATIC   selected #1 · last routed #1 · 3 accounts\s*$", text, re.M)
         assert "● active   ↳ last routed" in text
-        assert "Routing to the account with the most quota left." in text
-        waiting = app.screen.query_one("#waiting", Static).content
-        assert isinstance(waiting, Text)
-        assert waiting.plain == "not ready\n 2  same@example.test  [Business]   re-login needed"
-        assert highlighted(app) == "Automatic selection is on"
-        await press(pilot, "enter")
+        assert re.search(r"^\s*Routing to the account with the most quota left\.\s*$", text, re.M)
+        candidates = app.screen.query_one("#candidates", Static).content
+        assert isinstance(candidates, Text)
+        assert candidates.plain == "Next best\n   3  other@example.test  [Team]  usage unknown"
+        await press(pilot, "enter", "a")
         assert backend.actions == []
 
 
@@ -469,7 +507,8 @@ async def test_watch_shows_checking_while_usage_loads_and_one_notice_when_it_fai
     backend = FixtureBackend()
     release = threading.Event()
 
-    def usage(cancel: threading.Event, *, force: bool = False, on_fetch: Callable[[], None] | None = None) -> dict:
+    def usage(cancel: threading.Event, *, force: bool = False, on_fetch: Callable[[], None] | None = None,
+              store_only: bool = False) -> dict:
         assert on_fetch is not None
         on_fetch()  # The store won a claim: a request is going out.
         release.wait(5)
@@ -495,7 +534,8 @@ async def test_watch_says_checking_only_when_a_request_goes_out() -> None:
     release = threading.Event()
     passes: list[int] = []
 
-    def usage(cancel: threading.Event, *, force: bool = False, on_fetch: Callable[[], None] | None = None) -> dict:
+    def usage(cancel: threading.Event, *, force: bool = False, on_fetch: Callable[[], None] | None = None,
+              store_only: bool = False) -> dict:
         passes.append(1)
         release.wait(5)  # A slow pass that only reads the store: on_fetch is never called.
         return {}
@@ -515,7 +555,8 @@ async def test_live_usage_is_cancelled_by_the_auto_view_by_quitting_and_before_s
     backend = FixtureBackend()
     returned = threading.Event()
 
-    def usage(cancel: threading.Event, *, force: bool = False, on_fetch: Callable[[], None] | None = None) -> dict:
+    def usage(cancel: threading.Event, *, force: bool = False, on_fetch: Callable[[], None] | None = None,
+              store_only: bool = False) -> dict:
         backend.cancels.append(cancel)
         cancel.wait(5)
         returned.set()
@@ -540,6 +581,54 @@ async def test_live_usage_is_cancelled_by_the_auto_view_by_quitting_and_before_s
     assert app.return_value == (LoginRequest(None) if leave == "sign-in" else None)
 
 
+async def test_best_pick_uses_raw_headroom_needs_strictly_more_and_takes_the_earliest_slot_on_ties() -> None:
+    now = time.time() * 1000
+
+    def used(five: float, weekly: float = 0.0) -> Quota:
+        return Quota(observed_at=now, five_hour=Window(five), weekly=Window(weekly))
+
+    def row(slot: int, workspace: str, **fields: object) -> Row:
+        return Row(ref=AccountRef(f"record-{slot}", workspace), slot=slot, email="same@example.test",
+                   workspace=workspace, health=fields.pop("health", "Ready"), enabled=True, **fields)  # type: ignore[arg-type]
+
+    # Raw headroom is 100 minus the fuller window, whatever the lines: #2 50 (over its own 45% line),
+    # #3 30 (a 5h-only rule would rank it first at 90), #4 50 (ties #2: the earlier slot wins), and #5
+    # (0% used) cannot be pinned. The current account has 20.
+    rows = [ROWS[0], row(2, "Business", threshold=45.0), row(3, "Team"), row(4, "Spare"),
+            row(5, "Lab", health="Needs sign-in", routable=False)]
+    live = {key(rows[0].ref): used(80), key(rows[1].ref): used(50), key(rows[2].ref): used(10, 70),
+            key(rows[3].ref): used(50, 10), key(rows[4].ref): used(0)}
+    backend = FixtureBackend(replace(STATE, accounts=rows), live=live)
+    async with dashboard(backend, "switch") as (app, pilot):
+        assert re.search(r"^\s*⏎ Switch\s+b Best pick\s+esc Back\s+\^t Theme\s*$", screen(app), re.M)
+        await press(pilot, "b")
+        assert backend.actions == [("switch", rows[1].ref)]
+        assert ("Pinned #2 same@example.test · Business.", "information") in toasts(app)
+        assert app.view == "switch"  # Best pick stays on the list, as in Claude Swap.
+        backend.live[key(rows[0].ref)] = used(50)  # Now nobody has strictly more than the current 50.
+        await press(pilot, "b")
+        assert backend.actions == [("switch", rows[1].ref)]
+        assert ("Already on the account with the most remaining quota (Account-1).", "warning") in toasts(app)
+
+
+async def test_best_pick_reports_why_it_stays_and_failures_like_a_switch() -> None:
+    backend = FixtureBackend(replace(STATE, accounts=[ROWS[0]]))
+    async with dashboard(backend, "switch") as (app, pilot):
+        await press(pilot, "b")
+        assert ("Only one account is managed. Add more accounts to switch between.", "warning") in toasts(app)
+        backend.state = STATE  # Two accounts, no readings.
+        await press(pilot, "b")
+        assert ("Current account usage is unavailable — staying on Account-1.", "warning") in toasts(app)
+
+        def broken(items: list[Row]) -> dict:
+            raise BackendError("Saved account storage could not be validated.")
+
+        backend.switch_decisions = broken  # type: ignore[method-assign]
+        await press(pilot, "b")
+        assert ("Saved account storage could not be validated.", "error") in toasts(app)
+        assert backend.actions == [] and not app.busy
+
+
 async def test_the_switch_list_scrolls_to_the_cursor_and_redraws_on_resize() -> None:
     rows = [replace(ROWS[0], ref=AccountRef(f"record-{i}", "Personal"), slot=i + 1) for i in range(12)]
     async with dashboard(FixtureBackend(replace(STATE, accounts=rows)), "switch", size=(100, 12)) as (app, pilot):
@@ -551,22 +640,25 @@ async def test_the_switch_list_scrolls_to_the_cursor_and_redraws_on_resize() -> 
         assert slots(app) == [str(slot) for slot in range(1, 13)]
 
 
-async def test_live_usage_polls_on_dashboard_switch_and_watch_and_auto_reads_only_the_snapshot(
+async def test_live_usage_polls_on_dashboard_switch_and_watch_and_auto_reads_only_the_store(
         monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("codex_swap.tui.app.TICK_SECONDS", 0.05)
     backend = FixtureBackend()
     async with dashboard(backend) as (app, pilot):
-        for keys, view in (((), "home"), (("s",), "switch"), (("escape", "w"), "watch"), (("escape", "g"), "auto")):
+        for keys, view in (((), "home"), (("s",), "switch"), (("escape", "w"), "watch"), (("escape", "g"), "auto"),
+                           (("escape",), "home")):
             await press(pilot, *keys)
             assert app.view == view
-            reads, checks = backend.snapshot_reads, len(backend.cancels)
+            reads, passes, fetching = backend.snapshot_reads, len(backend.cancels), backend.fetching_passes()
             await pilot.pause(0.4)
             await settle(pilot)
-            assert backend.snapshot_reads >= reads + 3
-            if view == "auto":
-                assert len(backend.cancels) == checks
+            assert backend.snapshot_reads >= reads + 3 and len(backend.cancels) >= passes + 3
+            if view == "auto":  # The engine is the only fetcher: every tick reads the store only.
+                assert backend.fetching_passes() == fetching
             else:
-                assert len(backend.cancels) >= checks + 3
+                assert backend.fetching_passes() >= fetching + 3
+    # A read already under way when the app quit may still finish; nothing starts afterwards.
+    await asyncio.sleep(0.3)
     reads, checks = backend.snapshot_reads, len(backend.cancels)
     await asyncio.sleep(0.3)
     assert (backend.snapshot_reads, len(backend.cancels)) == (reads, checks)
@@ -598,7 +690,8 @@ async def test_the_refresh_key_during_a_pass_forces_the_next_one() -> None:
     release = threading.Event()
     calls: list[bool] = []
 
-    def usage(cancel: threading.Event, *, force: bool = False, on_fetch: Callable[[], None] | None = None) -> dict:
+    def usage(cancel: threading.Event, *, force: bool = False, on_fetch: Callable[[], None] | None = None,
+              store_only: bool = False) -> dict:
         calls.append(force)
         if len(calls) == 1:
             release.wait(5)
@@ -623,7 +716,8 @@ async def test_the_snapshot_keeps_refreshing_while_a_slow_pass_runs(monkeypatch:
     backend = FixtureBackend()
     release = threading.Event()
 
-    def usage(cancel: threading.Event, *, force: bool = False, on_fetch: Callable[[], None] | None = None) -> dict:
+    def usage(cancel: threading.Event, *, force: bool = False, on_fetch: Callable[[], None] | None = None,
+              store_only: bool = False) -> dict:
         backend.cancels.append(cancel)
         release.wait(5)
         return {}
@@ -734,8 +828,8 @@ async def test_screens_opened_from_the_command_line_sit_over_the_dashboard(view:
     backend = FixtureBackend()
     async with dashboard(backend, view) as (app, pilot):
         assert app.view == view and len(app.screen_stack) == 2
-        # Auto-switch view reads only the snapshot, even for the dashboard underneath it.
-        assert len(backend.cancels) == (0 if view == "auto" else 1)
+        # Auto-switch view reads only the store, even for the dashboard underneath it.
+        assert backend.fetching_passes() == (0 if view == "auto" else 1)
         await press(pilot, "escape")
         assert app.is_running and (app.view, highlighted(app)) == ("home", "Switch account…")
 
