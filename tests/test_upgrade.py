@@ -596,3 +596,41 @@ def test_upgrade_leaves_the_pool_and_codex_swaps_files_alone(capfd, install: Ins
     assert checks == [1], "the dead-loop check still runs first"
     assert Path(paths.pool_path()).read_bytes() == before
     assert not data_paths.data_root().exists()
+
+
+# How to install again with an extra, the way this copy was installed (the menu bar's hints)
+
+GIT = "https://example.test/codex-swap.git"
+
+
+def git_origin(revision: str | None = None) -> dict:
+    vcs: dict[str, Any] = {"vcs": "git", "commit_id": "a" * 40}
+    if revision:
+        vcs["requested_revision"] = revision
+    return {"url": GIT, "vcs_info": vcs}
+
+
+CHECKOUT = {"url": "file:///work/codex-swap", "dir_info": {}}
+
+
+@pytest.mark.parametrize(("method", "origin", "expected"), [
+    ("uv", git_origin(), (f"uv tool install --force --reinstall 'codex-swap-tui[menubar] @ git+{GIT}'", False)),
+    ("uv", git_origin("v0.2.0"),
+     (f"uv tool install --force --reinstall 'codex-swap-tui[menubar] @ git+{GIT}@v0.2.0'", False)),
+    ("pipx", git_origin(), (f"pipx install --force 'codex-swap-tui[menubar] @ git+{GIT}'", False)),
+    ("uv", {}, ("uv tool install --force --reinstall 'codex-swap-tui[menubar]'", False)),
+    ("pipx", {}, ("pipx install --force 'codex-swap-tui[menubar]'", False)),
+    ("uv", CHECKOUT, ("uv tool install --force --reinstall '.[menubar]'", True)),
+    ("pipx", CHECKOUT, ("pipx install --force '.[menubar]'", True)),
+    (None, {}, ("pip install '.[menubar]'", True)),
+], ids=["uv-git", "uv-git-revision", "pipx-git", "uv-index", "pipx-index", "uv-checkout", "pipx-checkout", "unknown"])
+def test_the_install_command_follows_where_this_copy_came_from(method: str | None, origin: dict,
+                                                               expected: tuple[str, bool]) -> None:
+    assert upgrade.install_command("[menubar]", method=method, origin=origin) == expected
+
+
+def test_the_install_command_reads_this_installs_direct_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(upgrade, "_direct_url", lambda: git_origin())
+    monkeypatch.setattr(upgrade, "_detect_install_method", lambda: "uv")
+    assert upgrade.install_command("[menubar]", options="--managed-python") == (
+        f"uv tool install --managed-python --force --reinstall 'codex-swap-tui[menubar] @ git+{GIT}'", False)

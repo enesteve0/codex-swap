@@ -1094,11 +1094,34 @@ def _inside(path: str | os.PathLike[str], root: str) -> bool:
     return resolved == root or resolved.startswith(root.rstrip(os.sep) + os.sep)
 
 
+def _engine_purge_cannot_stop() -> int | None:
+    """The pid of a live auto-switch engine that purge would strand, or None.
+
+    Codex: purge deletes the engine's ownership record, and an engine whose record is gone no longer
+    hands its pin back when it stops. The launchd menu bar is the one purge stops itself (the CLI
+    boots it out and waits for its hand-back before the delete), so only a live engine with another
+    pid refuses: a `coswap auto` loop, the dashboard's live Auto-switch view, or a menu bar run with
+    --foreground. launchd is asked only when an engine is live."""
+    from .autoswitch import engine_status
+    status = engine_status()
+    if not status.running:
+        return None
+    if sys.platform == "darwin":
+        from . import launch_agent
+        try:
+            if launch_agent.service_pid() == status.pid:
+                return None
+        except BackendError:
+            pass
+    return status.pid
+
+
 def purge(assume_yes: bool = False, *, close_log: Callable[[], None] | None = None,
           before_delete: Callable[[], None] | None = None) -> bool:
     """Remove Codex Swap's own data (the data root and the old preferences file), never the shared
-    account pool or anything under the Codex home. Refused inside a `coswap run` session shell and
-    while any `coswap run` session is live. ``mappings.json`` goes with the data root. Returns whether
+    account pool or anything under the Codex home. Refused inside a `coswap run` session shell, while
+    any `coswap run` session is live, and while a live auto-switch engine other than the launchd menu
+    bar runs (Codex). ``mappings.json`` goes with the data root. Returns whether
     the purge went ahead (False when the user cancelled). ``before_delete`` runs once the purge is
     confirmed, before anything is deleted: the CLI removes the menu bar there, so a live menu bar
     engine hands its pin back while its record still exists."""
@@ -1116,6 +1139,11 @@ def purge(assume_yes: bool = False, *, close_log: Callable[[], None] | None = No
     if live:
         pids = ", ".join(str(session.get("pid")) for session in live)
         raise BackendError(f"Live coswap run session(s) found (PID {pids}). Exit them first, then retry purge.")
+    engine_pid = _engine_purge_cannot_stop()
+    if engine_pid is not None:
+        raise BackendError(f"A live auto-switch engine is running (PID {engine_pid}): a `coswap auto` loop, the "
+                           "dashboard's Auto-switch view or `coswap menubar --foreground`. Stop it first (it returns "
+                           "its pin when it stops), then retry purge.")
     legacy = settings.legacy_preferences_path()
 
     warning("This will remove ALL codex-swap data from your system:")

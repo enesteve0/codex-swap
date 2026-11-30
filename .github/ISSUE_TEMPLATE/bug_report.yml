@@ -1,0 +1,52 @@
+name: Bug report
+description: Something in Codex Swap does not work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: >
+        Never paste tokens, Codex's `auth.json`, the account pool file, an export file or a log with
+        account details. Replace emails with placeholders. Security problems go to the Security tab
+        (Report a vulnerability), not here.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. coswap ...
+        2. ...
+  - type: input
+    id: version
+    attributes:
+      label: coswap --version
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options: [macOS, Linux, Windows]
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: Installed with
+      options: [uv tool (from GitHub), uv tool (from a checkout), pipx, other]
+  - type: input
+    id: codex
+    attributes:
+      label: codex --version
+  - type: textarea
+    id: output
+    attributes:
+      label: Output or error
+      description: The command's output. Run it with --debug for details; remove emails first.
+      render: text

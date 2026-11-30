@@ -12,8 +12,9 @@ The product is a reusable terminal application for macOS, Linux, and Windows.
 Codex remains the agent. Codex Swap supplies account selection, quota display,
 and a managed launch path. It is written in Python and shares the codex-multi-auth
 account pool, so an existing pool and router keep working alongside it. The
-commands are `codex-swap` and the short alias `coswap`; `coswap upgrade`
-rebuilds them from their checkout, and there is no update check. An optional
+commands are `codex-swap` and the short alias `coswap`, installed from GitHub
+(or a checkout); `coswap upgrade` upgrades them with the tool that installed
+them, and there is no update check. An optional
 macOS menu bar app (`coswap menubar`, Claude Swap's) shows each account's usage
 and switches, adds, disables and removes accounts from the menu bar, with the
 same auto-switch engine when it is turned on; launchd keeps it running. A web

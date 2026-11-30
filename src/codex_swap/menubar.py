@@ -661,8 +661,8 @@ def framework_build_warning(framework: str | None = None, install_method: str | 
     in the service log on every restart.
 
     Nothing here can fix the incompatibility. The point is that it fails silently, with a healthy
-    process and empty logs, so it is worth one line. The remedies reinstall from the codex-swap
-    checkout, as Codex Swap is installed.
+    process and empty logs, so it is worth one line. The remedies reinstall the way this copy was
+    installed: from GitHub, a package index or the codex-swap checkout (``upgrade.install_command``).
     """
     fw = getattr(sys, "_framework", "") if framework is None else framework
     if not fw:
@@ -677,12 +677,15 @@ def framework_build_warning(framework: str | None = None, install_method: str | 
 
         install_method = _detect_install_method()
 
+    from .upgrade import install_command
     if install_method == "uv":
-        remedy = "  From your codex-swap checkout: uv tool install --managed-python --force --reinstall '.[menubar]'"
+        command, from_checkout = install_command("[menubar]", method="uv", options="--managed-python")
+        remedy = f"  From your codex-swap checkout: {command}" if from_checkout else f"  {command}"
     elif install_method == "pipx":
-        remedy = ("  Reinstall against a non-framework interpreter, e.g. one from `uv python install 3.13`, "
-                  "from your codex-swap checkout:\n"
-                  "  pipx install --force --python <that python> '.[menubar]'")
+        command, from_checkout = install_command("[menubar]", method="pipx", options="--python <that python>")
+        where = ", from your codex-swap checkout" if from_checkout else ""
+        remedy = ("  Reinstall against a non-framework interpreter, e.g. one from `uv python install 3.13`"
+                  f"{where}:\n  {command}")
     else:
         remedy = "  Reinstall against a non-framework interpreter (uv-managed ones are; Homebrew and python.org are not)."
 
@@ -691,17 +694,13 @@ def framework_build_warning(framework: str | None = None, install_method: str | 
 
 
 def missing_extra_message() -> str:
-    """What to install when rumps is missing, for this install method (the CLI says it before
-    launchd is asked anything; ``run()`` says it when the import fails anyway)."""
-    from .upgrade import _detect_install_method
-    method = _detect_install_method()
-    if method == "uv":
-        remedy = "uv tool install --force --reinstall '.[menubar]'"
-    elif method == "pipx":
-        remedy = "pipx install --force '.[menubar]'"
-    else:
-        remedy = "pip install '.[menubar]'"
-    return f"The menu bar needs the 'menubar' extra. Install it from your codex-swap checkout with: {remedy}"
+    """What to install when rumps is missing, for the way this copy was installed: from GitHub, a
+    package index, or a checkout (the CLI says it before launchd is asked anything; ``run()`` says
+    it when the import fails anyway)."""
+    from .upgrade import install_command
+    command, from_checkout = install_command("[menubar]")
+    where = "from your codex-swap checkout " if from_checkout else ""
+    return f"The menu bar needs the 'menubar' extra. Install it {where}with: {command}"
 
 
 def prepare_process(data_dir: Path, *, applications: Path | None = None, current: Path | None = None,

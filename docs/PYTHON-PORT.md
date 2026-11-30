@@ -294,11 +294,15 @@ the release wait for one real `coswap run` turn, which needs Codex's own login t
 - Switch CI to Python.
 - Ship a private GitHub release (PyPI is a separate decision).
 
-## Claude Swap parity (in progress)
+## Claude Swap parity
 
-Codex Swap is being brought to Claude Swap 1.2.0's behaviour phase by phase,
-using the closest Codex equivalent where Claude Swap relies on Claude-only
-internals.
+Codex Swap was brought to Claude Swap 1.2.0's behaviour phase by phase (P1 to
+P8, all merged), using the closest Codex equivalent where Claude Swap relies on
+Claude-only internals. Claude Swap installs from PyPI; Codex Swap installs from
+GitHub (or a checkout), so every hint that names an install command (the menu
+bar's missing extra, the framework-build warning) prints it for the way the
+running copy was installed (`upgrade.install_command`, from its
+`direct_url.json`).
 
 ### P1 status (2026-11-29): foundation
 
@@ -519,6 +523,16 @@ Deliberate differences from Claude Swap:
   store's dead-token strikes.
 - Refreshes run one after another before the pass's requests. Claude Swap's
   run inside its parallel fetches.
+
+Not ported (P3c, decided 2026-11-30): codex-multi-auth's RefreshGuardian, the
+background loop that keeps every account's token fresh. A port was built and
+tested but not merged, because codex-multi-auth starts the guardian only from
+its plugin entry (`index.js`), never from `runtime-rotation-proxy.js`, the
+router `proxy/server.py` ports. Running it in Codex Swap's router would make
+that router diverge from upstream's CLI router, and it would not help a setup
+that routes through codex-multi-auth's own CLI. The live engine's refresh of
+expired candidates (above) covers the case that mattered: a pin that keeps
+routers off other accounts while their tokens expire.
 
 ### P3b status (2026-11-30): the Auto screen and Best pick
 
@@ -1151,11 +1165,11 @@ Deliberate differences from Claude Swap:
   "the previous instance was still shutting down". The wait ends as soon as
   the job is gone.
 
-Known gap: `purge` stops only the launchd menu bar. A live `coswap auto`
-loop, the dashboard's live Auto-switch view or a `menubar --foreground` keeps
-running while purge deletes its ownership record, so it no longer hands its
-pin back when it stops (`coswap auto on` returns to automatic selection).
-Stop those before a purge. This predates P8b for the first two.
+- `purge` refuses, before its prompt, while a live auto-switch engine other
+  than the launchd menu bar runs (a `coswap auto` loop, the dashboard's live
+  Auto-switch view, a `menubar --foreground`): deleting its ownership record
+  would leave it unable to hand its pin back. Claude Swap has no pins and no
+  such refusal. launchd is asked only when an engine is live.
 
 Not ported, with the reason (also in "Not applicable to Codex"): the spend
 row, the per-model windows and "Show model limits in title"

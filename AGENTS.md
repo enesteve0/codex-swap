@@ -19,8 +19,8 @@ history. Scheduled warmups are managed separately.
   SIGTERM, SIGHUP and SIGINT (`terminate`, reached through `TerminationWatch`'s
   wakeup-fd thread, never the main thread), any end of the app through Cocoa
   (rumps' `before_quit`), an engine thread that ends on its own, and `purge`
-  (which boots the launchd menu bar out before it deletes the data root; it
-  stops no other live engine, a known gap); every pool write the menu makes
+  (which boots the launchd menu bar out before it deletes the data root, and
+  refuses while any other live engine runs); every pool write the menu makes
   waits for a pending hand-back first.
   Never run any of them live against a real pool.
 - Write the pool only through `codex_swap.pool.store.transaction`. Match
