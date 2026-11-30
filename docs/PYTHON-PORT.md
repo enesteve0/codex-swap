@@ -489,9 +489,35 @@ Deliberate differences from Claude Swap:
   a restarted `coswap auto` begins in automatic mode. Taking over a dead
   owner's "before" applies to an engine that finds one later (the dashboard's
   and the menu bar's).
-- A candidate whose saved access token has expired reads as `token-expired` and
-  is not a target until a router refreshes it: Codex Swap never refreshes a
-  token to read usage (P1).
+
+### P3d status (2026-11-30): expired candidates are refreshed
+
+Claude Swap's collection refreshes an expired inactive account's token before
+reading its usage, and defers the active account's refresh to the CLI that
+owns it. The live engine now does the same (`AutoSwitchEngine._refresh_expired`,
+`PoolSource.refresh_expired`). A candidate whose token expired while the
+engine's pin kept every router on another account is refreshed through the
+shared lease and read in the same pass, so it stays a target. The active
+account keeps the idle-hold, and the router refreshes it when it uses it.
+The refresh is claim-gated, as in Claude Swap's fetch path. A failure is
+recorded as the read's failure, so its backoff keeps a failing account from
+taking every tick's poll.
+
+Deliberate differences from Claude Swap:
+- Only a live engine tick that may write the pool refreshes (live, and no
+  other live loop owns the pins). Claude Swap's every collection refreshes,
+  `list`, `status` and the dashboard included. In Codex Swap, quota watching
+  stays read-only, and a dry run or a `--once` run under a live loop leaves an
+  expired candidate as `token-expired`.
+- Only the accounts a tick is about to fetch are refreshed. An expired
+  candidate outside that set, or one whose claim or refresh failed, reads as
+  `token-expired` for the tick. Claude Swap would serve its stored reading.
+- A failed refresh is recorded as `invalid_grant`, `lease-busy` (Claude Swap's
+  `consume-busy`) or `refresh-failed`. An invalidated login is quarantined by
+  the engine and marked in the pool by the shared protocol, not by the usage
+  store's dead-token strikes.
+- Refreshes run one after another before the pass's requests. Claude Swap's
+  run inside its parallel fetches.
 
 ### P3b status (2026-11-30): the Auto screen and Best pick
 
@@ -548,7 +574,8 @@ These Claude Swap features depend on Claude-only internals and are left out:
 - `run`'s history and MCP sharing and `run.shareHistory` (Codex sessions
   already share one `CODEX_HOME`);
 - the usage store's dead refresh-token quarantine and refused-credential
-  stamps (Codex Swap never refreshes a token to read usage), and the
+  stamps (the store never refreshes a token: only a live auto-switch engine
+  does, before asking it, and it quarantines a dead login itself), and the
   organization-policy 403 classification;
 - `add-token` and its `--email`, `unclaimed`, `list --token-status`, the
   `--model` filter of `switch --strategy`, and the login-expiry row under

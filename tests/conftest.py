@@ -6,7 +6,9 @@ config directory, resolved before any test can change the environment. Every tes
 with HOME, CODEX_HOME, CODEX_MULTI_AUTH_DIR, XDG_CONFIG_HOME and XDG_DATA_HOME pointed at a
 fresh temporary home, and leaves no log handler behind. A usage request to anything but a loopback
 fake fails the test: `list`, `status` and the switch strategies fetch through the usage store now,
-and a fixture token with real-looking claims must never reach chatgpt.com.
+and a fixture token with real-looking claims must never reach chatgpt.com. So does a token refresh
+sent anywhere but a loopback fake: a live auto-switch engine refreshes expired candidates, and a
+fixture refresh token must never reach auth.openai.com.
 """
 from __future__ import annotations
 
@@ -114,3 +116,22 @@ def no_real_usage_requests(monkeypatch: pytest.MonkeyPatch) -> object:
     monkeypatch.setattr(usage, "fetch_usage", guarded)
     yield
     assert not refused, f"unstubbed usage request(s) to {sorted(set(refused))}"
+
+
+@pytest.fixture(autouse=True)
+def no_real_token_requests(monkeypatch: pytest.MonkeyPatch) -> object:
+    """Refuse (and fail the test on) a token refresh sent anywhere but a loopback fake."""
+    from codex_swap.auth import refresh
+    real = refresh._post_refresh
+    refused: list[str] = []
+
+    def guarded(refresh_token: str, auth_base: str, timeout: float) -> object:
+        host = urllib.parse.urlsplit(auth_base).hostname or ""
+        if host not in ("127.0.0.1", "localhost", "::1"):
+            refused.append(host)
+            raise AssertionError(f"test tried a real token refresh at {host}")
+        return real(refresh_token, auth_base, timeout)
+
+    monkeypatch.setattr(refresh, "_post_refresh", guarded)
+    yield
+    assert not refused, f"unstubbed token refresh(es) at {sorted(set(refused))}"

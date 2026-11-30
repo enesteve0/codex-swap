@@ -15,7 +15,8 @@ history. Scheduled warmups are managed separately.
   against a real pool.
 - Write the pool only through `codex_swap.pool.store.transaction`. Match
   changes to the saved account and workspace, and keep quota watching
-  read-only. Never advance `affinityGeneration` for a pool reorder
+  read-only; a live auto-switch engine refreshes expired candidates through
+  the shared refresh protocol. Never advance `affinityGeneration` for a pool reorder
   (architecture, "Pool reorders"). Shared files and protocols must stay compatible with
   codex-multi-auth; prove a change against the oracle in `compat/`.
 - Never write Codex's own `auth.json` or copy its login into the pool.

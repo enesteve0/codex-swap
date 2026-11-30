@@ -165,7 +165,9 @@ process's claim expires after 90 seconds.
 
 A pass asks only for accounts whose credential allows a request. A disabled,
 invalidated, expired or missing credential makes no request; it reads as that
-state over the stored reading and is never written. A request is a read-only
+state over the stored reading, and the pass never writes its row. (A live
+auto-switch loop refreshes an expired account first; a failed refresh is
+recorded on that row as a failed read with backoff.) A request is a read-only
 GET of `/wham/usage` with the entry's saved access token, at most three at a
 time, each launched 0.25 seconds after the previous one, with bounded
 timeouts. The response's user and workspace must match before its quota is
@@ -268,6 +270,40 @@ within ten minutes is refreshed through `auth.refresh.ensure_fresh` (the
 shared lease); only an invalidated refresh token quarantines it, and the
 quarantine is released when a new sign-in changes the token. A dry run never
 refreshes, because a refresh writes the pool.
+
+**Expired candidates are refreshed before they are read.** Neither router
+refreshes an account it is not using, and a live loop's pin keeps both on one
+account, so after about ten days every other account's saved token has
+expired. Claude Swap's collection refreshes an expired inactive account before
+reading its usage. The engine does the same, but only in a tick that may write
+the pool: live, with no other live loop owning the pins.
+
+Each phase of a tick's collection first refreshes the expired accounts it is
+about to fetch: the due candidate or held-account pick, the escalation set,
+and the consume-first refetch. `PoolSource.refresh_expired` takes them one at
+a time:
+- It claims the account in the usage store exactly as the read will claim it,
+  so only an account the read would fetch is refreshed. The claim stamps the
+  attempt.
+- It freshens the account through `ensure_fresh` under the shared lease, and
+  puts the new credential in the tick's snapshot, so the read uses it.
+- It settles the claim. After a refresh the claim is released for the read.
+  An invalidated refresh token is recorded as a failed read, and the engine
+  quarantines the account with its event, as at a switch. A held lease or any
+  other failure is recorded as a failed read (`lease-busy`, `refresh-failed`):
+  the account stays `token-expired` this tick, and the usage store's backoff
+  spaces out the retries. A `coswap run` session's account is released
+  untouched.
+
+So a candidate that cannot be refreshed never takes every tick's one poll from
+the others. A dry run, or a `--once` run while a live loop owns the pins,
+refreshes nothing. There the `token-expired` sentinel keeps the candidate out
+of the due rotation, since nothing could read it.
+
+The engine never refreshes the active account. Claude Swap leaves it to the
+CLI that owns it; here the router refreshes it on its next request, and until
+then the engine holds (the idle-hold). `list`, `status`, Watch and the
+dashboard never refresh.
 
 `tests/test_autoswitch_gate.py` checks both ops against codex-multi-auth's
 real router through the staged stale save of the reorder gate. After the

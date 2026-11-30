@@ -15,8 +15,10 @@ Candidates must sit below every one of their lines and beat the active account b
 when the active account is at its limit). Physical questions (exhausted, at its limit, when does
 quota return) read the raw percentages. Before a live switch the target's token is freshened
 (refreshed if it expires within 10 minutes); a target whose refresh token is dead is quarantined
-instead. When the active account's usage is unreadable for ``unhealthy_ticks`` consecutive ticks,
-the engine fails over to any healthy candidate.
+instead. A live tick also refreshes an expired candidate before reading its usage, as Claude Swap's
+collection does; the active account's token is left to the router that uses it (the idle-hold).
+When the active account's usage is unreadable for ``unhealthy_ticks`` consecutive ticks, the engine
+fails over to any healthy candidate.
 
 The Codex equivalents (docs/ARCHITECTURE.md, "The auto-switch engine"):
 
@@ -46,7 +48,7 @@ import random
 import threading
 import time
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -54,7 +56,7 @@ from typing import Any, ClassVar
 
 from . import data_paths, poll_policy, sessions
 from .accounts_meta import AccountPolicy
-from .autoswitch_pool import FRESHEN_BUFFER_MS, PoolSource, Restored, pin_key_of
+from .autoswitch_pool import FRESHEN_BUFFER_MS, USAGE_TOKEN_EXPIRED, PoolSource, Restored, pin_key_of
 from .backend import BackendError
 from .fsutil import atomic_write_json
 from .json_output import SCHEMA_VERSION
@@ -87,10 +89,10 @@ _SYSTEMIC_MESSAGES = {
 }
 _SYSTEMIC_STATUSES = tuple(_SYSTEMIC_MESSAGES)
 
-# The usage store's sentinel for an expired saved access token (usage.request_blocker). On the
+# USAGE_TOKEN_EXPIRED is the usage store's sentinel for an expired saved access token. On the
 # active account it means no router has used the account lately (routers refresh a token when they
-# use it): Claude Swap's idle-hold.
-USAGE_TOKEN_EXPIRED = "token-expired"
+# use it): Claude Swap's idle-hold. A live tick refreshes any other account's expired token before
+# reading its usage, so on a candidate it lasts only while that refresh cannot run or fails.
 
 # Sleep caps around a known quota reset. Recheck at the exhausted-account poll cadence: quota can
 # return before the reported reset, and a long sleep must not suppress the fetch that finds it.
@@ -120,8 +122,9 @@ HORIZON_HEADROOM_RATIO = 2.0
 SPENT_HEADROOM_PCT = 3.0
 
 # Codex: how long one tick may take beyond its sleep before a live owner's heartbeat reads stale
-# (usage requests, a refresh lease wait plus the refresh, lock waits). The heartbeat records the
-# longest gap it may leave: the longest sleep plus this.
+# (usage requests, refreshes of expired candidates and of the target, each a lease wait plus the
+# request, lock waits). The heartbeat records the longest gap it may leave: the longest sleep plus
+# this.
 TICK_BUDGET_S = 600.0
 
 
@@ -831,6 +834,10 @@ class AutoSwitchEngine:
             # Dry-run must not write anything, so recovered quarantines are only released on live ticks.
             state = self._release_recovered_quarantines(state)
         quarantined = set(state.get("quarantine", {}) if isinstance(state.get("quarantine"), dict) else {})
+        # Claude Swap's collection refreshes an expired inactive account before reading its usage.
+        # A refresh writes the pool, so only a tick that may write one does: live, and no other live
+        # loop owns the pins.
+        refreshing = not self._tick_dry and self._live_conflict(state) is None
 
         current = self.source.current_account()
         if current is not None and current != self._health_account:
@@ -847,7 +854,8 @@ class AutoSwitchEngine:
         thresholds = self._resolve_thresholds(settings, policies=policies)
         self._refresh_poll_policy_inputs(thresholds)
         entries, usage, headroom = self._collect_scheduled_usage(
-            current, quarantined, threshold=thresholds[current], weekly_threshold=settings.weekly_threshold)
+            current, quarantined, threshold=thresholds[current], weekly_threshold=settings.weekly_threshold,
+            refresh=refreshing)
         slot = self._slot_label
         self._emit(PollEvent(
             active=active_ref,
@@ -893,16 +901,17 @@ class AutoSwitchEngine:
         else:
             if usage.get(current) == USAGE_TOKEN_EXPIRED:
                 # The saved token expired: no router has used this account lately (they refresh a
-                # token when they use it). Nothing to switch for yet; crawl slowly instead of
-                # burning failover ticks.
+                # token when they use it). The engine leaves it to them, as Claude Swap defers the
+                # active account's refresh to the CLI that owns it. Nothing to switch for yet;
+                # crawl slowly instead of burning failover ticks.
                 now = self.clock()
                 if self._idle_hold_since is None:
                     self._idle_hold_since = now
                 if now - self._idle_hold_since <= IDLE_HOLD_MAX_S:
                     self._unhealthy_ticks = 0
                     self._idle_hold_slow = True
-                    self._emit(NoSwitchEvent(reason="active-idle",
-                                             detail="token expired while no router uses it; refreshed on next use"))
+                    self._emit(NoSwitchEvent(reason="active-idle", detail=(
+                        "token expired while no router uses it; the router refreshes it on next use")))
                     return TickOutcome.NO_ACTION
                 # Held far longer than any idle nap: likely a dead refresh token with an active
                 # user. Fall through to normal unhealthy counting so failover can still happen.
@@ -974,6 +983,9 @@ class AutoSwitchEngine:
             # Two-phase commit: the provisional pick may ride a stale snapshot (consume-first decides
             # below the threshold, outside the escalation band). A switch is imminent, so spend the
             # fetches now and re-decide on fresh data.
+            if refreshing:
+                self._refresh_expired({current, *candidates}, current, quarantined, scheduled=False)
+                candidates = [num for num in candidates if num not in quarantined]
             entries = self.source.usage_entries_by_account({current, *candidates}, cancel=self._stop)
             usage = {num: entry.decision_value() for num, entry in entries.items()}
             headroom = _headroom_by_account(usage)
@@ -1295,8 +1307,9 @@ class AutoSwitchEngine:
 
     # -- adaptive usage scheduling ---------------------------------------------
 
-    def _collect_scheduled_usage(self, current: str, quarantined: set[str] | frozenset[str] = frozenset(), *,
+    def _collect_scheduled_usage(self, current: str, quarantined: set[str] | None = None, *,
                                  threshold: float | None = None, weekly_threshold: float | None = None,
+                                 refresh: bool = False,
                                  ) -> tuple[dict[str, UsageEntry], dict[str, Any], dict[str, float | None]]:
         """Two-phase usage collection with an O(1) baseline.
 
@@ -1305,7 +1318,12 @@ class AutoSwitchEngine:
         ALL candidates before any decision when a switch could be near: one of the active's windows
         within ``ESCALATION_MARGIN_PCT`` of its own line, or its usage unknown (failover must not run
         on stale candidate data). During an idle-hold no candidate is polled.
+
+        With ``refresh`` (a tick that may write the pool) each phase first refreshes the expired
+        accounts it is about to fetch (`_refresh_expired`); one quarantined there joins
+        ``quarantined``, the tick's own set.
         """
+        quarantined = quarantined if quarantined is not None else set()
         now = self.clock()
         candidates = [n for n in self.source.switchable_accounts() if n != current and n not in quarantined]
         pre = self.source.usage_entries_by_account(set(), cancel=self._stop)
@@ -1324,12 +1342,20 @@ class AutoSwitchEngine:
                 or (active_pre.next_poll_at is None and active_pre.age_s >= poll_policy.MIN_INTERVAL_S)):
             plan.add(current)
         if self._idle_hold_since is None:
-            pick = due_candidate(candidates, pre, now)
+            # A refreshing tick reads an expired candidate after refreshing it, so its expiry is no
+            # reason to skip its turn: its plan, backoff and last attempt decide, as in Claude Swap,
+            # whose collection has no expiry sentinel. Otherwise nothing could read it, and the
+            # sentinel keeps it from taking the one slot from the others.
+            due = ({num: replace(entry, sentinel=None) if entry.sentinel == USAGE_TOKEN_EXPIRED else entry
+                    for num, entry in pre.items()} if refresh else pre)
+            pick = due_candidate(candidates, due, now)
             if pick is None:
                 held = [n for n in self.source.held_accounts() if n != current and n not in quarantined]
-                pick = due_candidate(held, pre, now)
+                pick = due_candidate(held, due, now)
             if pick is not None:
                 plan.add(pick)
+        if refresh:
+            self._refresh_expired(plan, current, quarantined, scheduled=not stale_candidate_plan)
         entries = self.source.usage_entries_by_account(plan, scheduled=not stale_candidate_plan, cancel=self._stop)
         usage = {num: entry.decision_value() for num, entry in entries.items()}
 
@@ -1354,10 +1380,35 @@ class AutoSwitchEngine:
                         and (entry.poll_interval_s or 0.0) > poll_policy.EXHAUSTED_INTERVAL_S
                         and planned_headroom is not None and planned_headroom <= 0):
                     escalation_fetch.remove(num)
+            if refresh:
+                self._refresh_expired(escalation_fetch, current, quarantined, scheduled=False)
             entries = self.source.usage_entries_by_account(escalation_fetch, cancel=self._stop)
             usage = {num: entry.decision_value() for num, entry in entries.items()}
 
         return entries, usage, _headroom_by_account(usage)
+
+    def _refresh_expired(self, fetch: Collection[str], current: str, quarantined: set[str], *,
+                         scheduled: bool) -> None:
+        """Refresh the expired accounts in a fetch set before their usage is read (Claude Swap's
+        collection refresh), so a pin held for days does not leave every other account's token
+        expired and out of the running. Never the active account: as Claude Swap defers its refresh
+        to the CLI that owns it, the router refreshes it when it uses it (the idle-hold).
+
+        A dead refresh token quarantines the account, as at a switch, and it leaves this tick's
+        candidates. A held lease or any other failure leaves it token-expired, and the usage
+        store's backoff spaces out the retries (``PoolSource.refresh_expired``).
+        """
+        statuses = self.source.refresh_expired([num for num in fetch if num != current and num not in quarantined],
+                                               scheduled=scheduled, cancel=self._stop)
+        for num, status in statuses.items():
+            if status == "invalid_grant":
+                self._quarantine(num, self.source.account_email(num), "invalid_grant")
+                quarantined.add(num)
+            elif status in ("lease-busy", "transient"):
+                # Claude Swap's levels: a held lock is routine, any other failure is worth a warning.
+                _logger.log(logging.INFO if status == "lease-busy" else logging.WARNING,
+                            "Could not refresh account #%s before reading its usage (%s); retrying after its backoff",
+                            self._slot_label(num), status)
 
     def _perform(self, num: str, email: str, trigger: str, left: tuple[float | None, float]) -> TickOutcome:
         if self._tick_dry:

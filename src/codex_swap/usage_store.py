@@ -18,8 +18,9 @@ The bounded claim lets concurrent collectors skip an account another process is 
 crashed claimer's claim ages out.
 
 Not ported (no Codex equivalent): the dead refresh-token quarantine and refused-credential stamps
-(Codex Swap never refreshes a token to read usage), header-probe rejections, and readings adopted
-from another machine (``import-usage``, a later phase).
+(the store never refreshes a token: only the live auto-switch engine does, before asking it, and it
+quarantines a dead login itself), header-probe rejections, and readings adopted from another
+machine (``import-usage``, a later phase).
 """
 from __future__ import annotations
 
