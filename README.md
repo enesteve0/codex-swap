@@ -59,6 +59,17 @@ such a session, account changes (switch, add, remove, swap, move, alias,
 purge, and a live `coswap auto`) are refused, and `remove` refuses an account
 a running session uses; see [Session accounts](docs/USAGE.md#session-accounts).
 
+`coswap export accounts.json` writes your saved accounts with their logins to
+a file, and `coswap import accounts.json` adds them on another machine (or
+restores them on this one); `--force` overwrites accounts that are already
+there. The file holds refresh tokens in plain text, so keep it private or
+encrypt it (`coswap export - | gpg -c > accounts.json.gpg`). A refresh token
+works once, so move accounts this way rather than share them: once two
+machines use the same login, the first refresh on either signs the other out.
+`coswap import-usage` hands one machine's usage readings (`coswap list --json`)
+to another, so only one of them has to poll; see
+[Back up and move accounts](docs/USAGE.md#back-up-and-move-accounts).
+
 ## Documentation
 
 - [Product specification](docs/PRODUCT.md) explains the scope of the project,

@@ -303,6 +303,12 @@ def _usage_json(account_usage: AccountUsage, now_s: float) -> dict[str, Any]:
 def _account_json(row: Row, account_usage: AccountUsage, meta: AccountMeta, active: bool, now_s: float) -> dict:
     out: dict[str, Any] = {**(_public_row(row) or {}), "quota": _public_quota(account_usage.display(now_s)),
                            "number": row.slot, "active": active}
+    # Additive: the server-side ids, which `import-usage` on another machine matches on (Claude Swap's
+    # organizationUuid), never this machine's record id.
+    if row.account_id:
+        out["accountId"] = row.account_id
+    if row.ref.workspace:
+        out["workspaceId"] = row.ref.workspace
     if row.alias:
         out["alias"] = row.alias
     if not row.enabled:

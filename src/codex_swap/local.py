@@ -238,11 +238,18 @@ class LocalBackend:
         self._edit(lambda pool: mutate(pool, "remove", target, _now_ms()))
         return self._forget(target)
 
+    @staticmethod
+    def live_session_pids(account_key: str) -> list[int]:
+        """The live ``coswap run`` sessions whose session account is this one (Claude Swap's
+        ``_live_session_pids``): ``refuse_live_session`` refuses on it, and ``coswap import`` warns
+        about it when it overwrites the account's login. A session that follows the shared pool holds
+        no account."""
+        return sessions.live_pids_for(account_key)
+
     def refuse_live_session(self, target: AccountRef, action: str) -> None:
         """Claude Swap's ``_ensure_no_live_session``: refuse to remove or displace an account while a
-        ``coswap run`` session has it as its session account. A session that follows the shared pool
-        holds no account."""
-        pids = sessions.live_pids_for(key(target))
+        ``coswap run`` session has it as its session account."""
+        pids = self.live_session_pids(key(target))
         if not pids:
             return
         pool = _read()

@@ -4,8 +4,9 @@
 Ported from Claude Swap's json_output.py (realiti4/claude-swap, MIT). Scripts key off
 ``schemaVersion``; it changes only on a breaking change to a payload shape, so new fields are
 additive and an optional field is absent rather than null. Codex Swap's script output never carries
-a token, a workspace id or a response body: Claude Swap's ``organizationUuid`` and
-``isOrganization`` have no counterpart, and ``workspace`` stands for its ``organizationName``.
+a token, a record id or a response body. ``workspace`` stands for Claude Swap's
+``organizationName``; ``list --json``'s additive ``accountId`` and ``workspaceId`` (the server-side
+ids ``import-usage`` matches on) for its ``organizationUuid``. ``isOrganization`` has no counterpart.
 """
 from __future__ import annotations
 

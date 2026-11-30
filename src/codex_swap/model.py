@@ -8,6 +8,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Literal, Mapping, Sequence
 
+from .pool._js import js_trim
 from .pool.record_id import resolve_record_id
 
 Operation = Literal["switch", "enable", "disable", "remove", "auto", "autoswitch", "restore-auto"]
@@ -54,6 +55,9 @@ class Row:
     # Whether a pin could route to it now (``unroutable`` is None): Claude Swap's "switchable". A pin
     # has no fallback, so the auto-switch engine targets only these.
     routable: bool = True
+    # The ChatGPT account id the row is bound to (its ``accountId``), "" when it has none. A server-side
+    # id, the same on every machine that signed in to the account (``list --json``'s ``accountId``).
+    account_id: str = ""
 
     @property
     def label(self) -> str:
@@ -153,10 +157,12 @@ def rows(accounts: list[Mapping[str, Any]], now_ms: float) -> list[Row]:
         workspace = _selected_workspace(account) or {}
         workspace_id = str(workspace.get("id") or "")
         label = workspace.get("name") or (f"Workspace …{workspace_id[-8:]}" if workspace_id else "Workspace unavailable")
+        account_id = account.get("accountId")
         result.append(Row(ref=ref(account), slot=index + 1, email=clean(account.get("email") or "Saved account"),
                           workspace=clean(str(label)), health=health(account, now_ms),
                           enabled=account.get("enabled") is not False,
-                          routable=unroutable(account, now_ms) is None))
+                          routable=unroutable(account, now_ms) is None,
+                          account_id=js_trim(account_id) if isinstance(account_id, str) else ""))
     return result
 
 

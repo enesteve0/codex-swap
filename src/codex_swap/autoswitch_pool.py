@@ -64,6 +64,13 @@ _REFRESH_OUTCOMES = {
 }
 
 
+def token_fingerprint(token: object) -> str | None:
+    """A hash of a saved refresh token, to tell one credential generation from the next (the
+    quarantine's ``refreshTokenFingerprint``, Claude Swap's ``credential_fingerprint``). Never the
+    token itself."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest() if isinstance(token, str) and token else None
+
+
 @dataclass(frozen=True)
 class SwitchResult:
     """A committed engine pin: the account selected before it and the target, as event refs, plus
@@ -193,8 +200,7 @@ class PoolSource:
     def refresh_fingerprint(self, account_key: str) -> str | None:
         """A hash of the saved refresh token, to notice a new sign-in. Never the token itself."""
         account = self._account(account_key)
-        token = account.get("refreshToken") if account else None
-        return hashlib.sha256(token.encode("utf-8")).hexdigest() if isinstance(token, str) and token else None
+        return token_fingerprint(account.get("refreshToken")) if account else None
 
     def live_session_pids_for(self, account_key: str) -> list[int]:
         """The `coswap run` sessions whose session account is this one (a run that follows the shared

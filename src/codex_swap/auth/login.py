@@ -235,6 +235,31 @@ def _target_index(accounts: list[dict[str, Any]], target: AccountRef, expected: 
         {key: expected.get(key) for key in ("accountId", "email", "refreshToken")}))
 
 
+@dataclass(frozen=True)
+class LoginRow:
+    """The login one write applies to the pool: what ``apply_login`` takes from the tokens and the
+    workspace choice, or what ``transfer.import_accounts`` takes from an exported row.
+
+    ``enabled`` None keeps a saved entry's flag (a targeted re-login) and enables a new one. The
+    ``record_id``, ``added_at`` and ``workspace_index`` of a new entry default to what a sign-in
+    writes (the router's derived id, now, the bound workspace); an import passes the exported ones.
+    """
+    account_id: str | None
+    source: str | None
+    label: str | None
+    email: str | None
+    refresh: str
+    access: str | None
+    expires: int | float | None
+    workspaces: list[dict[str, Any]] | None = None
+    mirror: dict[str, str] | None = None
+    clear_mirror: bool = False
+    enabled: bool | None = True
+    record_id: str | None = None
+    added_at: int | float | None = None
+    workspace_index: int | None = None
+
+
 def apply_login(pool: Pool, tokens: Tokens, selection: Selection, now_ms: int, *, target: AccountRef | None = None,
                 expected: Mapping[str, Any] | None = None, hint: int | None = None) -> tuple[Pool, str, int]:
     """persistAccountPool([resolved], false, {preserveSelection: true, ...}) on a freshly read pool.
@@ -261,18 +286,37 @@ def apply_login(pool: Pool, tokens: Tokens, selection: Selection, now_ms: int, *
     else:
         index = find_matching_index(accounts, [identity_ref(a) for a in accounts],
                                      identity_ref({"accountId": account_id, "email": email, "refreshToken": tokens.refresh}))
+    login = LoginRow(account_id=account_id, source=source, label=selection.label, email=email, refresh=tokens.refresh,
+                     access=tokens.access, expires=tokens.expires, workspaces=selection.workspaces,
+                     mirror=selection.mirror, clear_mirror=selection.clear_mirror,
+                     # A targeted re-login only tops up credentials; it never re-enables a disabled entry.
+                     enabled=None if target is not None else True)
+    return write_login(pool, login, index, now_ms)
 
-    workspaces = selection.workspaces
+
+def write_login(pool: Pool, login: LoginRow, index: int | None, now_ms: int) -> tuple[Pool, str, int]:
+    """The login write: ``login`` inserted as a new entry (``index`` None) or merged into the entry
+    at ``index``, with the router's selection (activeIndex, the family cursors, the pin and the
+    affinity generation) kept as it was. Returns the pool to save, the outcome ("inserted",
+    "updated" or "rebound") and the row written."""
+    accounts = list(pool.get("accounts") or [])
+    account_id, email, workspaces = login.account_id, login.email, login.workspaces
+    source = login.source if account_id else None
     if index is None:
+        workspace_index = None
+        if workspaces:
+            workspace_index = (login.workspace_index if _valid_index(login.workspace_index, len(workspaces))
+                               else _initial_workspace_index(workspaces, account_id))
         row = _defined({
-            "accountId": account_id, "accountIdSource": source, "accountLabel": selection.label, "email": email,
-            "refreshToken": tokens.refresh, "accessToken": tokens.access, "expiresAt": tokens.expires, "enabled": True,
-            "addedAt": now_ms, "lastUsed": now_ms, "workspaces": workspaces,
-            "currentWorkspaceIndex": _initial_workspace_index(workspaces, account_id) if workspaces else None,
-            "codexCliMirror": selection.mirror or None,
+            "accountId": account_id, "accountIdSource": source, "accountLabel": login.label, "email": email,
+            "refreshToken": login.refresh, "accessToken": login.access, "expiresAt": login.expires,
+            "enabled": True if login.enabled is None else login.enabled,
+            "addedAt": now_ms if login.added_at is None else login.added_at, "lastUsed": now_ms,
+            "workspaces": workspaces, "currentWorkspaceIndex": workspace_index,
+            "codexCliMirror": login.mirror or None,
         })
         # The id upstream's router derives for this row on its next save, stored now so it stays stable.
-        row["recordId"] = derive_record_id(row)
+        row["recordId"] = login.record_id or derive_record_id(row)
         accounts.append(row)
         index, outcome = len(accounts) - 1, "inserted"
     else:
@@ -280,16 +324,15 @@ def apply_login(pool: Pool, tokens: Tokens, selection: Selection, now_ms: int, *
         previous_ids = {w.get("id") for w in existing.get("workspaces") or []}
         merged = _merge_workspaces(existing, workspaces)
         rebound = bool(previous_ids) and any(w["id"] not in previous_ids for w in workspaces or [])
-        mirror = None if selection.clear_mirror else selection.mirror or existing.get("codexCliMirror")
+        mirror = None if login.clear_mirror else login.mirror or existing.get("codexCliMirror")
         accounts[index] = _defined({
             **existing,
             "accountId": account_id if account_id is not None else existing.get("accountId"),
             "accountIdSource": source if account_id else existing.get("accountIdSource"),
-            "accountLabel": selection.label if selection.label is not None else existing.get("accountLabel"),
+            "accountLabel": login.label if login.label is not None else existing.get("accountLabel"),
             "email": email if email is not None else existing.get("email"),
-            "refreshToken": tokens.refresh, "accessToken": tokens.access, "expiresAt": tokens.expires,
-            # A targeted re-login only tops up credentials; it never re-enables a disabled entry.
-            "enabled": existing.get("enabled") if target is not None else True,
+            "refreshToken": login.refresh, "accessToken": login.access, "expiresAt": login.expires,
+            "enabled": existing.get("enabled") if login.enabled is None else login.enabled,
             "authInvalidatedAt": None, "authInvalidationErrorCode": None, "lastUsed": now_ms,
             "workspaces": merged, "currentWorkspaceIndex": _current_workspace_index(existing, merged),
             "codexCliMirror": mirror,

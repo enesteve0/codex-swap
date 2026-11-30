@@ -210,6 +210,11 @@ class AccountsMeta:
         raw.setdefault("accounts", {})
         return raw
 
+    def check_writable(self) -> None:
+        """Raise MetadataError now when a write would be refused (a corrupt or other-version file),
+        for a caller that must refuse before it changes anything else (``coswap import``)."""
+        self._read_for_write()
+
     def update(self, mutate: Callable[[dict[str, dict[str, Any]]], bool]) -> bool:
         """Run ``mutate`` on the stored records under the lock and save when it returns True.
 
