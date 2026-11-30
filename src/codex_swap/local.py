@@ -159,6 +159,7 @@ class LocalBackend:
 
     def usage(self, cancel: threading.Event, *, force: bool = False, on_fetch: Callable[[], None] | None = None,
               store_only: bool = False) -> dict[str, Quota]:
+        from .usage_store import failure_kind
         now = time.time()
         found = {}
         only: Collection[str] | None = () if store_only else None
@@ -169,6 +170,11 @@ class LocalBackend:
                 # A newer cached quota names no plan: keep the stored reading's, with its own time, as
                 # `coswap list` shows it.
                 quota = dataclasses.replace(quota, plan_type=entry.plan_type, plan_at=entry.fetched_at * 1000)
+            kind = failure_kind(entry.last_error) if entry.sentinel is None else None
+            if quota is not None and kind is not None:
+                # The last failure, for "usage unavailable · …", unless a sentinel says why instead,
+                # as `coswap list` words it (switcher.usage_lines).
+                quota = dataclasses.replace(quota, last_error=kind)
             if quota is not None:
                 found[account_key] = quota
         return found

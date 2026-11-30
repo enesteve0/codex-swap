@@ -31,7 +31,7 @@ from ..format import STALE_MS, age_text, duration_text, reset_parts, reset_passe
 from ..json_output import plan_label
 from ..model import Quota, Row, Window, key, workspace_tag
 from ..pace import compute_pace
-from ..switcher import PLAN_AGE_NOTE_S
+from ..switcher import ERROR_NOTES, PLAN_AGE_NOTE_S
 from ..usage_store import merge_quota
 
 if TYPE_CHECKING:
@@ -256,7 +256,7 @@ def _pace_marker(window: Window | None, quota: Quota) -> bool:
 def account_card_text(row: Row, quota: Quota | None, width: int, *, now_ms: float | None = None,
                       palette: Palette = DARK, active: bool = False, routed: bool = False,
                       threshold: float | None = None, weekly_threshold: float | None = None,
-                      show_tag: bool = True, plan: Plan | None = None) -> Text:
+                      show_tag: bool = True, plan: Plan | None = None, last_error: str | None = None) -> Text:
     """The full card: a header line, then the 5h and 7d bars, or a health line in their place.
 
     The header carries Claude Swap's badges (the alias, the workspace tag when ``show_tag``,
@@ -264,7 +264,8 @@ def account_card_text(row: Row, quota: Quota | None, width: int, *, now_ms: floa
     the age, then shortens the name; the stylesheet keeps every line from wrapping. Each bar's tick
     is the switch line that window is judged against, as in Claude Swap: `threshold` on the 5h bar,
     and on the 7d bar too unless `weekly_threshold` is set. A weekly window well ahead of the week's
-    pace ends its line with "(ahead of pace)".
+    pace ends its line with "(ahead of pace)". Without a reading, the line says "usage unavailable"
+    and, with `last_error` (the usage store's last failure kind), why, in `coswap list`'s words.
     """
     now_ms = time.time() * 1000 if now_ms is None else now_ms
     note = HEALTH_NOTES.get(row.health)
@@ -294,6 +295,9 @@ def account_card_text(row: Row, quota: Quota | None, width: int, *, now_ms: floa
     if quota is None or not usable:
         text.append("\n    ")
         text.append("usage unavailable", style=palette.muted)
+        if last_error:
+            # Claude Swap's note: the same words as `coswap list`'s detail line (switcher.ERROR_NOTES).
+            text.append(f" · {ERROR_NOTES.get(last_error, last_error)}", style=palette.muted)
         return text
     label_width = max(len(label) for label, _ in WINDOWS)
     bar_width = max(12, min(30, width - 42 - label_width))
@@ -396,9 +400,11 @@ def panel_text(snapshot: Snapshot | None, quota_of: Callable[[Row], Quota | None
                loading: bool = False, now_ms: float | None = None, palette: Palette = DARK,
                compact: bool = True, max_lines: int | None = None, threshold: float | None = None,
                weekly_threshold: float | None = None, show_tag: Callable[[Row], bool] = lambda row: True,
-               plan_of: Callable[[Row], Plan | None] = lambda row: None) -> Text:
+               plan_of: Callable[[Row], Plan | None] = lambda row: None,
+               last_error_of: Callable[[Row], str | None] = lambda row: None) -> Text:
     """The accounts panel: the selected account as a card (its bars ticked at the switch lines), the
-    others (when `compact`) as one-line rows. `show_tag` is ``ui.orgTag``'s rule for each row.
+    others (when `compact`) as one-line rows. `show_tag` is ``ui.orgTag``'s rule for each row, and
+    `last_error_of` the card's last failure kind.
 
     With `max_lines`, rows that do not fit are left out (never the card) and a last line counts them.
     """
@@ -414,7 +420,7 @@ def panel_text(snapshot: Snapshot | None, quota_of: Callable[[Row], Quota | None
             blocks.append(account_card_text(row, quota_of(row), width - 2, now_ms=now_ms, palette=palette,
                                             active=True, routed=routed, threshold=threshold,
                                             weekly_threshold=weekly_threshold, show_tag=show_tag(row),
-                                            plan=plan_of(row)))
+                                            plan=plan_of(row), last_error=last_error_of(row)))
         elif compact:
             blocks.append(compact_row_text(row, quota_of(row), now_ms=now_ms, palette=palette, routed=routed,
                                            width=width, show_tag=show_tag(row), plan=plan_of(row)))
@@ -462,12 +468,12 @@ class ModeRow(Horizontal):
         yield Static("", id="mode-badge", markup=False)
         yield Static("", id="mode-summary", markup=False)
 
-    def show(self, snapshot: Snapshot | None, note: str = "") -> None:
+    def show(self, snapshot: Snapshot | None) -> None:
         label, mode = mode_badge(snapshot)
         badge = self.query_one("#mode-badge", Static)
         badge.update(label)
         badge.set_classes(mode)
-        self.query_one("#mode-summary", Static).update(mode_summary(snapshot) + note)
+        self.query_one("#mode-summary", Static).update(mode_summary(snapshot))
 
 
 class AccountsPanel(Static):
@@ -483,7 +489,7 @@ class AccountsPanel(Static):
         return panel_text(app.snapshot, app.quota, width, loading=app.loading, max_lines=max_lines,
                           palette=Palette.from_theme(app.current_theme), compact=self._compact,
                           threshold=app.threshold_pct, weekly_threshold=app.weekly_threshold_pct,
-                          show_tag=app.tag_shown, plan_of=app.plan)
+                          show_tag=app.tag_shown, plan_of=app.plan, last_error_of=app.last_error)
 
     def get_content_height(self, container: Size, viewport: Size, width: int) -> int:
         # Ask for the whole panel; the CSS max-height caps it and render() fits what is left.
@@ -507,7 +513,8 @@ class AccountCard(Static):
                                  palette=Palette.from_theme(app.current_theme),
                                  active=snapshot is not None and _is(snapshot.selected, self.row),
                                  routed=snapshot is not None and _is(snapshot.last_routed, self.row),
-                                 show_tag=app.tag_shown(self.row), plan=app.plan(self.row))
+                                 show_tag=app.tag_shown(self.row), plan=app.plan(self.row),
+                                 last_error=app.last_error(self.row))
 
 
 class AccountItem(ListItem):
@@ -569,24 +576,9 @@ class MenuItem(ListItem):
         return self.kind, key(self.target.ref) if isinstance(self.target, Row) else self.target
 
 
-class Choices(ListView):
-    """A ListView whose cursor wraps from the last row to the first and back, like the old menu."""
-
-    def action_cursor_down(self) -> None:
-        if self.index is not None and self.index >= len(self) - 1 and len(self):
-            self.index = 0
-        else:
-            super().action_cursor_down()
-
-    def action_cursor_up(self) -> None:
-        if self.index == 0 and len(self):
-            self.index = len(self) - 1
-        else:
-            super().action_cursor_up()
-
-
-class AccountList(Choices):
+class AccountList(ListView):
     """Account cards whose highlight follows the account (model.key) across refreshes, never the position.
+    A plain ListView, as in Claude Swap: the cursor stops at the first and last rows.
 
     A row whose reading has just updated flashes for FLASH_S (Claude Swap's ``_flash_updated``).
     """

@@ -173,6 +173,24 @@ def test_missing_window_no_reading_and_a_passed_reset_are_told_apart() -> None:
     assert passed == "    5h " + "─" * 30 + "  usage unknown  reset 3h 5m ago · 14:55"
 
 
+@pytest.mark.parametrize(("kind", "note"), [
+    ("http-429", "http-429"),  # A kind without a friendly note reads as itself, as in `coswap list`.
+    ("identity-mismatch", "the usage response named another user or workspace"),
+])
+def test_a_card_without_usage_names_the_last_failure_in_coswap_lists_words(kind: str, note: str) -> None:
+    """Claude Swap's card (widgets.py 304-313): "usage unavailable · <note>", the note being
+    ``ERROR_NOTES.get(kind, kind)``. A card with bars or a health line carries no note."""
+    for quota in (None, Quota(observed_at=NOW, unavailable=True)):
+        text = card(quota, last_error=kind)
+        assert text.plain.splitlines()[1:] == [f"    usage unavailable · {note}"]
+        assert color_of(text, note).color == Style.parse(DARK.muted).color
+    assert card(None).plain.splitlines()[1:] == ["    usage unavailable"]
+    assert "usage unavailable" not in card(fresh(unavailable=True), last_error=kind).plain
+    sign_in = replace(ROW, health="Needs sign-in")
+    assert card(None, row=sign_in, last_error=kind).plain.splitlines()[1:] == [
+        "    ⚠ re-login needed — choose Add account › Sign in again"]
+
+
 @pytest.mark.parametrize(("health", "line", "role"), [
     ("Needs sign-in", "⚠ re-login needed — choose Add account › Sign in again", "sev_warn"),
     ("Workspace disabled", "⚠ workspace disabled", "sev_warn"),

@@ -28,6 +28,7 @@ import json
 import logging
 import math
 import random
+import re
 import threading
 import time
 import uuid
@@ -191,6 +192,24 @@ class UsageEntry:
 
 def with_sentinel(entry: UsageEntry, sentinel: str | None) -> UsageEntry:
     return entry if sentinel is None else replace(entry, sentinel=sentinel)
+
+
+# The failure kinds this code writes to a row's lastError: usage.classify_error's (an HTTP status as
+# "http-<code>") and the auto-switch engine's refresh failures (autoswitch_pool._REFRESH_OUTCOMES).
+FAILURE_KINDS = frozenset({"timeout", "tls-cert", "network", "bad-response", "identity-mismatch",
+                           "invalid_grant", "lease-busy", "refresh-failed"})
+_HTTP_KIND = re.compile(r"http-[0-9]{3}")
+
+
+def failure_kind(value: object) -> str | None:
+    """A stored ``lastError`` when it is one of the kinds this code writes, else None.
+
+    The file is read as any process left it, so a screen shows only a known kind: never a message,
+    a URL, a token or other text. classify_error's last resort, an exception's class name, is
+    dropped too: it names an unexpected error, not a usage failure the user can act on."""
+    if isinstance(value, str) and (value in FAILURE_KINDS or _HTTP_KIND.fullmatch(value)):
+        return value
+    return None
 
 
 def _plan_oversleeps_interval(next_poll_at: float | None, poll_interval_s: float | None, now: float) -> bool:

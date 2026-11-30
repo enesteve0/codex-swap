@@ -15,7 +15,8 @@ from codex_swap.locking import FileLock, LockError
 from codex_swap.model import Quota, Window, key, ref
 from codex_swap.usage import FetchOutcome
 from codex_swap.usage_store import (BACKOFF_CAP_S, CLAIM_TTL_S, FETCH_STAGGER_S, UsageEntry, UsageStore,
-                                    collect_usage, due_candidate, failure_backoff_s, merge_quota)
+                                    collect_usage, due_candidate, failure_backoff_s, failure_kind, merge_quota,
+                                    reading_to_json)
 
 FAR = 4102444800000
 START = 1_800_000_000.0
@@ -371,3 +372,46 @@ def test_merge_takes_the_newer_of_store_and_cached_quota() -> None:
     assert merge_quota(None, cached) is cached and merge_quota(live, None) is live
     kept = merge_quota(Quota(observed_at=4000, unavailable=True), cached)
     assert kept is not None and kept.unavailable and kept.five_hour == Window(50)
+
+
+def test_failure_kind_passes_every_kind_this_code_writes_and_nothing_else() -> None:
+    """The dashboard shows a stored lastError only as a known kind. Every kind classify_error and the
+    engine's refresh outcomes write passes, so a new kind cannot vanish from the screen unnoticed;
+    anything else in the file (a message, a URL, a token, control characters, an exception's class
+    name) is dropped."""
+    import http.client
+    import ssl
+    import urllib.error
+
+    from codex_swap.autoswitch_pool import _REFRESH_OUTCOMES
+    from codex_swap.switcher import ERROR_NOTES
+    from codex_swap.usage import _InvalidBody, _UnexpectedIdentity, classify_error
+
+    def status(code: int) -> urllib.error.HTTPError:
+        return urllib.error.HTTPError("https://example.test/usage", code, "fixture", None, None)  # type: ignore[arg-type]
+
+    errors: list[BaseException] = [status(429), status(401), status(500), status(302), TimeoutError(),
+                                   urllib.error.URLError(TimeoutError()),
+                                   urllib.error.URLError(ssl.SSLCertVerificationError("fixture")),
+                                   urllib.error.URLError("refused"), _InvalidBody(), ValueError("fixture"),
+                                   _UnexpectedIdentity(), OSError("fixture"), http.client.IncompleteRead(b"")]
+    written = {classify_error(error)[0] for error in errors}
+    written |= {outcome.error for outcome in _REFRESH_OUTCOMES.values() if outcome.error}
+    assert written >= {"http-429", "timeout", "tls-cert", "network", "bad-response", "identity-mismatch",
+                       "invalid_grant", "lease-busy", "refresh-failed"}
+    for kind in written | set(ERROR_NOTES):
+        assert failure_kind(kind) == kind, kind
+    assert classify_error(KeyError("fixture"))[0] == "KeyError"  # classify_error's last resort
+    for stored in ("KeyError", "https://chatgpt.com/backend-api/wham/usage", "Usage request failed: 500 Internal",
+                   "eyJhbGciOiJub25lIn0.eyJzdWIiOiJ4In0.sig", "fixture-refresh-token-value", "http-429\x1b[2J",
+                   " http-429", "http-4290", "HTTP-429", "http-\u0664\u0662\u0669", "", None, 429, ["http-429"]):
+        assert failure_kind(stored) is None, stored
+
+
+def test_a_readings_last_failure_is_display_only() -> None:
+    """Quota.last_error, like plan_at, takes no part in equality (the row flash compares readings) and is
+    never written to the usage cache."""
+    plain = Quota(observed_at=1000, five_hour=Window(5))
+    failed = replace(plain, last_error="http-429")
+    assert failed == plain and failed.last_error == "http-429"
+    assert reading_to_json(failed) == reading_to_json(plain) == {"fiveHour": {"usedPercent": 5}}
