@@ -734,7 +734,10 @@ def test_a_signal_while_the_view_is_live_hands_the_pin_back_before_the_process_e
         terminal.send(b"l")
         terminal.wait_for(lambda: "y go live" in terminal.text(), "the confirmation")
         terminal.send(b"\r")
-        terminal.wait_for(lambda: pinned_name() == "b", "the live switch")
+        # The engine marks b pending, writes the pool, then records b as its account: wait for both,
+        # or the read below can land between the pool write and the record.
+        terminal.wait_for(lambda: pinned_name() == "b" and (state().get("owner") or {}).get("account") == keyof("b"),
+                          "the live switch")
         owner = state()["owner"]
         assert owner["pid"] == terminal.process.pid and owner["account"] == keyof("b")
         if how == "terminal-closed":
