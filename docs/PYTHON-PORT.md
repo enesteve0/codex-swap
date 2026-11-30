@@ -842,6 +842,82 @@ Deliberate differences from Claude Swap:
 - Export and import messages are plain stderr lines; the warnings are yellow
   in a terminal.
 
+### P7 status (2026-11-30): upgrade
+
+Claude Swap 1.2.0's `upgrade` and its alias `update` are ported (`upgrade.py`,
+from `update_check.py`: `_detect_install_method` 74-94, `_read_receipt`
+105-112, `_installed_version_on_disk` 311-337, `install_identity`,
+`describe_identity` and `_installed_identity_on_disk` 340-393, the menu bar
+step 396-423 as a hook, and `run_self_upgrade` 426-507; `cli.py`: the verb
+table 76-77, the help line 1540 and the alias line 1543, the hidden
+`--upgrade` flag 1792, the no-command guard 1819, and the dispatch before the
+switcher 1918-1926 with its "Upgrade cancelled" and exit 130):
+
+- The install method comes from `sys.prefix` as in Claude Swap: a uv tool
+  directory, a pipx venv, or a `UV_TOOL_DIR` or `PIPX_HOME` override only
+  when the prefix is under it. An unknown method prints Claude Swap's block
+  with the commands to run from a checkout instead of PyPI's, and exits 1.
+- A uv install runs `uv tool upgrade --reinstall codex-swap-tui`, whatever its
+  receipt's source (a directory, an editable checkout, git, an archive or an
+  index). The receipt (`<sys.prefix>/uv-receipt.toml`, `[tool].requirements`)
+  is read only to refuse, before anything runs, an install whose checkout no
+  longer exists. A pipx install runs `pipx upgrade codex-swap-tui`, which for
+  a path install runs `pip install --upgrade <path>`, and pip always rebuilds a
+  local directory (checked with pipx 1.8.0 on macOS); the checkout check uses
+  the install's `direct_url.json`. Nothing here pulls, fetches or contacts a
+  remote: the user updates the checkout, and only uv or pipx goes online, for
+  dependencies.
+- Claude Swap's Windows branch (print the command, exit 1), its "not on
+  PATH" error, and its rules: the package manager's failing status is the
+  exit status, and the check afterwards is best effort and never changes it.
+- `--json` and every account or modifier flag are refused by the existing
+  guards, as in Claude Swap. The upgrade runs after the guards and before the
+  root guard, as Claude Swap's runs before its root check; it never reaches the
+  run-session guard, which Claude Swap does not apply to it either.
+- No update check: there is no release lookup (no `gh`, GitHub API or PyPI
+  request), no cache and no "newer version" notice. `updates.check` stays a
+  valid setting with no effect, and `cache/update_check.json` stays reserved
+  and unused.
+
+Deliberate differences from Claude Swap:
+- `--reinstall` (Claude Swap: `uv tool upgrade claude-swap`). It rebuilds a
+  checkout install whatever uv's cache holds, and keeps the receipt's extra
+  requirements and options (checked with a `--with` requirement and an
+  `index-strategy` option). uv 0.9.27 rebuilt a directory install without it
+  too, but reinstalling makes the rebuild explicit for other uv versions; it
+  reinstalls the dependencies from uv's cache (under a second here).
+- The report compares a build identity instead of the version string: the
+  version, the commit of a git install, and for a directory install a digest
+  of the installed files' RECORD rows (with METADATA and the entry points,
+  without the scripts or the installer's records, since `uv_cache.json` holds
+  source mtimes). A rebuild from a checkout keeps its version, so it prints
+  `codex-swap rebuilt from <checkout> (A)` or `codex-swap is unchanged: A
+  (built from <checkout>; update that checkout first).`, besides Claude Swap's
+  `codex-swap upgraded: A -> B` and `codex-swap is still at A.`; an editable
+  install says it runs from its checkout. Claude Swap reports the version
+  only and uses its identity (version and commit) for the menu bar.
+- Both sides of the comparison are read from disk in a fresh interpreter
+  (`-I`) by one stdlib-only script that the running process passes in. Claude
+  Swap takes its "before" version from the running process (`__version__`)
+  and its "after" version from a stdlib snippet in a fresh interpreter; its
+  identity for the menu bar is read in process before and, after, by
+  importing the new install's `update_check`, so a changed module could
+  compare unlike things.
+- A checkout that no longer exists is refused before anything runs, with the
+  command to install again from its new location; Claude Swap has no
+  checkout installs.
+- The manual commands are `uv tool install --force --reinstall .`,
+  `pipx install --force .` and `python -m pip install --upgrade .` from a
+  checkout (Claude Swap names its PyPI package). `--reinstall` matters: a
+  plain `uv tool install --force .` reused uv's cached build of an edited
+  checkout in testing.
+- Dead-owner recovery (`recover_engine_pin`) still runs first, as for every
+  command: it is Codex Swap's own safety rule with no Claude Swap
+  counterpart, and it writes only when a loop died with its pin in place.
+- Claude Swap restarts a running menu bar service onto a changed build on
+  macOS. Codex Swap has no menu bar yet: `upgrade._restart_menubar_if_rebuilt`
+  is the empty hook P8 fills in, called on macOS with both identities.
+
 ### Not applicable to Codex
 
 These Claude Swap features depend on Claude-only internals and are left out:
@@ -885,6 +961,14 @@ These Claude Swap features depend on Claude-only internals and are left out:
 - in the Auto screen: the re-login notes on "Next best" rows and the
   usage-sentinel rows (setup-token, API-key and re-login sentinels); accounts
   that cannot be pinned are left out of the list instead;
+- the update check: Claude Swap's daily PyPI lookup (`check_for_update`), its
+  cache (`cache/update_check.json`, reserved and unused here) and its retry
+  after a failure, and the "newer version" notice after commands; Codex Swap
+  is not on PyPI and makes no release lookup, so `updates.check` is a valid
+  setting with no effect;
+- `held_back_release_notice` and the release-cooldown parsing behind it
+  (`_uv_cooldown`, uv's `exclude-newer`), which explain a PyPI release that a
+  cooldown holds back;
 - in the dashboard: the Add menu's "From current Claude Code login" and
   "From a setup-token / API key…" (`AddTokenModal`), replaced by browser
   sign-in; the re-login notes the row fit drops first; the amber `Free` badge

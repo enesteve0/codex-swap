@@ -26,6 +26,7 @@ files in their exact format, so both can run at the same time.
 | [`sessions.py`](../src/codex_swap/sessions.py) | The registry of running `run` sessions with their session accounts, its liveness check, and the run-session guard. |
 | [`mappings.py`](../src/codex_swap/mappings.py) | Directory to account mappings for `run` (`mappings.json`). |
 | [`transfer.py`](../src/codex_swap/transfer.py) | `export`, `import` and `import-usage`: the export envelope, the import's checks and its one pool transaction, and adopting another machine's usage readings. |
+| [`upgrade.py`](../src/codex_swap/upgrade.py) | `upgrade`: the install method (uv tool or pipx), the uv receipt's source, the package manager run, and the build identity read before and after it in a fresh interpreter. |
 | [`proxy/`](../src/codex_swap/proxy) | The loopback router that sends each Codex request through an eligible saved account. |
 | [`data_paths.py`](../src/codex_swap/data_paths.py), [`settings.py`](../src/codex_swap/settings.py) | The data root for Codex Swap's own files, and `settings.json`. |
 | [`logging_config.py`](../src/codex_swap/logging_config.py), [`json_output.py`](../src/codex_swap/json_output.py) | The rotating log and `--debug`; the `--json` envelope. |
@@ -33,9 +34,9 @@ files in their exact format, so both can run at the same time.
 
 The data root, settings, usage store, poll policy, pace, logging, JSON
 envelope, command line, per-account metadata, the auto-switch engine, `run`'s
-session mode, directory mappings, the run-session guard and the transfer
-commands are ported from Claude Swap 1.2.0 with the closest Codex equivalent;
-each ported module names its source. The dashboard and CLI use the same backend
+session mode, directory mappings, the run-session guard, the transfer
+commands and `upgrade` are ported from Claude Swap 1.2.0 with the closest
+Codex equivalent; each ported module names its source. The dashboard and CLI use the same backend
 interface, so dashboard tests substitute a fixture backend. Pool, runtime, sign-in, refresh, and router tests
 run against a temporary home. Compatibility tests also run the pinned
 codex-multi-auth release from `compat/` as an oracle, so each shared format and
@@ -683,7 +684,8 @@ keys, so none of this lives in the pool.
 | `mappings.json` | `schemaVersion` 1 and the directory mappings for `run`: each normalized absolute directory with its account identity, the email (display only) and when it was added (`mappings.py`). |
 | `autoswitch_state.json` | The auto-switch engine's cooldown and last switch (by account identity), its departure snapshot for the no-return bar, the unreadable-usage counters, quarantined logins (by a hash of the refresh token), and the live loop's ownership record. |
 | `codex-swap.log` | The log, rotated at 1 MB with three backups. |
-| `menubar_settings.json`, `cache/update_check.json` | Reserved for the menu bar and the update check. |
+| `menubar_settings.json` | Reserved for the menu bar. |
+| `cache/update_check.json` | Reserved and unused: Claude Swap caches its release lookup there, and Codex Swap has no update check (`updates.check` has no effect). |
 
 Everything there is written atomically with 0600 files in 0700 directories.
 A write through a symlinked file lands where the link points, and the link
@@ -777,6 +779,8 @@ response body or an email.
 The CLI and dashboard write their own files only in the data root, except
 the file `coswap export` is told to write. Account edits, sign-in, refresh,
 router write-backs and `coswap import` go through the pool transaction. The CLI and Codex own the conversation files.
+`coswap upgrade` writes nothing itself: it runs uv or pipx, which rewrite the
+installed tool, and reads the installed metadata before and after.
 
 Use synthetic credentials and conversations for fixtures. Treat the native
 login, the pool and its backups, real account or workspace data, and user

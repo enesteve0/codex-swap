@@ -426,6 +426,7 @@ when it lapses, the machine fetches for itself again.
 | `run [num\|email\|alias] [-- <codex arguments>]` | Launch a local interactive Codex session, resume, or fork through the managed router. With an account (or the current directory's mapping), that account serves this terminal only; see [Session accounts](#session-accounts). Exits with Codex's exit code. |
 | `map [<num\|email\|alias> [path]]` | Map a directory (default: the current one) to an account for `run`, or list the mappings. |
 | `unmap [path]` | Remove a directory's mapping (default: the current directory). |
+| `upgrade`, `update` | Upgrade the installed commands with the tool that installed them: `uv tool upgrade --reinstall codex-swap-tui` for a uv install, which rebuilds an install from a checkout from that checkout (update it first, for example with `git pull`), or `pipx upgrade codex-swap-tui`. Then it reports what is on disk: `upgraded: A -> B`, `rebuilt from <checkout>`, `unchanged: … update that checkout first`, or `still at`. Refused before anything runs when the checkout is gone; on Windows it prints the command to run instead. Takes no other options. |
 | `help`, `--help`, `--version` | Show CLI help (each verb also has `--help`) or print the installed version. |
 | `--debug` | Added to any command, before a `run` command's `--`: log details to stderr as well as to the log file. |
 
@@ -460,8 +461,8 @@ error is printed to stdout as
 `{"schemaVersion": 1, "error": {"type": ..., "message": ...}}` (on one line for
 `auto`) and the command exits with status 1. Every command exits with 0 on
 success, 1 on an error (including a usage error) and 130 when interrupted with
-Ctrl-C (`run` exits with Codex's own status, and `auto --once` with its
-outcome).
+Ctrl-C (`run` exits with Codex's own status, `auto --once` with its outcome,
+and `upgrade` with the package manager's).
 
 `run` accepts only a new session, `resume`, or `fork`; other Codex commands
 belong to the official `codex` command. It also refuses `-c` options that would
@@ -492,6 +493,9 @@ version in `~/.config/codex-swap/preferences.json` is copied into
 `settings.json` (System becomes auto; a `ui.theme` of `system` also reads as
 auto). The old file is left in place and is
 not read again.
+
+`updates.check` is accepted, as in Claude Swap's settings, but has no effect:
+Codex Swap has no update check and never looks up releases.
 
 Add `--debug` to a command, for example `coswap --debug list`, to log more
 detail and see it on stderr too. The log never contains login tokens.
@@ -526,6 +530,9 @@ output is not a terminal.
 | Resume cannot find a conversation | Open `coswap run -- resume --all` and check that the CLI is using the Codex home that owns the thread. For a thread using a different provider, use the official CLI for that provider. |
 | A usage reading looks old | An idle account is asked about every ten minutes, and an account that hit the usage endpoint's rate limit waits longer. Press `f` to fetch every reading older than three minutes. Failed requests are recorded in `codex-swap.log`. |
 | The command is missing after installing | Open a new terminal and check that uv's tool directory is on `PATH` (`uv tool update-shell` adds it). |
+| `upgrade` says the checkout no longer exists | The commands were installed from a checkout that has moved or been deleted. Run the command it prints (`uv tool install --force --reinstall .` for uv) from the checkout's current location. |
+| `upgrade` could not detect the install method | The commands were not installed with `uv tool` or pipx (for example with `pip install -e .`). Use one of the commands it prints from your checkout, or `git pull` for an editable install. |
+| uv says "Nothing to upgrade" during `upgrade` | That is uv's wording for an unchanged version. The line `upgrade` prints after it (`rebuilt`, `unchanged` or `upgraded`) says what changed on disk. |
 
 `uv tool uninstall codex-swap-tui` removes both commands. Account state and
 session history belong to Codex and its account manager, so retain those

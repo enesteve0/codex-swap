@@ -3,13 +3,14 @@
 The verb table, help text and guards are ported from Claude Swap's cli.py (realiti4/claude-swap,
 MIT): memorable verbs are rewritten into hidden flags for one main parser, and the verbs with
 positional arguments (`run`, `map`, `unmap`, `alias`, `threshold`, `priority`, `swap`, `move`,
-`config`) have their own parsers; `export`, `import` and `import-usage` run transfer.py. Differences,
-for Codex Swap's contract: a usage error exits 1 (argparse exits 2), and in JSON mode it is printed as
-the error envelope; `auto` adds the Codex-only `auto status` and `auto on`; `--debug` is global,
-stripped before any `--`.
+`config`) have their own parsers; `export`, `import` and `import-usage` run transfer.py, and
+`upgrade` (alias `update`) upgrade.py. Differences, for Codex Swap's contract: a usage error exits 1
+(argparse exits 2), and in JSON mode it is printed as the error envelope; `auto` adds the
+Codex-only `auto status` and `auto on`; `--debug` is global, stripped before any `--`.
 
 Every command except `help` and `--version` first recovers the pin of an auto-switch loop that died
-without stopping (autoswitch.recover_dead_owner).
+without stopping (autoswitch.recover_dead_owner); `upgrade` too, since that check is Codex Swap's own
+and only writes when a loop died with its pin in place.
 """
 from __future__ import annotations
 
@@ -111,7 +112,7 @@ _SUBCOMMAND_FLAGS = {
     "help": "--help", "list": "--list", "ls": "--list", "status": "--status", "add": "--add-account",
     "remove": "--remove-account", "rm": "--remove-account", "disable": "--disable-account",
     "enable": "--enable-account", "export": "--export", "import": "--import", "import-usage": "--import-usage",
-    "purge": "--purge", "tui": "--tui", "watch": "--watch",
+    "purge": "--purge", "upgrade": "--upgrade", "update": "--upgrade", "tui": "--tui", "watch": "--watch",
 }
 
 
@@ -165,9 +166,10 @@ Commands:
   %(prog)s import-usage <path>        adopt usage another machine read (list --json)
   %(prog)s tui                        interactive dashboard (also: bare %(prog)s)
   %(prog)s watch                      dashboard, opened on the live watch page
+  %(prog)s upgrade                    self-upgrade to latest
   %(prog)s purge                      remove all codex-swap data
 
-Aliases: ls=list  rm=remove"""
+Aliases: ls=list  rm=remove  update=upgrade"""
 
 EPILOG = """Flags combine with subcommands:
   %(prog)s switch --strategy best           # pick the account with most quota left
@@ -211,7 +213,7 @@ def _main_parser() -> Parser:
     group.add_argument("--add-account", metavar="NUM|EMAIL", nargs="?", const="", help=argparse.SUPPRESS)
     for flag in ("--remove-account", "--disable-account", "--enable-account", "--switch-to"):
         group.add_argument(flag, metavar="NUM|EMAIL", help=argparse.SUPPRESS)
-    for flag in ("--list", "--switch", "--status", "--purge", "--tui", "--watch"):
+    for flag in ("--list", "--switch", "--status", "--purge", "--tui", "--watch", "--upgrade"):
         group.add_argument(flag, action="store_true", help=argparse.SUPPRESS)
     group.add_argument("--export", metavar="PATH", help=argparse.SUPPRESS)
     group.add_argument("--import", dest="import_", metavar="PATH", help=argparse.SUPPRESS)
@@ -222,7 +224,7 @@ def _main_parser() -> Parser:
 def _guards(parser: Parser, args: argparse.Namespace) -> None:
     """Claude Swap's modifier checks, in its order."""
     if not (args.add_account is not None or args.list or args.switch or args.status or args.purge or args.tui
-            or args.watch or args.remove_account is not None or args.disable_account is not None
+            or args.watch or args.upgrade or args.remove_account is not None or args.disable_account is not None
             or args.enable_account is not None or args.switch_to is not None or args.export is not None
             or args.import_ is not None or args.import_usage is not None):
         parser.error(f"no command given — try '{prog_name()} help'")
@@ -761,6 +763,15 @@ def run(argv: list[str], backend: Any) -> int | None:
     parser = _main_parser()
     args = parser.parse_args(translate_subcommand(argv))
     _guards(parser, args)
+    if args.upgrade:
+        # Claude Swap runs the self-upgrade before its switcher and its root check, so neither
+        # the root guard nor the run-session guard applies.
+        from .upgrade import run_self_upgrade
+        try:
+            return run_self_upgrade()
+        except KeyboardInterrupt:
+            print(f"\n{printer.dimmed('Upgrade cancelled')}")
+            return 130
     guard_root()
     payload: dict | None = None
     if args.add_account is not None:

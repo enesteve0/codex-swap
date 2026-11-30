@@ -57,6 +57,10 @@ commit, and pass or fail for each platform.
   (and on macOS and Linux with SIGTERM, and by closing the terminal), and
   confirm `coswap auto status` shows automatic mode with no loop running. Kill
   a live loop and confirm the next `coswap list` restores automatic selection.
+- With a test install made from a checkout (`uv tool install .`), run
+  `coswap upgrade` once unchanged and once after a change in that checkout,
+  and confirm it says `unchanged` and then `rebuilt`. On Windows it prints the
+  command to run instead.
 - Uninstall the test package and confirm the Codex home and saved pool remain
   available to their original tools.
 

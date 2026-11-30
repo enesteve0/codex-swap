@@ -83,6 +83,14 @@ to another, so only one of them has to poll; see
 - [Python port plan](docs/PYTHON-PORT.md) records how the Python version was
   built to stay compatible with codex-multi-auth.
 
+To upgrade, update your checkout (for example with `git pull`) and run
+`coswap upgrade` (or `coswap update`). It rebuilds the installed commands from
+that checkout with `uv tool upgrade --reinstall codex-swap-tui` (`pipx upgrade
+codex-swap-tui` for a pipx install), then says what landed: `upgraded` to a new
+version, `rebuilt` from the checkout, or `unchanged` when the checkout has
+nothing new. Codex Swap never checks for new releases and never pulls the
+checkout for you.
+
 Use `uv tool uninstall codex-swap-tui` to remove the commands. The shared Codex
 home and account pool are independent of the package. Codex Swap's own
 settings, aliases, directory mappings, usage cache and log live in its data
