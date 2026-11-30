@@ -19,7 +19,8 @@ synchronized warmups are handled separately.
 ## Main menu
 
 The order is part of the familiar flow. Keep navigation usable with arrow
-keys, Enter and Escape, and with the mouse. The keys are Claude Swap 1.2.0's:
+keys, Enter and Escape, and with the mouse; as in Claude Swap, a list's cursor
+stops at its first and last rows. The keys are Claude Swap 1.2.0's:
 `q` quits from anywhere on the main menu, its submenus included; Escape and ←
 go back a level; on Switch account, Watch accounts and Auto-switch view `q`
 goes back like Escape. The dashboard shows the accounts panel above the menu
@@ -29,9 +30,12 @@ Pinned or Automatic badge with the selected and last routed slots. Hotkeys:
 `s` Switch, `w` Watch, `g` Auto-switch view, `f` refresh usage now, and
 `Ctrl+T` to cycle the theme from any screen. Results appear as short
 notifications; an action asked for while another runs says so, and a failed
-action opens a message that says why. Rows never wrap: long names are
-shortened so usage figures stay whole. The workspace tag follows `ui.orgTag`
-in every view, as in `coswap list`.
+action opens a message that says why; nothing else marks an action while it
+runs. Rows never wrap: long names are shortened so usage figures stay whole.
+The workspace tag follows `ui.orgTag`, as in `coswap list`, except on the
+disable / enable rows, in "Next best" and in the switch notification, which
+name the email only, as Claude Swap's do. A card without usage says why, in
+the words `coswap list` uses.
 
 Codex-only parts of the dashboard, with no Claude Swap equivalent: the
 Pinned/Automatic row, the accounts panel's fit to the terminal height with its
@@ -44,8 +48,8 @@ view.
 | Watch accounts | Show five-hour and weekly usage, reported reset times, and account health for every account. Mark unavailable readings, missing individual windows, and stale cached readings separately. Use read-only quota requests. Opens as a monitor without a cursor; `s` arms selection, Enter pins the highlighted account and stays on Watch, and Escape disarms before leaving. |
 | Auto-switch view | Claude Swap's auto screen: the selected account's card with the switch line marked on its bars, the auto-switch engine running in dry-run (a DRY-RUN or LIVE badge and its threshold), the Pinned or Automatic mode with the selected and last routed entries, the accounts it would switch to ranked best first ("Next best"), and a log of its decisions. It opens in dry-run, so opening it never switches; `l` goes live after a confirmation, and `l` again returns to dry-run. `t` then ← and → adjust the threshold for this session only. `a` returns a pinned pool to automatic mode. The engine runs only while the view is open: leaving it, quitting, Ctrl+C, closing the terminal or SIGTERM stops it, and a live engine first returns its pin to automatic selection if the pool was automatic before. |
 | Add account | Start browser sign-in for a new account or a selected saved entry. Return to the dashboard after sign-in finishes or is cancelled. |
-| Disable / enable account | Take the selected saved entry out of routing or return it to the pool while preserving its login. Clearing the pin on a disabled entry restores automatic selection. |
-| Remove account | Ask for confirmation using the exact account and workspace, with Remove first and focused as in Claude Swap 1.2.0 (`n` or Escape cancels). Remove the saved entry from the pool, preserve local history, and clear its pin if selected. |
+| Disable / enable account | Take the selected saved entry out of routing or return it to the pool while preserving its login. Clearing the pin on a disabled entry restores automatic selection. Choosing an entry starts the change and returns to the main menu at once, as in Claude Swap. |
+| Remove account | Ask for confirmation using the exact account and workspace, with Remove first and focused as in Claude Swap 1.2.0 (`n` or Escape cancels). Remove the saved entry from the pool, preserve local history, and clear its pin if selected. The account list stays open, as in Claude Swap, and drops the removed entry once the change is saved. |
 | Theme | Choose dark, light, or auto; the saved choice is marked. Enter applies and saves it at once, without a preview. `Ctrl+T` cycles dark, light and auto from any screen and saves each step. Auto follows the terminal's light or dark background, detected once when the dashboard starts, and falls back to dark. |
 | Quit | Exit the dashboard and stop its quota polling. Open Codex sessions remain independent of the dashboard. |
 

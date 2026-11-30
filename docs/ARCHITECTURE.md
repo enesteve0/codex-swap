@@ -363,15 +363,21 @@ Claude Swap 1.2.0's (`tui/app.py`, `tui/dashboard.py`, `tui/widgets.py`,
 calls block, so they run in worker threads and hand results back to the event
 loop; a snapshot read is applied only if no newer read has started. One account
 edit runs at a time, as Claude Swap's single-flight actions do: the keys keep
-working, and another edit, Best pick or sign-in asked for meanwhile is refused
-with "Another action is still running". A failed edit opens Claude Swap's
-output modal (`modals.OutputModal`, "Switch to account 2 — failed") with the
-backend's own message only for a `BackendError` (any other error shows a
-generic one), and re-reads the list so the user can choose again. Every list
-row carries its account reference, and the highlight follows `model.key`
+working, nothing on screen marks the running edit, and another edit, Best pick
+or sign-in asked for meanwhile is refused with "Another action is still
+running". A failed edit opens Claude Swap's output modal
+(`modals.OutputModal`, "Switch to account 2 — failed") with the backend's own
+message only for a `BackendError` (any other error shows a generic one), and
+re-reads the list so the user can choose again. The menu and the account lists
+are plain `ListView`s, so the cursor stops at the first and last rows. Every
+list row carries its account reference, and the highlight follows `model.key`
 across refreshes rather than the position, so Enter always acts on the row the
 user saw. Switch leaves at once and the result arrives as a toast ("Switched
-to …"). Watch's title carries Claude Swap's status text: "snapshot 2m ago"
+to <email>"). A disable / enable choice starts the edit and goes back to the
+main menu at once; a removal starts after its confirmation and the remove
+submenu stays open, its entries rebuilt from the re-read pool (the highlight
+stays near its place). Both follow Claude Swap's `dashboard.py`. Watch's title
+carries Claude Swap's status text: "snapshot 2m ago"
 once the shown snapshot is a minute old, "refreshing 4s" while a usage pass
 has run a whole tick; a 1-second timer keeps it current. A Switch or Watch
 row whose shown reading changes flashes for 1.5 s (`widgets.FLASH_S`); the
@@ -385,15 +391,27 @@ goes through `quit_app` and its wait for an engine's hand-back. While that
 wait runs, `on_event` drops every key but Ctrl+C and every mouse event.
 
 `ui.orgTag` is read once at startup, as Claude Swap's app does, and
-`CodexSwapApp.tag_shown` applies `accounts_meta.org_tag_shown` to every
-account view (cards, one-line rows, the account submenus, Next best and the
-switch toast). The tag text is `model.workspace_tag`, which `coswap list` and
-`status` also use: a label that already ends in its id
+`CodexSwapApp.tag_shown` applies `accounts_meta.org_tag_shown` to the views
+Claude Swap tags (cards, one-line rows, the remove submenu) and to the
+Codex-only "Sign in again" rows. As in Claude Swap, the disable / enable rows,
+Next best and the switch toast name the email only. The tag text is
+`model.workspace_tag`, which `coswap list` and `status` also use: a label that
+already ends in its id
 (`Token account [id:9d9b5f]`, built in `auth/claims.py`) is tagged as
 `[Token account · id:9d9b5f]` instead of nesting brackets. It is display only;
 the pool's label and every `--json` field are unchanged. The plan badge comes
 from the stored usage reading (the `plan_type` its response named), not from
 codex-multi-auth's cached quota, which names no plan.
+
+A card without usage says why, as Claude Swap's does: "usage unavailable ·
+<note>", where the note is `switcher.ERROR_NOTES.get(kind, kind)`, the words
+`coswap list` prints. `LocalBackend.usage` carries the usage store's
+`lastError` as `Quota.last_error` (display only: not part of equality, never
+serialized) unless a sentinel says why instead, as in `list`, and only when
+`usage_store.failure_kind` recognizes it as a kind Codex Swap writes, so no
+message, URL or token left in `cache/usage.json` reaches the screen. The app
+reads it from the live reading, as it reads the plan, because the merge with
+the cached quota keeps no display-only field.
 
 **Auto-switch view** (`autoview.py`, a port of Claude Swap's `tui/autoview.py`).
 Opening the view builds a dry-run engine (`Backend.auto_engine`: the saved

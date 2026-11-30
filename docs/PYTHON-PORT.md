@@ -546,8 +546,8 @@ Deliberate differences from Claude Swap:
   only at the end. The card's tick and "Next best" follow each step.
 - Best pick's no-switch notice shows the command's message (Claude Swap's
   shows the JSON reason code, such as `already-best`).
-- "Next best" rows carry the `[workspace]` tag, as every Codex Swap row does
-  until `ui.orgTag` reaches the dashboard (it did in P4), and never wrap; candidates are the
+- "Next best" rows never wrap (P3b drew the `[workspace]` tag on them; P4b
+  removed it, as Claude Swap's rows carry none); candidates are the
   routable accounts (`Row.routable`, the engine's own rule), and ties are
   broken by slot number rather than Claude Swap's slot string.
 - Codex-only: the PINNED/AUTOMATIC line with the router's reason, and `a`,
@@ -579,14 +579,37 @@ Claude Swap 1.2.0's TUI details are ported (`tui/app.py`, `tui/widgets.py`,
   `OutputModal` for a failed action ("<action> — failed").
 - Card and row badges in `_append_plan`'s order (alias, `th N%`, the plan with
   its age after 12 hours); "(ahead of pace)" on cards and "(ahead)" in rows.
-- `ui.orgTag` in every view (`tag_shown`), with `model.workspace_tag` shared
-  with `list` and `status`.
+- `ui.orgTag` in the views Claude Swap tags (`tag_shown`), with
+  `model.workspace_tag` shared with `list` and `status`.
 - Watch's title is Claude Swap's "watching all accounts" with its status text;
   the earlier account count, "updated …" and "checking usage…" are gone.
 - When codex-multi-auth's cached quota is the newer reading (it names no
   plan), `LocalBackend.usage` keeps the stored reading's plan and that
   reading's time (`Quota.plan_at`, display only, never serialized), so the
   badge matches `coswap list`.
+
+P4b (2026-11-30) ported the last differences review found
+(`tui/dashboard.py`, `tui/app.py`, `tui/widgets.py`, `tui/autoview.py`):
+
+- The menu and the account lists are plain `ListView`s: the cursor stops at
+  the first and last rows (`dashboard.py` 207-211, 291-295).
+- Choosing a disable / enable row starts the change and goes back to the main
+  menu at once (`dashboard.py` 191-194); a failure still opens the output
+  modal.
+- After the confirmation a removal starts and the remove submenu stays open
+  (`dashboard.py` 174-181, `app.py` 320-336).
+- The disable / enable rows and "Next best" carry no workspace tag
+  (`dashboard.py` 107-119, `autoview.py`); the remove rows keep `ui.orgTag`'s.
+- The switch toast, for a switch and Best pick alike, is "Switched to
+  <email>", titled "Switch" (`app.py` 276-280).
+- A card without usage says why: "usage unavailable · <note>", the note being
+  `switcher.ERROR_NOTES.get(kind, kind)` as `coswap list` prints it
+  (`widgets.py` 304-313). `LocalBackend.usage` carries the usage store's
+  `lastError` as `Quota.last_error` (display only, never serialized; no
+  `--json` change), unless a sentinel says why instead, as in `list`.
+- Nothing marks a running edit: the " · saving…" note on the menu, Switch and
+  Watch titles and the Auto-switch view's mode row is gone; the busy toast
+  covers a second action.
 
 Deliberate differences from Claude Swap:
 - Rows never wrap and never cut a usage figure: the fit drops the Codex-only
@@ -596,14 +619,13 @@ Deliberate differences from Claude Swap:
   entry's action (`→ disable`) whole.
 - A workspace label that ends in its id is tagged `[Token account · id:9d9b5f]`
   rather than nesting brackets; Claude Swap's org names carry no id.
-- The disable/enable submenu shows the workspace tag under `ui.orgTag`
-  (Claude Swap's shows none): one email can name several workspaces. So do
-  the Codex-only "Sign in again" rows and "Next best", whose rows also shorten
-  a long name so the figure stays whole.
-- The disable/enable submenu goes back only once the change is saved (a
-  failure stays there to choose again), where Claude Swap's goes back at once;
-  a removal returns to the main menu (Claude Swap's stays in the stale remove
-  list).
+- The Codex-only "Sign in again" rows carry the workspace tag under
+  `ui.orgTag`, like the remove rows. "Next best" rows shorten a long name so
+  the figure stays whole (Claude Swap's fit drops only its re-login note).
+- After a removal the remove submenu's entries follow the pool: the removed
+  account leaves the list once the snapshot is re-read, and the highlight
+  stays at its place. Claude Swap's list keeps the stale entry until it is
+  reopened.
 - Sign-in ("Add new account", "Sign in again") is refused while another action
   runs, like Claude Swap's add actions, because it leaves the app.
 - "snapshot Xm ago" is measured from the last successful read of the pool
@@ -613,8 +635,6 @@ Deliberate differences from Claude Swap:
 - The Remove confirmation always names the workspace
   (`Remove account 2 (you@example.com [Business])?`), and its body is Codex's:
   the saved login is deleted, the chats stay in Codex.
-- The switch toast adds the workspace tag where `ui.orgTag` shows it; Claude
-  Swap's names only the email.
 - The output modal shows the backend's message written for users, or a
   generic one; Claude Swap's shows the action's captured, colored output.
   A failed theme save keeps Codex's message without the exception text.
@@ -623,11 +643,14 @@ Deliberate differences from Claude Swap:
 - The plan badge is never amber: Codex reports no lapsed subscription.
 - Codex-only parts kept: the PINNED/AUTOMATIC row, the accounts panel's fit
   to the terminal height with its "… N more · w watches every account" line,
-  browser sign-in for Add, the " · saving…" note while an edit saves, and the
-  menu and list cursor wrapping from the last row to the first (Claude Swap's
-  plain `ListView` stops at the ends).
-- Claude Swap's card also names the last failure after "usage unavailable";
-  the dashboard's readings do not carry it yet (`coswap list` does).
+  and browser sign-in for Add.
+- The card's failure note shows only a failure kind Codex Swap writes
+  (`usage_store.failure_kind`: `classify_error`'s kinds with `http-<code>`,
+  and the auto-switch engine's refresh failures). Anything else in
+  `cache/usage.json`, including `classify_error`'s last resort (an
+  exception's class name, which Claude Swap's card shows), is left out, so
+  no message, URL or token from the file reaches the screen. `coswap list`
+  and `--json` still print the stored value as before.
 
 ### Not applicable to Codex
 

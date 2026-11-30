@@ -223,7 +223,8 @@ async def test_remove_confirms_the_exact_workspace_with_remove_focused_and_cance
         assert app.is_running and app.view == "confirm" and backend.actions == []
         await press(pilot, "enter")  # Remove has focus.
         assert backend.actions == [("remove", ROWS[1].ref)]
-        assert (app.view, highlighted(app)) == ("home", "Switch account…")
+        # Claude Swap stays in the remove submenu (this fixture's pool keeps the account).
+        assert (app.view, highlighted(app)) == ("remove", "2  same@example.test  [Business]")
 
 
 @pytest.mark.parametrize(("view", "action"), [("remove", "remove"), ("switch", "switch"), ("toggle", "disable")])
@@ -368,17 +369,18 @@ async def test_an_unexpected_failure_shows_a_generic_message_in_the_output_modal
         assert "fixture-sensitive" not in screen(app) + str(toasts(app))
         for close in ("escape", "q", "enter"):
             await press(pilot, close)
-            assert app.view == "toggle"  # A failure stays in the submenu to choose again.
+            # The toggle went back to the main menu when it started, as in Claude Swap.
+            assert (app.view, highlighted(app)) == ("home", "Switch account…")
             if close != "enter":
-                await press(pilot, "enter")
+                await press(pilot, *["down"] * 4, "enter", "enter")
                 assert app.view == "output"
 
 
-async def test_successful_edits_show_their_notices_and_return_to_the_menu() -> None:
+async def test_successful_edits_show_their_notices_and_go_where_claude_swap_goes() -> None:
     backend = FixtureBackend(replace(STATE, accounts=[ROWS[0], replace(ROWS[1], enabled=False, health="Disabled")]))
     async with dashboard(backend, "toggle") as (app, pilot):
-        assert highlighted(app) == "1  same@example.test  [Personal]   → disable"
-        assert has_line(app, r"2  same@example\.test  \[Business\]  \(disabled\)   → enable")
+        assert highlighted(app) == "1  same@example.test   → disable"
+        assert has_line(app, r"2  same@example\.test  \(disabled\)   → enable")
         await press(pilot, "enter")
         assert messages(app)[-1] == "Account disabled."
         assert (app.view, highlighted(app)) == ("home", "Switch account…")  # As in Claude Swap.
@@ -387,10 +389,10 @@ async def test_successful_edits_show_their_notices_and_return_to_the_menu() -> N
         assert app.view == "home"
         await press(pilot, "enter", "down", "enter")
         assert app.view == "home"
-        assert toasts(app)[-1] == ("Switched to same@example.test [Business]", "information")
+        assert toasts(app)[-1] == ("Switched to same@example.test", "information")
         assert list(app._notifications)[-1].title == "Switch"
         await press(pilot, *["down"] * 5, "enter", "enter", "y")
-        assert (app.view, highlighted(app)) == ("home", "Switch account…")
+        assert (app.view, highlighted(app)) == ("remove", "1  same@example.test  [Personal]")  # Stays.
         assert messages(app)[-1] == "Saved account removed. Its chats are still in Codex."
     assert backend.actions == [("disable", ROWS[0].ref), ("enable", ROWS[1].ref), ("switch", ROWS[1].ref),
                                ("remove", ROWS[0].ref)]
@@ -410,7 +412,7 @@ async def test_an_action_asked_for_while_another_runs_says_so_and_does_nothing()
     async with dashboard(backend, "switch") as (app, pilot):
         await pilot.press("enter")  # Switch leaves at once, as in Claude Swap.
         await wait_until(pilot, lambda: app.view == "home" and app.busy)
-        await wait_until(pilot, lambda: has_line(app, r"menu · saving…"))
+        await wait_until(pilot, lambda: has_line(app, r"menu"))
         await pilot.press("s")
         await wait_until(pilot, lambda: app.view == "switch")
         await pilot.press("down", "enter")
@@ -424,7 +426,7 @@ async def test_an_action_asked_for_while_another_runs_says_so_and_does_nothing()
         release.set()
         await settle(pilot)
         assert backend.actions == [("switch", ROWS[0].ref)]
-        assert ("Switched to same@example.test [Personal]", "information") in toasts(app)
+        assert ("Switched to same@example.test", "information") in toasts(app)
 
 
 async def test_pickers_reread_the_snapshot_when_entered() -> None:
@@ -460,7 +462,9 @@ async def test_q_quits_from_anywhere_on_the_dashboard_submenus_included(submenu:
 
 async def test_quit_from_the_menu_returns_nothing() -> None:
     async with dashboard(FixtureBackend()) as (app, pilot):
-        await pilot.press("up", "enter")  # The menu wraps from the first entry to Quit.
+        await press(pilot, *["down"] * (len(ROOT_MENU) - 1))  # The last entry: the menu does not wrap.
+        assert highlighted(app) == "Quit"
+        await pilot.press("enter")
         await pilot.pause()
         assert not app.is_running
     assert app.return_value is None
@@ -470,13 +474,13 @@ async def test_theme_enter_applies_saves_and_returns_with_a_toast() -> None:
     backend = FixtureBackend(theme="light")
     async with dashboard(backend) as (app, pilot):
         assert app.theme == "codex-swap-light"
-        await press(pilot, "up", "up", "enter")
+        await press(pilot, *["down"] * 6, "enter")
         assert (app.view, highlighted(app)) == ("theme", "  dark")
         await press(pilot, "enter")
         assert backend.actions == [("theme", "dark")]
         assert (app.view, app.theme) == ("home", "codex-swap-dark")
         assert ("Theme: dark", "information") in toasts(app)
-        await press(pilot, "up", "up", "enter")
+        await press(pilot, *["down"] * 6, "enter")
         assert has_line(app, r"● dark")
 
 
@@ -700,7 +704,7 @@ async def test_best_pick_uses_raw_headroom_needs_strictly_more_and_takes_the_ear
         assert re.search(r"^\s*⏎ Switch\s+b Best pick\s+esc Back\s+\^t Theme\s*$", screen(app), re.M)
         await press(pilot, "b")
         assert backend.actions == [("switch", rows[1].ref)]
-        assert ("Switched to same@example.test [Business]", "information") in toasts(app)
+        assert ("Switched to same@example.test", "information") in toasts(app)
         assert app.view == "switch"  # Best pick stays on the list, as in Claude Swap.
         backend.live[key(rows[0].ref)] = used(50)  # Now nobody has strictly more than the current 50.
         await press(pilot, "b")
@@ -877,7 +881,7 @@ async def test_account_submenus_keep_the_cursor_on_the_account_across_refreshes(
         backend.state = SWAPPED
         app.reload()
         await settle(pilot)
-        assert highlighted(app) == "1  same@example.test  [Business]   → disable"
+        assert highlighted(app) == "1  same@example.test   → disable"
         await press(pilot, "enter")
         assert backend.actions == [("disable", ROWS[1].ref)]
 
@@ -898,7 +902,7 @@ async def test_an_account_submenu_opened_before_the_accounts_load_starts_on_the_
         assert app.loading
         release.set()
         await settle(pilot)
-        assert highlighted(app) == "1  same@example.test  [Personal]   → disable"
+        assert highlighted(app) == "1  same@example.test   → disable"
 
 
 async def test_watch_arms_selection_with_s_and_escape_disarms_before_leaving() -> None:
@@ -915,7 +919,7 @@ async def test_watch_arms_selection_with_s_and_escape_disarms_before_leaving() -
         await press(pilot, "s", "up", "enter")
         assert backend.actions == [("switch", ROWS[0].ref)]
         assert (app.view, listview.index) == ("watch", None)  # Enter switches and keeps watching.
-        assert "Switched to same@example.test [Personal]" in messages(app)
+        assert "Switched to same@example.test" in messages(app)
         await press(pilot, "s", "q")  # q disarms like Escape.
         assert (app.view, listview.index) == ("watch", None)
         await press(pilot, "escape")
@@ -954,7 +958,7 @@ async def test_a_large_pool_on_a_small_terminal_keeps_the_menu_reachable() -> No
         assert "● active" in text and re.search(r"… \d+ more · w watches every account", text)
         # The whole main menu is on screen at 24 rows, without scrolling.
         assert all(re.search(rf"^\s+{re.escape(label)}$", text, re.M) for label, _ in ROOT_MENU)
-        await press(pilot, "up")
+        await press(pilot, *["down"] * (len(ROOT_MENU) - 1))
         assert highlighted(app) == "Quit" and "Quit" in screen(app)
 
 
@@ -1037,8 +1041,7 @@ async def test_switch_leaves_at_once_and_reports_with_a_switched_to_toast() -> N
         await settle(pilot)
         assert backend.actions == [("switch", ROWS[1].ref)]
         last = list(app._notifications)[-1]
-        assert (last.message, last.title, last.severity) == ("Switched to same@example.test [Business]", "Switch",
-                                                              "information")
+        assert (last.message, last.title, last.severity) == ("Switched to same@example.test", "Switch", "information")
 
 
 async def test_a_click_on_a_switch_card_switches_and_a_click_while_only_watching_does_nothing() -> None:
@@ -1128,7 +1131,8 @@ async def test_cards_and_rows_carry_the_alias_threshold_plan_and_pace_badges() -
 @pytest.mark.parametrize(("mode", "tagged"), [("auto", {"1", "2"}), ("on", {"1", "2", "3"}), ("off", set())])
 async def test_every_view_tags_rows_by_ui_org_tag(mode: str, tagged: set[str]) -> None:
     """Claude Swap's app.tag_shown: on always, off never, auto only where another saved account has the
-    same email. The tag folds a label's id in ("[Token account · id:9d9b5f]")."""
+    same email. The tag folds a label's id in ("[Token account · id:9d9b5f]"). As in Claude Swap, the
+    disable / enable rows, the switch toast and Next best carry no tag in any mode."""
     settings.set_setting("ui.orgTag", mode)
     rows = [replace(ROWS[0], workspace="Token account [id:9d9b5f]"), ROWS[1],
             Row(ref=AccountRef("record-9", "Solo"), slot=3, email="solo@example.test", workspace="Solo",
@@ -1147,7 +1151,8 @@ async def test_every_view_tags_rows_by_ui_org_tag(mode: str, tagged: set[str]) -
         for submenu, tail in (("toggle", "   → disable"), ("remove", "")):
             await press(pilot, *["down"] * SUBMENU_INDEX[submenu], "enter")
             for slot in "123":
-                assert has_line(app, rf"{slot}  {emails[slot]}@example\.test{tag(slot)}{tail}")
+                shown = "" if submenu == "toggle" else tag(slot)
+                assert has_line(app, rf"{slot}  {emails[slot]}@example\.test{shown}{tail}")
             await press(pilot, "escape")
         await press(pilot, *["down"] * SUBMENU_INDEX["add"], "enter")
         for slot in "123":
@@ -1157,12 +1162,12 @@ async def test_every_view_tags_rows_by_ui_org_tag(mode: str, tagged: set[str]) -
         for slot in "123":
             assert has_line(app, rf"{slot}  {emails[slot]}@example\.test{tag(slot)}(   ● active)?")
         await press(pilot, "enter")  # The cursor starts on the selected account, #3.
-        assert ("Switched to solo@example.test" + ("" if "3" not in tagged else " [Solo]"), "information") in toasts(app)
+        assert ("Switched to solo@example.test", "information") in toasts(app)
         await press(pilot, "g")
         candidates = app.screen.query_one("#candidates", Static).content
         assert isinstance(candidates, Text)
         for slot in "12":
-            assert re.search(rf"^   {slot}  {emails[slot]}@example\.test{tag(slot)}  usage unknown$", candidates.plain,
+            assert re.search(rf"^   {slot}  {emails[slot]}@example\.test  usage unknown$", candidates.plain,
                              re.M), candidates.plain
 
 
@@ -1175,6 +1180,8 @@ async def test_nothing_wraps_at_80x24_and_120x40_and_usage_figures_stay_whole(si
             for i, label in enumerate(["Token account [id:9d9b5f]", "Engineering (team, role:owner) [id:aa11bb]",
                                        "Token account [id:cc22dd]", "Personal workspace with a long name"])]
     rows[2] = replace(rows[2], email=rows[0].email)  # One email with two workspaces: tagged under auto.
+    # Too long for a Next best row at 80 columns, which carries no tag: the name must give way.
+    rows[3] = replace(rows[3], email="firstname.middlename.lastname3@engineering.company-domain.example")
     live = {key(row.ref): Quota(observed_at=now, five_hour=Window(42, now + 3_600_000),
                                 weekly=Window(77, now + 2 * 86_400_000, 604800), plan_type="business") for row in rows}
     backend = FixtureBackend(Snapshot(accounts=rows, selected=rows[0], last_routed=rows[1], mode="pinned"), live=live)
@@ -1207,6 +1214,7 @@ async def test_nothing_wraps_at_80x24_and_120x40_and_usage_figures_stay_whole(si
         rows = candidates.plain.splitlines()[1:]
         assert len(rows) == 3 and all(re.fullmatch(r"   \d  .*  7d  77% used( \(line 85%\))?", row) for row in rows), rows
         assert all(len(row) <= width - 4 for row in rows), rows
+        assert any("…" in row for row in rows) == (width == 80), rows
 
 
 async def test_on_the_real_backend_the_plan_badge_keeps_the_stored_plan_and_its_age_under_a_newer_cached_quota(
@@ -1247,4 +1255,239 @@ async def test_on_the_real_backend_the_plan_badge_keeps_the_stored_plan_and_its_
     async with app.run_test(size=(120, 40)) as pilot:
         await wait_until(pilot, lambda: has_line(app, r"1  a@example\.test   ● active   · Plus \(13h ago\)"), tries=250)
         assert has_line(app, r"5h [━╸─]+  44%")  # The cached quota's reading.
+    assert asked == []
+
+
+# Claude Swap 1.2.0 parity, second pass: the lists, the submenus' returns, the toast, the card's note
+# and no saving note.
+
+async def test_lists_stop_at_their_first_and_last_rows() -> None:
+    """Claude Swap's menu and account lists are plain ListViews (dashboard.py 207-211, 291-295): ↓ on the
+    last row and ↑ on the first stay put, in the menu, its submenus, Switch and an armed Watch."""
+
+    async def stays(pilot: Pilot, keys: str, row: str) -> None:
+        for name in keys.split():  # One at a time: two steps round a short list would land where they began.
+            await press(pilot, name)
+            assert highlighted(pilot.app) == row, name  # type: ignore[arg-type]
+
+    async with dashboard(FixtureBackend()) as (app, pilot):
+        await stays(pilot, "up k", "Switch account…")
+        await press(pilot, *["down"] * (len(ROOT_MENU) - 1))
+        await stays(pilot, "down j", "Quit")
+        await press(pilot, "up", "up", "enter")  # Remove account…
+        assert app.view == "remove"
+        await stays(pilot, "up", "1  same@example.test  [Personal]")
+        await press(pilot, "down", "down")
+        await stays(pilot, "down", "← back")
+        await press(pilot, "escape", "s")
+        await stays(pilot, "up k", ROWS[0].label)
+        await press(pilot, "down")
+        await stays(pilot, "down j", ROWS[1].label)
+        await press(pilot, "escape", "w", "s")
+        await stays(pilot, "up k", ROWS[0].label)
+        await press(pilot, "down")
+        await stays(pilot, "down j", ROWS[1].label)
+
+
+async def test_disable_enable_goes_back_at_once_while_the_change_saves() -> None:
+    """Claude Swap's toggle starts the change and goes back to the main menu at once (dashboard.py
+    191-194), also when the change is refused because another action runs."""
+    backend = FixtureBackend()
+    release = threading.Event()
+
+    def change(action: Operation, target: AccountRef | None) -> None:
+        release.wait(5)
+        backend.actions.append((action, target))
+
+    backend.change = change  # type: ignore[method-assign]
+    async with dashboard(backend, "toggle") as (app, pilot):
+        await pilot.press("down", "enter")
+        await wait_until(pilot, lambda: app.view == "home" and highlighted(app) == "Switch account…")
+        assert app.busy and backend.actions == []  # Back before the change was saved.
+        assert has_line(app, r"menu")
+        await pilot.press(*["down"] * 4, "enter")
+        await wait_until(pilot, lambda: app.view == "toggle" and highlighted(app) == "1  same@example.test   → disable")
+        await pilot.press("enter")  # Refused: the first change still runs. The menu goes back all the same.
+        await wait_until(pilot, lambda: app.view == "home" and messages(app).count(BUSY) == 1)
+        release.set()
+        await settle(pilot)
+        assert backend.actions == [("disable", ROWS[1].ref)]
+        assert messages(app)[-1] == "Account disabled."
+        assert (app.view, highlighted(app)) == ("home", "Switch account…")
+
+
+async def test_remove_stays_in_its_submenu_and_the_account_leaves_the_list_once_re_read() -> None:
+    """Claude Swap starts the removal and stays in the remove submenu (dashboard.py 174-181, app.py
+    320-336). Codex Swap's entries follow the pool: the removed account leaves the list once the
+    snapshot is re-read, and the highlight stays at its place."""
+    other = Row(ref=AccountRef("record-2", "Team"), slot=3, email="other@example.test", workspace="Team",
+                health="Ready", enabled=True)
+    backend = FixtureBackend(replace(STATE, accounts=[*ROWS, other]))
+    release = threading.Event()
+
+    def change(action: Operation, target: AccountRef | None) -> None:
+        release.wait(5)
+        backend.actions.append((action, target))
+        kept = [row for row in backend.state.accounts if row.ref != target]
+        backend.state = replace(backend.state, accounts=[replace(row, slot=slot) for slot, row in enumerate(kept, 1)])
+
+    backend.change = change  # type: ignore[method-assign]
+    async with dashboard(backend, "remove") as (app, pilot):
+        await press(pilot, "down", "enter")
+        assert app.view == "confirm"
+        await pilot.press("y")
+        await wait_until(pilot, lambda: app.view == "remove" and app.busy)
+        assert highlighted(app) == "2  same@example.test  [Business]"  # Listed until the pool is re-read.
+        assert has_line(app, r"menu › remove account")
+        release.set()
+        await settle(pilot)
+        assert backend.actions == [("remove", ROWS[1].ref)]
+        assert messages(app)[-1] == "Saved account removed. Its chats are still in Codex."
+        assert app.view == "remove"
+        # One same@ account is left, so ui.orgTag's auto no longer tags it.
+        assert [has_line(app, pattern) for pattern in (r"1  same@example\.test", r"2  other@example\.test",
+                                                       r"← back", r"\d  same@example\.test  \[Business\]")] == \
+            [True, True, True, False]
+        assert highlighted(app) == "2  other@example.test"
+
+
+async def test_the_switch_toast_names_the_email_only_for_a_switch_and_best_pick() -> None:
+    """Claude Swap's switch toast (app.py 276-280): "Switched to <email>", titled "Switch", with no
+    workspace tag even where ui.orgTag shows one."""
+    settings.set_setting("ui.orgTag", "on")
+    now = time.time() * 1000
+    live = {key(ROWS[0].ref): Quota(observed_at=now, five_hour=Window(80)),
+            key(ROWS[1].ref): Quota(observed_at=now, five_hour=Window(10))}
+    backend = FixtureBackend(live=live)
+    async with dashboard(backend, "switch") as (app, pilot):
+        await press(pilot, "b")
+        await press(pilot, "down", "enter")
+        assert backend.actions == [("switch", ROWS[1].ref)] * 2
+        switched = [(item.message, item.title) for item in app._notifications if item.title == "Switch"]
+        assert switched == [("Switched to same@example.test", "Switch")] * 2
+
+
+async def test_nothing_marks_a_running_edit() -> None:
+    """Claude Swap shows nothing while an action runs (its busy toast covers a second action): no note on
+    the menu title, the Switch and Watch titles or the Auto-switch view's mode row."""
+    backend = FixtureBackend()
+    release = threading.Event()
+
+    def change(action: Operation, target: AccountRef | None) -> None:
+        release.wait(10)
+        backend.actions.append((action, target))
+
+    backend.change = change  # type: ignore[method-assign]
+    async with dashboard(backend, "switch") as (app, pilot):
+        await pilot.press("enter")
+        await wait_until(pilot, lambda: app.view == "home" and app.busy)
+        for keys, view, title in ((("down", "down", "down", "down", "enter"), "toggle", r"menu › disable / enable"),
+                                  (("escape",), "home", r"menu"), (("s",), "switch", r"switch to which account\?"),
+                                  (("escape", "w"), "watch", r"watching all accounts"),
+                                  (("escape", "g"), "auto", r"PINNED   selected #1 · last routed — · 2 accounts")):
+            await pilot.press(*keys)
+            await wait_until(pilot, lambda: app.view == view and has_line(app, title))
+            assert app.busy and "saving" not in screen(app)
+        release.set()
+        await pilot.press("escape")
+        await settle(pilot)
+        assert backend.actions == [("switch", ROWS[0].ref)]
+
+
+async def test_a_cards_failure_note_follows_the_latest_pass_and_never_wraps() -> None:
+    """The note is the last failure the usage store kept (Backend.usage's display-only field): a later
+    pass's kind replaces it, and a long note is cut at the edge rather than wrapped."""
+    now = time.time() * 1000
+
+    def failed(kind: str) -> dict[str, Quota]:
+        return {key(ROWS[1].ref): Quota(observed_at=now, unavailable=True, last_error=kind)}
+
+    backend = FixtureBackend(live=failed("http-429"))
+    async with dashboard(backend, "watch", size=(80, 24)) as (app, pilot):
+        assert has_line(app, r"usage unavailable · http-429")
+        assert app.last_error(ROWS[1]) == "http-429"
+        backend.live = failed("identity-mismatch")
+        await press(pilot, "f")
+        assert has_line(app, r"usage unavailable · the usage response named another user or workspace")
+        backend.live = failed("tls-cert")
+        await press(pilot, "f")
+        line = next(line for line in screen(app).splitlines() if "usage unavailable ·" in line)
+        assert line.strip().startswith("usage unavailable · the TLS certificate was refused") and line.endswith("…")
+        assert all(len(shown) <= 80 for shown in screen(app).splitlines())
+        assert has_line(app, r"usage unavailable")  # The selected account has no failure to name.
+
+
+def _seed_failures(failures: dict[str, object]) -> None:
+    """Usage rows (by fixture account name) with no reading and a stored lastError, in backoff so no pass
+    asks again."""
+    import json
+
+    from autoswitch_fixtures import keyof
+    from codex_swap import data_paths
+    now = time.time()
+    rows = {keyof(name): {"lastAttemptAt": now - 60, "consecutiveFailures": 2, "lastError": stored,
+                          "backoffUntil": now + 3600} for name, stored in failures.items()}
+    path = data_paths.usage_cache_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"schemaVersion": 1, "accounts": rows}))
+
+
+def _no_requests(monkeypatch: pytest.MonkeyPatch) -> list[object]:
+    from codex_swap import usage_store
+    asked: list[object] = []
+    monkeypatch.setattr(usage_store, "fetch_outcomes", lambda accounts, *_, **__: (asked.extend(accounts), {})[1])
+    return asked
+
+
+@pytest.mark.parametrize(("stored", "note"), [
+    ("http-429", "http-429"), ("identity-mismatch", "the usage response named another user or workspace")])
+async def test_on_the_real_backend_a_card_without_usage_names_the_last_failure_as_coswap_list_does(
+        monkeypatch: pytest.MonkeyPatch, stored: str, note: str) -> None:
+    """Claude Swap's card (widgets.py 304-313): "usage unavailable · <note>", in the words `coswap list`
+    prints after "usage unavailable" (switcher.ERROR_NOTES), on the main menu's card and on Watch."""
+    from autoswitch_fixtures import keyof, write_pool
+    from codex_swap.local import LocalBackend
+    from codex_swap.switcher import usage_lines
+
+    asked = _no_requests(monkeypatch)
+    write_pool("ab")
+    _seed_failures({"a": stored, "b": stored})
+    shown = LocalBackend().usage(threading.Event())[keyof("a")]
+    assert (shown.unavailable, shown.five_hour, shown.weekly, shown.last_error) == (True, None, None, stored)
+    listed = LocalBackend().account_usage()[keyof("a")]
+    row = LocalBackend().snapshot().accounts[0]
+    assert re.sub(r"\x1b\[[0-9;]*m", "", usage_lines(listed, row, time.time())[0]) == f"usage unavailable ({note})"
+    app = CodexSwapApp(LocalBackend())
+    async with app.run_test(size=(80, 24)) as pilot:
+        await wait_until(pilot, lambda: has_line(app, rf"1  a@example\.test   ● active") and has_line(
+            app, rf"usage unavailable · {re.escape(note)}"), tries=250)
+        await press(pilot, "w")
+        await wait_until(pilot, lambda: len(re.findall(rf"^\s*usage unavailable · {re.escape(note)}$", screen(app),
+                                                       re.M)) == 2, tries=250)
+        assert all(len(line) <= 80 for line in screen(app).splitlines())
+    assert asked == []
+
+
+async def test_on_the_real_backend_only_a_known_failure_kind_reaches_the_screen(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stored lastError that is not a kind this code writes (a URL, a message, a token, control
+    characters, an exception's class name) never reaches the card, and neither does a kept failure
+    while a sentinel says why instead (a disabled account, an expired token), as in `coswap list`."""
+    from autoswitch_fixtures import account, keyof, write_pool
+    from codex_swap.local import LocalBackend
+
+    asked = _no_requests(monkeypatch)
+    junk = {"a": "https://chatgpt.com/backend-api/wham/usage?fixture=1", "b": "Usage request failed: upstream said no",
+            "c": "eyJhbGciOiJub25lIn0.eyJzdWIiOiJmaXh0dXJlIn0.sig", "d": "http-429\x1b[2J", "e": "KeyError"}
+    write_pool([account(name) for name in junk] + [account("f", enabled=False), account("g", expiresAt=0)])
+    _seed_failures({**junk, "f": "http-429", "g": "http-429"})
+    found = LocalBackend().usage(threading.Event())
+    assert {name: found[keyof(name)].last_error for name in "abcdefg"} == dict.fromkeys("abcdefg")
+    assert all(found[keyof(name)].unavailable for name in "abcdefg")
+    app = CodexSwapApp(LocalBackend(), "watch")
+    async with app.run_test(size=(120, 60)) as pilot:
+        await wait_until(pilot, lambda: len(re.findall(r"^\s*usage unavailable$", screen(app), re.M)) == 7, tries=250)
+        text = screen(app)
+        assert "·  usage" not in text and "usage unavailable ·" not in text
+        for fragment in ("chatgpt.com", "upstream", "eyJ", "KeyError", "\x1b"):
+            assert fragment not in text
     assert asked == []

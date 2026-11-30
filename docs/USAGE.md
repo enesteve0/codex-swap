@@ -151,7 +151,9 @@ whole.
 
 - **usage unknown** on a bar: that window was not reported, or its reset has
   passed, even if the other window has data.
-- **usage unavailable**: no usable reading for the account.
+- **usage unavailable**: no usable reading for the account. After a failed
+  request the card says why, in the words `list` uses, for example
+  `usage unavailable · http-429`.
 - A dimmed bar is stale: older than five minutes or kept after a failed
   refresh. The card header shows the reading's age, such as `· 12m ago`.
 - An account that needs sign-in, has a disabled workspace or is cooling down
@@ -159,8 +161,9 @@ whole.
 
 `coswap list` prints each account as `2: dev (you@example.com) [Business]
 (active) · Plus`: the alias, the workspace tag (by default only where two
-accounts share an email; `config set ui.orgTag on|off|auto`; every dashboard
-view follows the same rule), `(active)` for
+accounts share an email; `config set ui.orgTag on|off|auto`; the dashboard
+follows the same rule, except that its disable / enable rows, "Next best" and
+switch notification name the email only, as Claude Swap's do), `(active)` for
 the selected account, `(disabled)`, and the plan the last reading named. A
 workspace label that already ends in its id is tagged once, as
 `[Token account · id:9d9b5f]`; `--json` keeps the label as saved. Below
@@ -182,7 +185,7 @@ entry, a card, a button or a key in the footer does what its key does.
 
 | Key | Where | Action |
 | --- | --- | --- |
-| ↑ ↓ (also `j` `k` on the main menu, Switch account and Watch accounts), Enter | Menus and lists | Move and choose. |
+| ↑ ↓ (also `j` `k` on the main menu, Switch account and Watch accounts), Enter | Menus and lists | Move and choose. The cursor stops at the first and last rows. |
 | Escape, ← | Submenus | Go back one level (no footer hint, as in Claude Swap). |
 | `q` | Main menu and its submenus | Quit. Quitting stops the dashboard's polling and, after a live auto-switch engine has handed its pin back, the dashboard. |
 | `s`, `w`, `g` | Main menu | Open Switch account, Watch accounts or Auto-switch view. |
@@ -200,14 +203,17 @@ entry, a card, a button or a key in the footer does what its key does.
 | Ctrl+T | Any screen | Cycle the theme: dark, light, auto. Each step is saved. |
 | Ctrl+C | Any screen | Quit, as `q` does on the main menu. A second Ctrl+C while a live engine hands its pin back closes the dashboard at once; the process still ends only after the hand-back. |
 
-Results such as `Switched to you@example.com` appear as short notifications;
-an action asked for while another is still saving says `Another action is
-still running` and does nothing. A failed action opens a message titled with
-the action (for example `Switch to account 2 — failed`) that says why, without
-tokens or upstream details. Watch's title adds `snapshot 2m ago` when the
-shown accounts have not been re-read for a minute, and `refreshing 4s` while
-a usage refresh has taken more than one tick. A highlighted account stays
-highlighted when a refresh reorders the list.
+Results such as `Switched to you@example.com` appear as short notifications.
+Nothing on screen marks an action while it saves; another action asked for
+meanwhile says `Another action is still running` and does nothing. Choosing
+an account under Disable / enable account starts the change and returns to
+the main menu at once; Remove account stays on its list, which drops the
+removed account once the change is saved. A failed action opens a message
+titled with the action (for example `Switch to account 2 — failed`) that says
+why, without tokens or upstream details. Watch's title adds `snapshot 2m ago`
+when the shown accounts have not been re-read for a minute, and
+`refreshing 4s` while a usage refresh has taken more than one tick. A
+highlighted account stays highlighted when a refresh reorders the list.
 
 ## Command reference
 

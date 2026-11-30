@@ -40,7 +40,7 @@ from textual.worker import Worker, WorkerState
 from ..autoswitch import AutoSwitchEvent, pct_label
 from ..backend import BackendError
 from ..lines import binding_window
-from ..model import Row, key, workspace_tag
+from ..model import Row, key
 from ..poll_policy import relevant_windows
 from ..settings import SETTING_SPECS
 from .base import CodexScreen
@@ -177,7 +177,7 @@ class AutoScreen(CodexScreen):
         app = self.codex
         snapshot = app.snapshot
         self.query_one(AccountsPanel).refresh(layout=True)
-        self.query_one(ModeRow).show(snapshot, app.saving_note)
+        self.query_one(ModeRow).show(snapshot)
         reason = self.query_one("#auto-reason", Static)
         reason.update(snapshot.reason if snapshot is not None else "")
         reason.display = bool(snapshot is not None and snapshot.reason)
@@ -376,8 +376,8 @@ class AutoScreen(CodexScreen):
         The same windows and lines as the engine: each account's own line (``coswap threshold``, else
         the session threshold), the weekly line, and the session threshold as the ruler every
         account is scored on. Candidates are the accounts a pin could route to (Claude Swap's
-        switchable accounts). A row carries the workspace tag where ``ui.orgTag`` shows it, and a
-        row too wide for the box shortens the name so its figure stays whole."""
+        switchable accounts). A row names the email without a workspace tag, as Claude Swap's does,
+        and a row too wide for the box shortens the name so its figure stays whole."""
         app = self.codex
         palette = self._palette()
         settings = self._settings
@@ -395,8 +395,6 @@ class AutoScreen(CodexScreen):
             binding = binding_window(relevant_windows(app.quota(row)), line, weekly, scale=threshold)
             head = Text(f"  {row.slot:>2}  ", style=palette.foreground)
             name = Text(row.email, style=palette.foreground)
-            if app.tag_shown(row):
-                name.append(f"  {workspace_tag(row.workspace)}", style=palette.muted)
             tail = Text()
             if binding is None:
                 tail.append("  usage unknown", style=palette.muted)
