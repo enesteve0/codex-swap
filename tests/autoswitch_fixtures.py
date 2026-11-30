@@ -14,7 +14,7 @@ from typing import Any
 from codex_swap import data_paths
 from codex_swap.autoswitch import AutoSwitchEngine, AutoSwitchEvent, NoSwitchEvent, SwitchEvent
 from codex_swap.autoswitch_pool import PoolSource
-from codex_swap.model import key, ref
+from codex_swap.model import Quota, Window, key, ref
 from codex_swap.pool import paths, store
 from codex_swap.settings import AutoSwitchSettings
 from codex_swap.usage import FetchOutcome
@@ -131,7 +131,11 @@ class Harness:
     freshen: Callable[..., Any] | None = None
     alive: Callable[[int], bool] | None = None
     events: list[AutoSwitchEvent] = field(default_factory=list)
+    # Account name -> the reading the fake usage endpoint answers with.
+    replies: dict[str, Reading] = field(default_factory=dict)
     fetched: list[str] = field(default_factory=list)
+    # (account name, access token) per usage request, so a test sees which credential a read used.
+    tokens: list[tuple[str, str]] = field(default_factory=list)
     freshened: list[str] = field(default_factory=list)
     on_event: Callable[[AutoSwitchEvent], None] | None = None
     live_sessions: list[dict[str, Any]] = field(default_factory=list)
@@ -139,9 +143,11 @@ class Harness:
 
     def __post_init__(self) -> None:
         def fetch(accounts: list[dict], cancel: threading.Event, **_: Any) -> dict[str, FetchOutcome]:
+            names = [row["accountId"].removeprefix("ws-") for row in accounts]
             with self.lock:
-                self.fetched.extend(row["accountId"].removeprefix("ws-") for row in accounts)
-            return {key(ref(row)): FetchOutcome(error="http-500") for row in accounts}
+                self.fetched.extend(names)
+                self.tokens.extend((name, row["accessToken"]) for name, row in zip(names, accounts))
+            return {key(ref(row)): self._reply(name) for name, row in zip(names, accounts)}
 
         def freshen(row: dict, **_: Any) -> dict:
             with self.lock:
@@ -156,6 +162,15 @@ class Harness:
             options["alive"] = self.alive
         self.engine = AutoSwitchEngine(self.source, self.settings, self._record, **options)
         STARTED.append(self.engine)
+
+    def _reply(self, name: str) -> FetchOutcome:
+        reading = self.replies.get(name)
+        if reading is None:
+            return FetchOutcome(error="http-500")
+        now = self.clock()
+        five = None if reading.five is None else Window(reading.five, (now + reading.five_reset) * 1000, 18000)
+        weekly = None if reading.weekly is None else Window(reading.weekly, (now + reading.weekly_reset) * 1000, 604800)
+        return FetchOutcome(quota=Quota(observed_at=now * 1000, five_hour=five, weekly=weekly))
 
     def _record(self, event: AutoSwitchEvent) -> None:
         with self.lock:

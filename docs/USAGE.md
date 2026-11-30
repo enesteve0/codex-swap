@@ -76,6 +76,16 @@ polls, it fails over. `--strategy` picks the target: `best` (default),
 `weekly-first`, `consume-first` (use the account whose weekly window resets
 soonest, even below the line) or `priority-consume-first` (`coswap priority`).
 
+Routers refresh only the account they use, so while the loop keeps one account
+pinned, the other accounts' saved tokens expire after some days. Before it
+reads such an account's usage, a live run refreshes its token through the
+same refresh lease codex-multi-auth uses, so the account stays a candidate
+(`--dry-run` never does, and `--once` leaves it to a running live loop). A
+login whose refresh token was revoked is quarantined until you sign in again
+with `coswap add`. The selected account is left to the router, which refreshes
+it on its next request. `list`, `status` and the dashboard never refresh a
+token.
+
 Each event is a timestamped line, or with `--json` one JSON object per line
 (`poll`, `switch`, `no-switch` with a reason, `all-exhausted`, `sleep`,
 `error`, `account-quarantined`, `account-unquarantined` and

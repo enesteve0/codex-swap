@@ -54,7 +54,7 @@ _EMAIL = r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$"
 FOLLOWUP = "Managed Codex sessions use the new account from their next request — no restart needed."
 
 SENTINEL_NOTES = {
-    "token-expired": "token expired — refreshed when a router next uses it; retries automatically",
+    "token-expired": "token expired — refreshed when a router next uses it, or by a live auto-switch loop; retries automatically",
     "needs-sign-in": "re-login needed — sign in again: coswap add {slot}",
     "disabled": "disabled — not read until it is enabled",
     "no-workspace": "workspace disabled or missing — sign in again: coswap add {slot}",
@@ -67,6 +67,10 @@ ERROR_NOTES = {
                  "certificate store or via SSL_CERT_FILE; otherwise check for a captive portal or a wrong "
                  "system clock"),
     "identity-mismatch": "the usage response named another user or workspace",
+    # A live auto-switch loop's refresh of an expired account before reading its usage failed.
+    "invalid_grant": "the refresh token was refused — sign in again with 'coswap add'",
+    "lease-busy": "another process was refreshing this login; retried after a backoff",
+    "refresh-failed": "the token refresh failed; retried after a backoff",
 }
 
 _HEALTH_SKIP = {"Workspace disabled": "workspace disabled", "Needs sign-in": "needs sign-in",

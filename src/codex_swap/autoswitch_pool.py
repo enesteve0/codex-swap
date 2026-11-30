@@ -13,10 +13,12 @@ the Codex equivalent, with the methods the engine calls on it:
 - Usage comes only from the usage store (``usage_store.collect_usage`` in the engine's explicit
   fetch mode); a switch is the ``autoswitch`` pool op; handing a pin back is ``restore-auto``.
 - A target is freshened through ``auth.refresh.ensure_fresh`` (the shared refresh lease); Codex's
-  own ``auth.json`` is never read or written.
+  own ``auth.json`` is never read or written. A live engine also freshens an expired account
+  before reading its usage (``refresh_expired``), as Claude Swap's collection does.
 
 ``load()`` reads the pool once per tick; every other read answers from that snapshot, so one tick
-decides on one pool. Writes re-read the pool inside its transaction and re-match by identity.
+decides on one pool. The one exception is a credential this engine freshened, which replaces its
+row in the snapshot. Writes re-read the pool inside its transaction and re-match by identity.
 """
 from __future__ import annotations
 
@@ -33,12 +35,33 @@ from .auth import refresh
 from .json_output import account_ref
 from .pool import paths, store
 from .proxy import policy
+from .usage import FetchOutcome, request_blocker
 from .usage_store import UsageEntry, UsageStore, collect_usage, replan_new_active
 
 # Freshen targets whose access token expires within this window (Claude Swap's number): the
 # routers refresh a token one minute before it expires, so a target switched to is never one a
 # router must refresh on its first request.
 FRESHEN_BUFFER_MS = 10 * 60 * 1000
+
+# How long one tick's refreshes of expired accounts may run (counted from ``load()``) before the
+# rest wait for the next tick. They run one at a time, and each can take a lease wait plus a token request; without a cap a
+# stalled token endpoint could stretch one tick past a live loop's heartbeat gap (TICK_BUDGET_S).
+REFRESH_BUDGET_S = 120.0
+
+# The usage store's sentinel for an expired saved access token (usage.request_blocker).
+USAGE_TOKEN_EXPIRED = "token-expired"
+
+# How a refresh before a usage read settles that read's claim. Claude Swap's collection records a
+# failed refresh as the read's failure ("invalid_grant", "consume-busy", "refresh-failed"), so the
+# row's backoff keeps a failing account out of the due set between attempts. A refresh, or a live
+# session's skip, only releases the claim, which has already stamped the attempt.
+_REFRESH_OUTCOMES = {
+    "ok": FetchOutcome(skipped="refreshed"),
+    "skip-live-session": FetchOutcome(skipped="live-session"),
+    "invalid_grant": FetchOutcome(error="invalid_grant"),
+    "lease-busy": FetchOutcome(error="lease-busy"),
+    "transient": FetchOutcome(error="refresh-failed"),
+}
 
 
 @dataclass(frozen=True)
@@ -72,6 +95,7 @@ class PoolSource:
         self._meta = meta or AccountsMeta()
         self._live_sessions = live_sessions
         self._freshen = freshen
+        self._refresh_deadline: float | None = None  # set by load(), once per tick
         self._poll_inputs: tuple[float, float | None] = (90.0, None)
         # (pool, rows, identities), replaced as one value so a reader on another thread (a session
         # threshold change) never pairs one read's identities with another's rows.
@@ -80,10 +104,12 @@ class PoolSource:
     # The snapshot
 
     def load(self) -> None:
-        """Read the pool once for this tick. Raises store.PoolUnreadable when it cannot be read."""
+        """Read the pool once for this tick, and start the tick's refresh budget. Raises
+        store.PoolUnreadable when it cannot be read."""
         pool = store.read_pool(self.pool_path)
         accounts = list(pool["accounts"]) if pool else []
         self._snapshot = (pool, accounts, [model.key(model.ref(account)) for account in accounts])
+        self._refresh_deadline = time.monotonic() + REFRESH_BUDGET_S
 
     @property
     def _pool(self) -> dict[str, Any] | None:
@@ -201,7 +227,9 @@ class PoolSource:
     # Freshening (live only; ensure_fresh writes the pool)
 
     def freshen(self, account_key: str) -> str:
-        """Make sure a target's saved token outlives FRESHEN_BUFFER_MS before it is pinned.
+        """Make sure an account's saved token outlives FRESHEN_BUFFER_MS (a target before it is
+        pinned, or an expired account before its usage is read). The freshened credential replaces
+        the account's row in this tick's snapshot.
 
         Returns "ok", "invalid_grant" (a dead refresh token: quarantine), "lease-busy" (another
         process holds this login's refresh lease), "transient" (any other failure: try the next
@@ -214,14 +242,63 @@ class PoolSource:
             return "skip-live-session"
         freshen = self._freshen or refresh.ensure_fresh  # looked up per call, so it can be replaced
         try:
-            freshen(dict(account), pool_path=self.pool_path, skew_ms=FRESHEN_BUFFER_MS, now_ms=int(self._now_ms()))
+            fresh = freshen(dict(account), pool_path=self.pool_path, skew_ms=FRESHEN_BUFFER_MS,
+                            now_ms=int(self._now_ms()))
         except refresh.RefreshError as error:
             if error.invalidated:
                 return "invalid_grant"
             return "lease-busy" if error.reason == "coordination_error" else "transient"
         except Exception:  # noqa: BLE001 - a failed refresh is never a reason to stop the engine
             return "transient"
+        self._adopt(account_key, fresh)
         return "ok"
+
+    def _adopt(self, account_key: str, row: object) -> None:
+        """Put a freshened row in place of the account's snapshot row, matched by identity, so the
+        rest of the tick reads usage with the new credential (and never asks to refresh it again)."""
+        pool, accounts, keys = self._snapshot
+        if not isinstance(row, Mapping) or account_key not in keys or model.key(model.ref(row)) != account_key:
+            return
+        accounts = list(accounts)
+        accounts[keys.index(account_key)] = dict(row)
+        self._snapshot = (pool, accounts, keys)
+
+    def refresh_expired(self, fetch: Collection[str], *, scheduled: bool = False,
+                        cancel: threading.Event | None = None) -> dict[str, str]:
+        """Freshen each account in ``fetch`` whose saved access token expired, so the usage read
+        that follows can fetch it: Claude Swap's collection refresh. Only for a live engine's tick:
+        a refresh writes the pool, and every other surface watches read-only.
+
+        Each account is first claimed in the usage store exactly as that read will claim it
+        (``scheduled`` as in ``usage_entries_by_account``), so only an account the read would fetch
+        is refreshed, and the claim stamps the attempt. One account at a time, so each claim covers
+        its own refresh. The claim is then settled (``_REFRESH_OUTCOMES``): released for the read
+        after a refresh, recorded as a failed read after a failure. No new refresh starts once
+        the tick's ``REFRESH_BUDGET_S``, counted from ``load()``, has passed. Returns account key -> freshen status for each account
+        attempted, in pool order.
+        """
+        cancel = cancel or threading.Event()
+        statuses: dict[str, str] = {}
+        deadline = self._refresh_deadline if self._refresh_deadline is not None else time.monotonic() + REFRESH_BUDGET_S
+        for account_key in [k for k in self._keys if k in fetch]:
+            if cancel.is_set() or time.monotonic() >= deadline:
+                break  # The rest stay token-expired this tick and are tried on a later one.
+            account = self._account(account_key)
+            if account is None or request_blocker(account, self.store.clock() * 1000) != USAGE_TOKEN_EXPIRED:
+                continue
+            claims = self.store.reserve([account_key], respect_plans=False, repair_overslept=scheduled)
+            if not claims:
+                continue  # Backing off from a failed attempt, or another collector is reading it.
+            status = "transient"
+            try:
+                status = self.freshen(account_key)
+                fresh = self._account(account_key)
+                if status == "ok" and (fresh is None or request_blocker(fresh, self.store.clock() * 1000) is not None):
+                    status = "transient"  # Nothing readable came back: a failed attempt.
+            finally:
+                self.store.record({account_key: _REFRESH_OUTCOMES[status]}, claims)
+            statuses[account_key] = status
+        return statuses
 
     # Pool writes
 
