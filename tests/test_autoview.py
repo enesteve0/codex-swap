@@ -235,7 +235,7 @@ async def test_the_view_at_80x24_and_120x40(size: tuple[int, int]) -> None:
     async with auto_view(EngineBackend(), size=size) as (app, pilot):
         await eventually(pilot, lambda: "would switch" in screen(app))
         await settle(pilot)
-        assert has_line(app, r"1  a@example\.test  \[A\]   ● active")
+        assert has_line(app, r"1  a@example\.test   ● active")
         # The switch line's tick (┃) at 90% of the bar, as on Claude Swap's card.
         bar = next(line for line in lines(app) if re.fullmatch(r"\s*5h .*", line))
         cells = re.fullmatch(r"\s*5h ([━╸─┃]+)  92%  resets .*", bar)
@@ -244,8 +244,8 @@ async def test_the_view_at_80x24_and_120x40(size: tuple[int, int]) -> None:
         assert has_line(app, r"DRY-RUN   auto-switch · threshold 90% · poll every 60s")
         assert has_line(app, r"AUTOMATIC   selected #1 · last routed — · 3 accounts")
         assert has_line(app, r"Next best")
-        assert has_line(app, r"2  b@example\.test  \[B\]  5h  10% used")
-        assert has_line(app, r"3  c@example\.test  \[C\]  5h  40% used")
+        assert has_line(app, r"2  b@example\.test  5h  10% used")
+        assert has_line(app, r"3  c@example\.test  5h  40% used")
         assert has_line(app, r"— engine started: DRY-RUN \(watching only\) —")
         assert has_line(app, r"l Go live / dry-run\s+t Threshold\s+esc Back\s+\^t Theme")
         order = [re.search(r"([abc])@example\.test", line).group(1)  # type: ignore[union-attr]
@@ -264,8 +264,8 @@ async def test_next_best_judges_each_account_on_its_own_line_and_leaves_out_what
         assert has_line(app, r"DRY-RUN   auto-switch · threshold 90% · weekly 97% · poll every 60s")
         # c's 5h window is 10 points under its own 70% line; b's 7d window only 2 under the weekly line.
         candidates = [line.strip() for line in lines(app) if re.search(r"[bcd]@example\.test", line)]
-        assert candidates == ["3  c@example.test  [C]  5h  60% used (line 70%)",
-                              "2  b@example.test  [B]  7d  95% used (line 97%)"]
+        assert candidates == ["3  c@example.test  5h  60% used (line 70%)",
+                              "2  b@example.test  7d  95% used (line 97%)"]
         assert [row.routable for row in app.accounts] == [True, True, True, False]  # d: the router's marker
 
 
@@ -474,7 +474,7 @@ async def test_a_switch_chosen_during_the_hand_back_lands_after_it() -> None:
         await eventually(pilot, lambda: not app.busy)
         await settle(pilot)
         assert pinned_name() == "b" and "owner" not in state()
-        assert ("Pinned #2 b@example.test · B.", "information") in toasts(app)
+        assert ("Switched to b@example.test", "information") in toasts(app)
 
 
 async def test_going_live_again_waits_for_an_earlier_engine_still_stopping() -> None:
@@ -602,7 +602,7 @@ async def test_best_pick_pins_the_most_headroom_and_writes_nothing_when_none_is_
         await pilot.press("b")
         await settle(pilot)
         assert pinned_name() == "c" and pool()["affinityGeneration"] == 6
-        assert ("Pinned #3 c@example.test · C.", "information") in toasts(app)
+        assert ("Switched to c@example.test", "information") in toasts(app)
         assert app.view == "switch"
         before = pool_bytes()
         await pilot.press("b")

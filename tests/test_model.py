@@ -5,8 +5,9 @@ import pytest
 
 import dataclasses
 
+from codex_swap.auth.claims import account_id_candidates
 from codex_swap.model import (AmbiguousSelection, PinMoved, SelectionError, Window, clean, move, mutate, place_windows,
-                              ref, replace, rows, select_row, selected_index, swap, unroutable)
+                              ref, replace, rows, select_row, selected_index, swap, unroutable, workspace_tag)
 from codex_swap.proxy import policy
 from codex_swap.pool.record_id import derive_record_id
 
@@ -27,6 +28,38 @@ A, B, C = account("fixture-a", "Personal"), account("fixture-b", "Business"), ac
 def pool(accounts=None) -> dict:
     return {"version": 3, "accounts": [dict(x) for x in (accounts or [A, B, C])], "activeIndex": 0,
             "activeIndexByFamily": {"codex": 0}, "affinityGeneration": 7}
+
+
+@pytest.mark.parametrize(("label", "tag"), [
+    ("Business", "[Business]"),
+    ("Token account [id:9d9b5f]", "[Token account · id:9d9b5f]"),
+    ("ID token account [id:cc22dd]", "[ID token account · id:cc22dd]"),
+    ("Engineering (team, role:owner, personal) [id:aa11bb]", "[Engineering (team, role:owner, personal) · id:aa11bb]"),
+    ("Workspace …12345678", "[Workspace …12345678]"),
+    ("Team [blue]", "[Team [blue]]"),  # Only a trailing id is folded in.
+    ("[id:abc]", "[[id:abc]]"),  # No name before it: shown as it is.
+])
+def test_the_workspace_tag_folds_a_trailing_id_into_one_bracket(label: str, tag: str) -> None:
+    assert workspace_tag(label) == tag
+
+
+def test_every_label_the_claims_build_gets_an_unnested_tag() -> None:
+    """auth.claims builds "Token account [id:…]", "ID token account [id:…]" and "<name><meta> [id:…]"."""
+    import base64
+    import json
+
+    def jwt(payload: dict) -> str:
+        return "e30." + base64.urlsafe_b64encode(json.dumps(payload).encode()).rstrip(b"=").decode() + ".sig"
+
+    claim = "https://api.openai.com/auth"
+    access = jwt({claim: {"chatgpt_account_id": "acct-token-111111", "organizations": [
+        {"id": "org-named-222222", "title": "Research", "role": "owner", "is_default": True}]}})
+    identity = jwt({claim: {"chatgpt_account_id": "acct-idtok-333333"}})
+    labels = [candidate.label for candidate in account_id_candidates(access, identity)]
+    assert len(labels) >= 3 and all(label.endswith("]") for label in labels), labels
+    for label in labels:
+        tag = workspace_tag(label)
+        assert tag.count("[") == 1 and tag.count("]") == 1 and " · id:" in tag, (label, tag)
 
 
 def test_duplicate_email_requires_a_slot_and_reordered_accounts_still_target_the_record() -> None:

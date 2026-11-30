@@ -1,4 +1,4 @@
-"""The System theme's light or dark guess: ask the terminal for its background before Textual starts.
+"""The auto theme's light or dark guess: ask the terminal for its background before Textual starts.
 
 A port of Claude Swap's appearance.py (realiti4/claude-swap, MIT). The probe writes OSC 11 (the
 background color query) followed by DA1 (primary device attributes). Terminals answer in order and

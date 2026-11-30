@@ -348,6 +348,8 @@ def load_ui_settings(root: Path | None = None) -> UiSettings:
     fields = {}
     for spec in (SETTING_SPECS["ui.theme"], SETTING_SPECS["ui.orgTag"]):
         value = section.get(spec.json_key, spec.default)
+        if spec.field == "theme" and isinstance(value, str) and value.lower() == "system":
+            value = "auto"  # The earlier dashboard's name for auto.
         if value not in spec.choices:
             _logger.warning("settings.json: unsupported %s %r; using %r", spec.dotted, value, spec.default)
             value = spec.default

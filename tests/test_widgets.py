@@ -1,6 +1,7 @@
 """Usage bars, cards, compact rows and the mode badge as pure renderers (no running app)."""
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 from datetime import datetime
 
@@ -10,8 +11,8 @@ from rich.text import Text
 
 from codex_swap.backend import Snapshot
 from codex_swap.model import AccountRef, Quota, Row, Window, key
-from codex_swap.tui.widgets import (DARK, LIGHT, account_card_text, bar_cells, compact_row_text, mode_badge,
-                                    mode_summary, panel_text, shown_quota, usage_bar)
+from codex_swap.tui.widgets import (DARK, LIGHT, account_card_text, bar_cells, compact_row_text, fit_label,
+                                    mode_badge, mode_summary, panel_text, shown_quota, usage_bar)
 
 MINUTE = 60_000
 # Built from a local datetime so the clock text holds in any timezone.
@@ -276,3 +277,103 @@ def test_mode_badge_and_summary() -> None:
     automatic = Snapshot(accounts=[ROW], selected=None, last_routed=None, mode="automatic")
     assert mode_badge(automatic) == (" AUTOMATIC ", "automatic")
     assert mode_summary(automatic) == "selected — · last routed — · 1 account"
+
+
+# Claude Swap's badges, the workspace tag rule and pace (P4)
+
+DAY_MS = 86_400_000
+ALIASED = replace(ROW, alias="dev", threshold=82.5)
+PLAN = ("plus", NOW / 1000 - 60)  # The plan named by a reading a minute old.
+
+
+def weekly(used: float, *, days_in: float, observed: float = NOW - MINUTE) -> Quota:
+    """A reading whose weekly window is `days_in` days into its week."""
+    reset = observed + (7 - days_in) * DAY_MS
+    return Quota(observed_at=observed, five_hour=Window(20, EVENING), weekly=Window(used, reset, 7 * 86400))
+
+
+def test_the_card_header_carries_claude_swaps_badges_in_its_order() -> None:
+    header = card(fresh(observed=NOW - 6 * MINUTE), row=ALIASED, active=True, routed=True, plan=PLAN).plain.splitlines()[0]
+    assert header == " 2  dev (me@example.test)  [Business]   ● active   ↳ last routed   th 82.5%   · Plus   · 6m ago"
+    styled = card(fresh(), row=ALIASED, active=True, plan=PLAN)
+    assert color_of(styled, "dev").bold and color_of(styled, "dev").color == Style.parse(DARK.accent).color
+    assert color_of(styled, "th 82.5%").color == Style.parse(DARK.muted).color
+    assert color_of(styled, "Plus").color == Style.parse(DARK.muted).color
+    # th uses :g, so a whole line reads "th 75%".
+    assert "   th 75%" in card(fresh(), row=replace(ROW, threshold=75.0)).plain.splitlines()[0]
+    # No alias, threshold or plan: the header is the one it always was.
+    assert card(fresh(), active=True).plain.splitlines()[0] == " 2  me@example.test  [Business]   ● active"
+
+
+def test_the_plan_badge_shows_its_age_after_two_plan_ttls_and_unknown_plans_as_named() -> None:
+    def plan_badge(age_s: float, plan: str = "team") -> str:
+        return card(fresh(), plan=(plan, NOW / 1000 - age_s)).plain.splitlines()[0].split("[Business]")[1]
+
+    assert plan_badge(12 * 3600 - 1) == "   · Team"
+    assert plan_badge(12 * 3600) == "   · Team (12h ago)"
+    assert plan_badge(3 * 86400) == "   · Team (3d ago)"
+    assert plan_badge(60, "mystery") == "   · mystery"
+    assert plan_badge(60, "") == ""
+
+
+def test_the_workspace_tag_is_drawn_only_when_shown_and_never_nested() -> None:
+    assert card(fresh(), show_tag=False, active=True).plain.splitlines()[0] == " 2  me@example.test   ● active"
+    assert compact(fresh(), show_tag=False).plain == " 2  me@example.test   5h 76% · 7d 41%"
+    token = replace(ROW, workspace="Token account [id:9d9b5f]")
+    assert card(fresh(), row=token).plain.splitlines()[0] == " 2  me@example.test  [Token account · id:9d9b5f]"
+    assert compact(fresh(), row=token).plain.startswith(" 2  me@example.test  [Token account · id:9d9b5f]   5h")
+
+
+def test_the_compact_row_carries_the_alias_badges_and_plan_before_its_usage() -> None:
+    text = compact(fresh(92, 63), row=replace(ALIASED, enabled=False), plan=PLAN)
+    assert text.plain == " 2  dev (me@example.test)  [Business]  (disabled)  th 82.5%  · Plus   5h 92% · 7d 63%"
+    assert color_of(text, "dev").bold and color_of(text, "dev").color == Style.parse(DARK.accent).color
+
+
+def test_a_weekly_window_ahead_of_pace_is_marked_on_the_card_and_the_row() -> None:
+    ahead = weekly(60, days_in=2)  # 2/7 of the week (29%) gone, 60% used: 31 points ahead.
+    on_pace = weekly(40, days_in=2)  # 11 points: within the 15-point margin.
+    lines = card(ahead).plain.splitlines()
+    assert lines[2].endswith("  (ahead of pace)") and "(ahead" not in lines[1]
+    assert "(ahead" not in card(on_pace).plain
+    assert "(ahead" not in card(weekly(60, days_in=0.5)).plain  # Hidden in the day after a reset.
+    row = compact(ahead)
+    assert row.plain.endswith("5h 20% · 7d 60% (ahead)")
+    assert color_of(row, "(ahead)").color == Style.parse(DARK.sev_warn).color
+    assert not compact(on_pace).plain.endswith("(ahead)")
+    # At its limit the row shows the reset instead, as in Claude Swap.
+    assert compact(weekly(100, days_in=2)).plain.endswith("7d 100% (resets 4d 23h)")
+
+
+def test_the_card_keeps_its_pace_marker_when_the_reset_clock_does_not_fit() -> None:
+    ahead = weekly(60, days_in=2)
+    wide, narrow = (card(ahead, width=width).plain.splitlines()[2] for width in (100, 60))
+    assert re.fullmatch(r"    7d [━╸─]{30}  60%  resets 4d 23h · \w{3} \d+ \d\d:\d\d  \(ahead of pace\)", wide)
+    assert re.fullmatch(r"    7d [━╸─]{16}  60%  resets 4d 23h  \(ahead of pace\)", narrow)
+
+
+def test_narrow_rows_shorten_the_name_and_keep_the_badges_and_every_usage_figure() -> None:
+    long = replace(ALIASED, email="firstname.lastname@company-domain.example",
+                   workspace="Engineering (team, role:owner) [id:aa11bb]")
+    for width in (60, 70, 80):
+        row = compact(fresh(92, 63), row=long, plan=PLAN, routed=True, width=width).plain
+        assert row.endswith("…  th 82.5%  · Plus   5h 92% · 7d 63%") and len(row) <= width, (width, row)
+        header = card(fresh(), row=long, plan=PLAN, active=True, width=width).plain.splitlines()[0]
+        assert header.endswith("…   ● active   th 82.5%   · Plus") and len(header) <= width, (width, header)
+
+
+def test_a_menu_row_keeps_its_action_whole_and_shortens_the_name() -> None:
+    assert fit_label("2  me@example.test", "   → disable", 40).plain == "2  me@example.test   → disable"
+    fitted = fit_label("2  firstname.lastname@company-domain.example  [Business]", "   → disable", 40)
+    assert fitted.plain == "2  firstname.lastname@compa…   → disable" and fitted.cell_len == 40
+    assert fitted.no_wrap and fitted.overflow == "ellipsis"
+    assert fit_label("Sign in again · #2 me@example.test · Business", "", 30).plain == "Sign in again · #2 me@example…"
+
+
+def test_the_panel_draws_tags_and_plans_per_row() -> None:
+    other = replace(ROW, ref=AccountRef("record-2", "ws-2"), slot=3, email="you@example.test")
+    snapshot = Snapshot(accounts=[ROW, other], selected=ROW, last_routed=None, mode="automatic")
+    text = panel_text(snapshot, lambda row: fresh(), 100, now_ms=NOW, show_tag=lambda row: row is other,
+                      plan_of=lambda row: PLAN if row is other else None).plain.splitlines()
+    assert text[0] == " 2  me@example.test   ● active"
+    assert text[-1] == " 3  you@example.test  [Business]  · Plus   5h 76% · 7d 41%"

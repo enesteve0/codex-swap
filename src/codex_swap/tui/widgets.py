@@ -1,15 +1,22 @@
 """The dashboard's palette, usage bars, account cards and rows, and the widgets the screens share.
 
-The bar, card and compact-row layout is ported from Claude Swap's tui/widgets.py and the palette
-structure from its tui/theme.py (realiti4/claude-swap, MIT), adapted to Codex rows: two windows
-(five-hour and weekly), account health instead of usage sentinels, and the pool's pin. The
-renderers are pure functions of a row, its quota and a Palette, so tests need no running app.
+The bar, card and compact-row layout, the header badges (alias, ``th N%``, the plan with its age),
+the pace markers and the row flash are ported from Claude Swap's tui/widgets.py and
+tui/dashboard.py, and the palette structure from its tui/theme.py (realiti4/claude-swap, MIT),
+adapted to Codex rows: two windows (five-hour and weekly), account health instead of usage
+sentinels, and the pool's pin. The renderers are pure functions of a row, its quota and a Palette,
+so tests need no running app.
+
+Rows never wrap. Claude Swap's fit drops the optional re-login note first and never cuts a usage
+figure; Codex has no re-login note, so its fit drops the Codex-only "↳ last routed" note (and on a
+card the reading's age) first, then shortens the name, so the usage stays whole.
 """
 from __future__ import annotations
 
 import asyncio
 import time
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING, Callable, Literal
 
 from rich.text import Text
@@ -21,7 +28,10 @@ from textual.widgets import ListItem, ListView, Static
 
 from ..backend import Snapshot
 from ..format import STALE_MS, age_text, duration_text, reset_parts, reset_passed, whole_percent
-from ..model import Quota, Row, Window, key
+from ..json_output import plan_label
+from ..model import Quota, Row, Window, key, workspace_tag
+from ..pace import compute_pace
+from ..switcher import PLAN_AGE_NOTE_S
 from ..usage_store import merge_quota
 
 if TYPE_CHECKING:
@@ -138,6 +148,13 @@ HEALTH_NOTES: dict[str, tuple[str, str, Literal["warn", "muted"]]] = {
 }
 LOADING_TEXT = "Reading saved accounts…"
 EMPTY_HINT = "No saved accounts. Choose Add account."
+# Claude Swap's dashboard.FLASH_S: how long a list row stays highlighted after its reading updates.
+FLASH_S = 1.5
+# The pace markers (Claude Swap's): the card's 7d bar and the one-line row's weekly figure.
+CARD_PACE_MARKER = "(ahead of pace)"
+ROW_PACE_MARKER = "(ahead)"
+# A plan the stored reading named, and when that reading was fetched (seconds).
+Plan = tuple[str, float]
 
 
 def shown_quota(live: Quota | None, cached: Quota | None) -> Quota | None:
@@ -165,21 +182,56 @@ def last_seen_text(quota: Quota | None, now_ms: float) -> str | None:
     return f"last seen {whole_percent(worst)}% used · {age_text(quota.observed_at, now_ms)}"
 
 
-def row_name(row: Row) -> str:
-    """The slot, email and workspace the way menus list an account: " 2  me@example.test  [Business]"."""
-    return f"{row.slot:>2}  {row.email}  [{row.workspace}]"
+def display_name(row: Row) -> str:
+    """Claude Swap's account name: "dev (me@example.test)" for an aliased account, else the email."""
+    return f"{row.alias} ({row.email})" if row.alias else row.email
+
+
+def row_name(row: Row, show_tag: bool = True) -> str:
+    """The way the menus list an account (Claude Swap's remove entries): "2  dev (me@example.test)",
+    with "  [Business]" when ``ui.orgTag`` shows the workspace tag."""
+    return f"{row.slot}  {display_name(row)}" + (f"  {workspace_tag(row.workspace)}" if show_tag else "")
+
+
+def _name(row: Row, palette: Palette, show_tag: bool) -> Text:
+    """The alias in bold accent with the email after it, or the email; then the workspace tag."""
+    name = Text()
+    if row.alias:
+        name.append(row.alias, style=f"bold {palette.accent}")
+        name.append(f" ({row.email})", style=palette.foreground)
+    else:
+        name.append(row.email, style=palette.foreground)
+    if show_tag:
+        name.append(f"  {workspace_tag(row.workspace)}", style=palette.muted)
+    return name
+
+
+def _badges(row: Row, plan: Plan | None, gap: str, palette: Palette, now_ms: float) -> Text:
+    """Claude Swap's badges after the name, in its order: ``th N%`` for an account's own switch line
+    (``:g``, so 82.5 keeps its fraction), then the plan (``_append_plan``): "· Plus", with the plan's
+    age once it has gone PLAN_AGE_NOTE_S without a newer reading."""
+    text = Text()
+    if row.threshold is not None:
+        text.append(f"{gap}th {row.threshold:g}%", style=palette.muted)
+    label = plan_label(plan[0]) if plan is not None else None
+    if plan is not None and label:
+        text.append(f"{gap}· ", style=palette.muted)
+        text.append(label, style=palette.muted)
+        if now_ms / 1000 - plan[1] >= PLAN_AGE_NOTE_S:
+            text.append(f" ({age_text(plan[1] * 1000, now_ms)})", style=palette.muted)
+    return text
 
 
 def _card_header(row: Row, palette: Palette, *, active: bool, routed: bool, age: str | None,
-                 width: int | None = None) -> Text:
-    """" 2  me@example.test  [Business]   ● active   ↳ last routed   (disabled)   · 6m ago".
+                 width: int | None = None, show_tag: bool = True, plan: Plan | None = None,
+                 now_ms: float = 0.0) -> Text:
+    """" 2  dev (me@example.test)  [Business]   ● active   ↳ last routed   (disabled)   th 85%   · Plus
+    · 6m ago": Claude Swap's header and badge order, with Codex's routing note after "● active".
 
-    With `width`, the email and workspace are shortened so the markers after them stay whole.
+    With `width`, the name and tag are shortened so the markers after them stay whole.
     """
     slot = Text(f"{row.slot:>2}  ", style=f"bold {palette.foreground}")
-    name = Text()
-    name.append(row.email, style=palette.foreground)
-    name.append(f"  [{row.workspace}]", style=palette.muted)
+    name = _name(row, palette, show_tag)
     marks = Text()
     if active:
         marks.append("   ● active", style=f"bold {palette.accent}")
@@ -187,6 +239,7 @@ def _card_header(row: Row, palette: Palette, *, active: bool, routed: bool, age:
         marks.append("   ↳ last routed", style=palette.muted)
     if not row.enabled:
         marks.append("   (disabled)", style=palette.muted)
+    marks.append(_badges(row, plan, "   ", palette, now_ms))
     if age:
         marks.append(f"   · {age} ago", style=palette.muted)
     if width is not None and slot.cell_len + name.cell_len + marks.cell_len > width:
@@ -194,15 +247,24 @@ def _card_header(row: Row, palette: Palette, *, active: bool, routed: bool, age:
     return Text.assemble(slot, name, marks)
 
 
+def _pace_marker(window: Window | None, quota: Quota) -> bool:
+    """Whether a weekly window is well ahead of the week's pace (pace.py), judged at its reading's time."""
+    result = compute_pace(window, fetched_at=quota.observed_at / 1000)
+    return bool(result and result.ahead)
+
+
 def account_card_text(row: Row, quota: Quota | None, width: int, *, now_ms: float | None = None,
                       palette: Palette = DARK, active: bool = False, routed: bool = False,
-                      threshold: float | None = None, weekly_threshold: float | None = None) -> Text:
+                      threshold: float | None = None, weekly_threshold: float | None = None,
+                      show_tag: bool = True, plan: Plan | None = None) -> Text:
     """The full card: a header line, then the 5h and 7d bars, or a health line in their place.
 
-    A header too wide for `width` drops the routing note, then the age, then shortens the email and
-    workspace; the stylesheet keeps every line from wrapping. Each bar's tick is the switch line that
-    window is judged against, as in Claude Swap: `threshold` on the 5h bar, and on the 7d bar too
-    unless `weekly_threshold` is set.
+    The header carries Claude Swap's badges (the alias, the workspace tag when ``show_tag``,
+    ``th N%``, the plan with its age). A header too wide for `width` drops the routing note, then
+    the age, then shortens the name; the stylesheet keeps every line from wrapping. Each bar's tick
+    is the switch line that window is judged against, as in Claude Swap: `threshold` on the 5h bar,
+    and on the 7d bar too unless `weekly_threshold` is set. A weekly window well ahead of the week's
+    pace ends its line with "(ahead of pace)".
     """
     now_ms = time.time() * 1000 if now_ms is None else now_ms
     note = HEALTH_NOTES.get(row.health)
@@ -211,12 +273,13 @@ def account_card_text(row: Row, quota: Quota | None, width: int, *, now_ms: floa
     age = None
     if quota is not None and usable and note is None and (stale or now_ms - quota.observed_at >= AGE_NOTE_MS):
         age = duration_text((now_ms - quota.observed_at) / 1000)
+    options = {"show_tag": show_tag, "plan": plan, "now_ms": now_ms}
     for keep_routed, keep_age in ((routed, age), (False, age), (False, None)):
-        header = _card_header(row, palette, active=active, routed=keep_routed, age=keep_age)
+        header = _card_header(row, palette, active=active, routed=keep_routed, age=keep_age, **options)  # type: ignore[arg-type]
         if header.cell_len <= width:
             break
     else:
-        header = _card_header(row, palette, active=active, routed=False, age=None, width=width)
+        header = _card_header(row, palette, active=active, routed=False, age=None, width=width, **options)  # type: ignore[arg-type]
     text = Text(no_wrap=True, overflow="ellipsis")
     text.append(header)
     if note is not None:
@@ -238,6 +301,9 @@ def account_card_text(row: Row, quota: Quota | None, width: int, *, now_ms: floa
         window: Window | None = getattr(quota, field)
         pct = None if window is None or reset_passed(window, now_ms) else window.used_percent
         suffix, suffix_full = reset_parts(window, now_ms) or ("", "")
+        if field == "weekly" and pct is not None and _pace_marker(window, quota):
+            suffix = f"{suffix}  {CARD_PACE_MARKER}" if suffix else CARD_PACE_MARKER
+            suffix_full = f"{suffix_full}  {CARD_PACE_MARKER}" if suffix_full else CARD_PACE_MARKER
         # Everything on the row but the suffix: indent, label, bar, " NNN%" or "  usage unknown", gap.
         overhead = 4 + label_width + 1 + bar_width + (15 if pct is None else 5) + 2
         # The clock goes per row, only where it fits.
@@ -273,26 +339,30 @@ def _usage_summary(row: Row, quota: Quota | None, now_ms: float, palette: Palett
         color = palette.severity(window.used_percent)
         text.append(f"{whole_percent(window.used_percent)}%", style=f"{color} dim" if stale else color)
         parts = reset_parts(window, now_ms)
-        if window.used_percent >= 100 and parts:
-            text.append(f" ({parts[0]})", style=palette.muted)
+        if window.used_percent >= 100:
+            if parts:
+                text.append(f" ({parts[0]})", style=palette.muted)
+        elif field == "weekly" and _pace_marker(window, quota):
+            text.append(f" {ROW_PACE_MARKER}", style=palette.sev_warn)
     return text
 
 
 def compact_row_text(row: Row, quota: Quota | None, *, now_ms: float | None = None, palette: Palette = DARK,
-                     routed: bool = False, width: int | None = None) -> Text:
-    """One line that never wraps: " 2  me@example.test  [Business]   5h 92% · 7d 63%".
+                     routed: bool = False, width: int | None = None, show_tag: bool = True,
+                     plan: Plan | None = None) -> Text:
+    """One line that never wraps: " 2  dev (me@example.test)  [Business]  th 85%  · Plus   5h 92% · 7d 63%".
 
-    With `width`, a row too wide drops the routing note, then shortens the email and workspace, so the
-    usage stays readable.
+    Claude Swap's mini row: the alias, the workspace tag when ``show_tag``, "(disabled)", the badges,
+    then the usage, with "(ahead)" on a weekly figure well ahead of the week's pace. With `width`, a
+    row too wide drops the routing note, then shortens the name, so the usage stays whole.
     """
     now_ms = time.time() * 1000 if now_ms is None else now_ms
     slot = Text(f"{row.slot:>2}  ", style=f"bold {palette.muted}")
-    name = Text()
-    name.append(row.email, style=palette.foreground)
-    name.append(f"  [{row.workspace}]", style=palette.muted)
+    name = _name(row, palette, show_tag)
     tail = Text()
     if not row.enabled:
         tail.append("  (disabled)", style=palette.muted)
+    tail.append(_badges(row, plan, "  ", palette, now_ms))
     tail.append("   ")
     tail.append(_usage_summary(row, quota, now_ms, palette))
     routing = Text("   ↳ last routed", style=palette.muted) if routed else Text()
@@ -325,9 +395,10 @@ def _join(blocks: list[Text]) -> Text:
 def panel_text(snapshot: Snapshot | None, quota_of: Callable[[Row], Quota | None], width: int, *,
                loading: bool = False, now_ms: float | None = None, palette: Palette = DARK,
                compact: bool = True, max_lines: int | None = None, threshold: float | None = None,
-               weekly_threshold: float | None = None) -> Text:
+               weekly_threshold: float | None = None, show_tag: Callable[[Row], bool] = lambda row: True,
+               plan_of: Callable[[Row], Plan | None] = lambda row: None) -> Text:
     """The accounts panel: the selected account as a card (its bars ticked at the switch lines), the
-    others (when `compact`) as one-line rows.
+    others (when `compact`) as one-line rows. `show_tag` is ``ui.orgTag``'s rule for each row.
 
     With `max_lines`, rows that do not fit are left out (never the card) and a last line counts them.
     """
@@ -335,16 +406,18 @@ def panel_text(snapshot: Snapshot | None, quota_of: Callable[[Row], Quota | None
         return Text(LOADING_TEXT, style=palette.muted)
     if snapshot is None or not snapshot.accounts:
         return Text(EMPTY_HINT, style=palette.muted)
+    now_ms = time.time() * 1000 if now_ms is None else now_ms
     blocks: list[Text] = []
     for row in snapshot.accounts:
         routed = _is(snapshot.last_routed, row)
         if _is(snapshot.selected, row):
             blocks.append(account_card_text(row, quota_of(row), width - 2, now_ms=now_ms, palette=palette,
                                             active=True, routed=routed, threshold=threshold,
-                                            weekly_threshold=weekly_threshold))
+                                            weekly_threshold=weekly_threshold, show_tag=show_tag(row),
+                                            plan=plan_of(row)))
         elif compact:
             blocks.append(compact_row_text(row, quota_of(row), now_ms=now_ms, palette=palette, routed=routed,
-                                           width=width))
+                                           width=width, show_tag=show_tag(row), plan=plan_of(row)))
     if not blocks:
         return Text("no account selected", style=palette.muted)
     text = _join(blocks)
@@ -409,7 +482,8 @@ class AccountsPanel(Static):
         app: CodexSwapApp = self.app  # type: ignore[assignment]
         return panel_text(app.snapshot, app.quota, width, loading=app.loading, max_lines=max_lines,
                           palette=Palette.from_theme(app.current_theme), compact=self._compact,
-                          threshold=app.threshold_pct, weekly_threshold=app.weekly_threshold_pct)
+                          threshold=app.threshold_pct, weekly_threshold=app.weekly_threshold_pct,
+                          show_tag=app.tag_shown, plan_of=app.plan)
 
     def get_content_height(self, container: Size, viewport: Size, width: int) -> int:
         # Ask for the whole panel; the CSS max-height caps it and render() fits what is left.
@@ -432,7 +506,8 @@ class AccountCard(Static):
         return account_card_text(self.row, app.quota(self.row), self.size.width or 80,
                                  palette=Palette.from_theme(app.current_theme),
                                  active=snapshot is not None and _is(snapshot.selected, self.row),
-                                 routed=snapshot is not None and _is(snapshot.last_routed, self.row))
+                                 routed=snapshot is not None and _is(snapshot.last_routed, self.row),
+                                 show_tag=app.tag_shown(self.row), plan=app.plan(self.row))
 
 
 class AccountItem(ListItem):
@@ -453,11 +528,36 @@ class AccountItem(ListItem):
         card.refresh(layout=True)
 
 
-class MenuItem(ListItem):
-    """One menu row: a label, the kind of choice and its target (a view, a Row or a theme)."""
+def fit_label(head: str, tail: str, width: int) -> Text:
+    """One menu row cut to `width` without wrapping: the head (an account's name) is shortened with
+    an ellipsis so the tail (what choosing the row does, such as "   → disable") stays whole."""
+    text = Text(head + tail, no_wrap=True, overflow="ellipsis")
+    if width > 0 and text.cell_len > width:
+        name = Text(head)
+        name.truncate(max(1, width - Text(tail).cell_len), overflow="ellipsis")
+        text = Text.assemble(name, tail, no_wrap=True, overflow="ellipsis")
+    return text
 
-    def __init__(self, label: str, kind: str, target: object = None, *, muted: bool = False) -> None:
-        content = Static(label, markup=False)
+
+class MenuLabel(Static):
+    """A menu row's text, fitted to its width on every render (fit_label). ``content`` keeps the
+    whole label."""
+
+    def __init__(self, head: str, tail: str = "") -> None:
+        super().__init__(head + tail, markup=False)
+        self.head, self.tail = head, tail
+
+    def render(self) -> Text:
+        return fit_label(self.head, self.tail, self.size.width)
+
+
+class MenuItem(ListItem):
+    """One menu row: a label, the kind of choice and its target (a view, a Row or a theme). A label
+    given as (head, tail) keeps its tail whole when the row is too narrow."""
+
+    def __init__(self, label: str | tuple[str, str], kind: str, target: object = None, *, muted: bool = False) -> None:
+        head, tail = label if isinstance(label, tuple) else (label, "")
+        content = MenuLabel(head, tail)
         if muted:
             content.add_class("menu-item-muted")
         super().__init__(content)
@@ -467,9 +567,6 @@ class MenuItem(ListItem):
     def ident(self) -> tuple[str, object]:
         """What the row stands for, stable across refreshes: accounts by model.key, never by slot."""
         return self.kind, key(self.target.ref) if isinstance(self.target, Row) else self.target
-
-    def set_label(self, label: str) -> None:
-        self.query_one(Static).update(label)
 
 
 class Choices(ListView):
@@ -489,32 +586,57 @@ class Choices(ListView):
 
 
 class AccountList(Choices):
-    """Account cards whose highlight follows the account (model.key) across refreshes, never the position."""
+    """Account cards whose highlight follows the account (model.key) across refreshes, never the position.
+
+    A row whose reading has just updated flashes for FLASH_S (Claude Swap's ``_flash_updated``).
+    """
 
     def __init__(self, *, id: str | None = None) -> None:
         super().__init__(id=id, initial_index=None)
         self._lock = asyncio.Lock()
+        # Each account's shown reading time (model.key → observed_at), from the last redraw.
+        self._stamps: dict[str, float | None] = {}
 
-    async def show(self, rows: list[Row], *, armed: bool, home: str | None = None) -> None:
-        """Show `rows`. With `armed`, keep the highlighted account, else stay near its place, else go to `home`."""
+    async def show(self, rows: list[Row], *, armed: bool, home: str | None = None,
+                   stamps: dict[str, float | None] | None = None) -> None:
+        """Show `rows`. With `armed`, keep the highlighted account, else stay near its place, else go to `home`.
+
+        `stamps` (model.key → the shown reading's time) flashes each row whose reading changed since
+        the last call; the first call sets the baseline, so opening the list flashes nothing.
+        """
         async with self._lock:
-            items = [node for node in self.children if isinstance(node, AccountItem)]
-            keys = [key(row.ref) for row in rows]
-            if keys == [item.key for item in items]:
-                for item, row in zip(items, rows):
-                    item.set_row(row)
-                return
-            current = self.highlighted_child
-            kept = current.key if isinstance(current, AccountItem) else None
-            previous = self.index
-            await self.clear()
-            await self.extend(AccountItem(row) for row in rows)
-            if not armed or not rows:
-                self.index = None
-            elif kept in keys:
-                self.index = keys.index(kept)
-            elif previous is not None:
-                # The highlighted entry changed (a stale selection): stay at its place so the user can choose again.
-                self.index = min(previous, len(rows) - 1)
-            else:
-                self.index = keys.index(home) if home in keys else 0
+            await self._show(rows, armed=armed, home=home)
+            if stamps is not None:
+                self._flash_updated(stamps)
+
+    def _flash_updated(self, stamps: dict[str, float | None]) -> None:
+        """Briefly highlight the rows whose reading just advanced."""
+        if self._stamps:
+            changed = {id_ for id_, stamp in stamps.items() if stamp is not None and stamp != self._stamps.get(id_)}
+            for item in self.query(AccountItem):
+                if item.key in changed and not item.has_class("flash"):
+                    item.add_class("flash")
+                    self.set_timer(FLASH_S, partial(item.remove_class, "flash"))
+        self._stamps = dict(stamps)
+
+    async def _show(self, rows: list[Row], *, armed: bool, home: str | None) -> None:
+        items = [node for node in self.children if isinstance(node, AccountItem)]
+        keys = [key(row.ref) for row in rows]
+        if keys == [item.key for item in items]:
+            for item, row in zip(items, rows):
+                item.set_row(row)
+            return
+        current = self.highlighted_child
+        kept = current.key if isinstance(current, AccountItem) else None
+        previous = self.index
+        await self.clear()
+        await self.extend(AccountItem(row) for row in rows)
+        if not armed or not rows:
+            self.index = None
+        elif kept in keys:
+            self.index = keys.index(kept)
+        elif previous is not None:
+            # The highlighted entry changed (a stale selection): stay at its place so the user can choose again.
+            self.index = min(previous, len(rows) - 1)
+        else:
+            self.index = keys.index(home) if home in keys else 0

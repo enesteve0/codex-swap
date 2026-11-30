@@ -6,7 +6,9 @@ Codex: pick a saved ChatGPT account and workspace, watch its usage, or let the
 router select an eligible account while a managed conversation stays open.
 
 The dashboard opens with `codex-swap`, or the short alias `coswap`. Use ↑ and ↓
-to move, Enter to select, Escape to go back, and `q` to quit from the main menu.
+(or the mouse) to move, Enter to select, Escape or ← to go back, and `q` to
+quit from anywhere on the dashboard; `Ctrl+T` cycles the dark, light and auto
+themes.
 
 ## Quick start
 

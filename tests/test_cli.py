@@ -368,6 +368,25 @@ def test_the_workspace_tag_follows_ui_org_tag(capsys) -> None:
     assert has_line(cli(capsys, "list")[1], r"  1: test@example.test \(active\)")
 
 
+def test_list_and_status_draw_a_workspace_label_with_its_id_as_one_tag_and_json_keeps_the_label(capsys) -> None:
+    """A label that already ends in its id (auth.claims) is tagged "[Token account · id:9d9b5f]", not
+    "[Token account [id:9d9b5f]]". Display only: the pool keeps the label and --json prints it as is."""
+    write_pool([entry(0, name="Token account [id:9d9b5f]"), entry(1, name="Research (role:owner) [id:aa11bb]")],
+               pinnedAccountIndex=1)
+    before = Path(paths.pool_path()).read_bytes()
+    out = cli(capsys, "list")[1]
+    assert has_line(out, r"  1: test@example\.test \[Token account · id:9d9b5f\]")
+    assert has_line(out, r"  2: test@example\.test \[Research \(role:owner\) · id:aa11bb\] \(active\)")
+    assert lines(cli(capsys, "status")[1])[0] == "Status: Account-2 (test@example.test [Research (role:owner) · id:aa11bb])"
+    listed = json.loads(cli(capsys, "list", "--json")[1])
+    assert [row["workspace"] for row in listed["accounts"]] == ["Token account [id:9d9b5f]",
+                                                                "Research (role:owner) [id:aa11bb]"]
+    status = json.loads(cli(capsys, "status", "--json")[1])
+    assert status["active"]["workspace"] == status["selected"]["workspace"] == "Research (role:owner) [id:aa11bb]"
+    assert "·" not in json.dumps(listed, ensure_ascii=False) + json.dumps(status, ensure_ascii=False)
+    assert Path(paths.pool_path()).read_bytes() == before
+
+
 def test_list_warns_about_duplicate_logins_and_lockstep_usage(capsys) -> None:
     a, b, c = (entry(0, "a@example.test", claims=True), entry(1, "b@example.test", claims=True),
                entry(2, "c@example.test", claims=True))
@@ -929,7 +948,7 @@ def test_theme_is_a_shortcut_for_config_set_ui_theme(capsys) -> None:
     assert cli(capsys, "theme", "light")[1] == "ui.theme = light\n"
     assert cli(capsys, "theme", "System")[1] == "ui.theme = auto\n"
     assert json.loads(data_paths.settings_path().read_text()) == {"schemaVersion": 1, "ui": {"theme": "auto"}}
-    assert LocalBackend().theme() == "System"
+    assert LocalBackend().theme() == "auto"
 
 
 # purge

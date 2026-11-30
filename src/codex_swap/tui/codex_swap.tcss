@@ -53,8 +53,9 @@ ModeRow {
     background: $background;
 }
 
-/* Cards and rows never wrap: a line too long for the terminal ends in an ellipsis. */
-AccountsPanel, AccountCard, #candidates {
+/* Cards, rows, menu entries and titles never wrap: a line too long for the terminal ends in an
+   ellipsis (the renderers shorten names first, so usage figures and a row's action stay whole). */
+AccountsPanel, AccountCard, #candidates, MenuLabel, #menu-title, #list-title, #mode-summary, #auto-summary {
     text-wrap: nowrap;
     text-overflow: ellipsis;
 }
@@ -102,6 +103,11 @@ AccountsPanel, AccountCard, #candidates {
     background: $surface;
     text-style: none;
     border-left: thick $primary;
+}
+
+/* A row whose reading just updated (Claude Swap's flash, FLASH_S). */
+#accounts ListItem.flash {
+    background: $panel;
 }
 
 MenuItem Static { color: $foreground; }
@@ -165,7 +171,7 @@ MenuItem Static.menu-item-muted { color: $secondary; }
 
 /* -- confirmations ---------------------------------------------------------- */
 
-RemoveConfirm, ConfirmModal {
+ConfirmModal, OutputModal {
     align: center middle;
     background: $background 60%;
 }
@@ -178,6 +184,10 @@ RemoveConfirm, ConfirmModal {
     background: $surface;
     border: round $panel;
     padding: 1 2;
+}
+
+.modal-box-wide {
+    width: 90;
 }
 
 .modal-title {
@@ -223,4 +233,11 @@ RemoveConfirm, ConfirmModal {
     height: 1;
     margin-top: 1;
     color: $secondary;
+}
+
+.modal-output {
+    height: auto;
+    max-height: 20;
+    background: $background;
+    padding: 1;
 }
