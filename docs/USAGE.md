@@ -44,14 +44,21 @@ coswap watch                      Open the usage watcher
 coswap run                        Start a managed Codex conversation
 coswap run -- resume --all        Open the shared conversation picker
 coswap run -- resume <thread-id>  Reopen a specific thread
+coswap run 2                      Run Codex as account 2, in this terminal only
+coswap run dev -- resume --all    The same by alias, with Codex's arguments after --
+coswap map 2 ~/work/client-app    Make account 2 the default for run in that directory
+coswap map                        List directory mappings
+coswap unmap                      Remove the current directory's mapping
 ```
 
 Open managed Codex in the project where you want to work. Use the dashboard
 or another terminal to change the managed account. The switch takes effect
 on subsequent requests. For work confined to a particular workspace, check
-the pin before sending a prompt. Pinning applies to the shared pool, so
-changes can affect other managed terminal sessions and a codex-multi-auth
-router that shares the pool.
+the pin before sending a prompt, or give the terminal its own account with
+`coswap run <account>` (see [Session accounts](#session-accounts)). Pinning
+applies to the shared pool, so changes can affect other managed terminal
+sessions and a codex-multi-auth router that shares the pool; a session with
+its own account is not affected.
 
 In automatic mode, a request that an account rejects for its usage limit
 moves to the next eligible account before any reply reaches Codex. Once a
@@ -124,6 +131,63 @@ automatic before, as the loop does; Codex Swap waits for that before it exits
 or saves your next account change. While a `coswap auto` loop is live, `l`
 says so and the view stays in dry-run.
 
+### Session accounts
+
+`coswap run <num|email|alias> [-- <codex arguments>]` is Claude Swap's session
+mode: it launches Codex as that saved account in this terminal only. Every
+request from this Codex session goes to that account, whatever the pool's pin
+or automatic selection says, and the session never writes the selection:
+other terminals, the dashboard and a codex-multi-auth router keep the pool as
+it was. It prints `Launching Account-2 (you@example.com) [session mode]` before
+Codex starts. Codex Swap's notices go to stderr, since stdout belongs to Codex.
+
+The session follows its account, not its slot: a `swap`, a `move`, another
+account's removal, a token refresh or signing in again to it keeps the session
+on the same account. (An entry saved by an old codex-multi-auth without a
+stored record id is the exception: signing in again gives it a new identity,
+so its session and mappings then treat it as gone.) If the account cannot serve a request (its limit is
+reached, it is disabled, it needs sign-in, or it has been removed), the request
+fails with `Pinned account 2 is currently unavailable (rate-limited); … the pin
+was set by this session's launcher, so relaunch to select a different
+account.` (or `The pinned account is currently unavailable (missing); …` once
+the account is gone). It never falls back to another account. A disabled
+account is refused at launch, since every request would fail; enable it with
+`coswap enable` first. An email shared by two workspaces is an error rather
+than a question: use the slot or an alias.
+
+Without an account, `coswap run` uses the current directory's mapping: the
+nearest mapped directory above it, itself included. `coswap map <num|email|alias>
+[path]` maps a directory (default: the current one), `coswap map` lists the
+mappings with each account's current slot, and `coswap unmap [path]` removes
+one. A mapping names the account, not its slot, so it follows a swap or move;
+removing the account removes its mappings. With no mapping, `run` says
+`No account mapped for <directory> — launching the default account.` and the
+session follows the shared pool as before; if the mapped account no longer
+exists, it says `Mapped account <email> no longer exists — launching the
+default account.`
+
+Inside a session with its own account, the commands Codex runs see
+`CODEX_SWAP_SESSION` (the launcher's process id). As in Claude Swap, account
+changes started from there are refused, because they would act on the shared
+pool rather than on this session's account: `switch` (any form), `auto on`, a
+live `coswap auto` (`--dry-run` still works), `add`, `remove`, `swap`, `move`,
+`alias` and `purge`, and the same edits in a dashboard opened there. Reading
+commands, `threshold`, `priority`, `enable`, `disable`, `map`, `unmap`, `config`
+and `theme` still work, as in Claude Swap. The refusal applies only while that
+session is running, so a stale exported variable never refuses, and a session
+that follows the pool does not set it. It is best effort: Codex's
+`shell_environment_policy` can keep the variable from the commands Codex runs.
+Recovery of a stopped auto-switch loop's pin still runs at the start of every
+command there.
+
+While a session uses an account, `coswap remove` (and the dashboard's Remove,
+and `add --slot` over it) refuses that account:
+`Account-2 (you@example.com) has a live session-mode Codex instance (PID 4242).
+Exit it first, then retry remove.` `coswap list` ends with the running sessions,
+grouped by account and directory:
+`● coswap run → Account-2 (you@example.com)   ~/work  (1 session)`, or
+`● coswap run   ~/work  (1 session)` for a session that follows the pool.
+
 The dashboard opens with stored readings. While the main menu, Switch
 account or Watch accounts is open, it checks every three seconds and fetches
 usage with read-only requests only when a reading is due. Each account is
@@ -176,7 +240,8 @@ three minutes. An account Codex Swap cannot read says why instead (for example
 read usage the way the dashboard does: from the shared usage cache, fetching
 only the readings that are due. `list` also warns when two entries hold the
 same login or report identical usage, and names running `coswap run`
-sessions. A reset time should be interpreted as reported by the workspace.
+sessions with their accounts. A reset time should be interpreted as reported by
+the workspace.
 
 ### Dashboard keys
 
@@ -228,7 +293,7 @@ highlighted account stays highlighted when a refresh reorders the list.
 | `auto [--once] [--dry-run] [--json] [--interval S] [--threshold PCT] [--weekly-threshold PCT] [--cooldown S] [--strategy NAME]` | Run the auto-switch loop, or one check with `--once`; see [Auto-switch](#auto-switch). Settings come from `settings.json`; flags override them for this run. |
 | `auto status`, `auto on` | Print the mode, the selection and whether an auto-switch loop is running and owns the pin; or clear the pin (return to automatic selection). |
 | `add [num\|email] [--slot N] [--alias NAME] [--yes]` | Add an account with browser sign-in, or sign in again to a saved entry. `--slot N` then moves it to slot N; if another account is there, it asks `Overwrite slot N? [y/N]` and removes that account on yes (`--yes` skips the question). `--alias` names it. Requires a terminal. |
-| `remove <num\|email\|alias> [--yes]`, `rm` | Remove the saved entry after `Are you sure …? [y/N]`. Without a terminal, `--yes` is required. Its alias and settings go with it. |
+| `remove <num\|email\|alias> [--yes]`, `rm` | Remove the saved entry after `Are you sure …? [y/N]`. Without a terminal, `--yes` is required. Its alias, settings and directory mappings go with it. Refused while a `coswap run` session uses the account. |
 | `enable <num\|email\|alias>`, `disable …` | Return a saved entry to routing, or hold it out (releasing its pin). |
 | `alias [<num\|email> <name> \| <num\|email> --unset]` | Set, clear or list short aliases. An alias works anywhere a slot or email does. |
 | `threshold [<num\|email> <pct> \| <num\|email> --unset]` | Set, clear or list an account's own switch-away line (50–99.9), which replaces `autoswitch.threshold` for that account. |
@@ -237,8 +302,10 @@ highlighted account stays highlighted when a refresh reorders the list.
 | `move <a> <slot>` | Put an account in a slot, trading places with the account there. |
 | `config [list\|get KEY\|set KEY VALUE\|unset KEY\|path] [--json]` | Show or change settings in `settings.json`, with strict validation. `--json` works with `list` and `get`. |
 | `theme [dark\|light\|auto]` | Open the Theme menu, or save `ui.theme` (`system` means auto). |
-| `purge [--yes]` | Remove Codex Swap's own data directory (settings, aliases, usage cache, sessions, log) and the old preferences file after a confirmation. The shared account pool and the Codex home are never touched. Refused while a `coswap run` session is live. |
-| `run [-- <codex arguments>]` | Launch a local interactive Codex session, resume, or fork through the managed router. Exits with Codex's exit code. |
+| `purge [--yes]` | Remove Codex Swap's own data directory (settings, aliases, directory mappings, usage cache, sessions, log) and the old preferences file after a confirmation. The shared account pool and the Codex home are never touched. Refused while a `coswap run` session is live. |
+| `run [num\|email\|alias] [-- <codex arguments>]` | Launch a local interactive Codex session, resume, or fork through the managed router. With an account (or the current directory's mapping), that account serves this terminal only; see [Session accounts](#session-accounts). Exits with Codex's exit code. |
+| `map [<num\|email\|alias> [path]]` | Map a directory (default: the current one) to an account for `run`, or list the mappings. |
+| `unmap [path]` | Remove a directory's mapping (default: the current directory). |
 | `help`, `--help`, `--version` | Show CLI help (each verb also has `--help`) or print the installed version. |
 | `--debug` | Added to any command, before a `run` command's `--`: log details to stderr as well as to the log file. |
 
@@ -291,7 +358,8 @@ account pool.
 | `settings.json` | Your settings, such as the theme. |
 | `accounts.json` | Each account's alias, switch-away threshold and priority, keyed by the account and workspace (not the slot), so they follow the account through a swap or move. |
 | `cache/usage.json` | The usage readings every Codex Swap window shares, without any login token. |
-| `sessions/` | One small file per running `coswap run`, removed when it ends. |
+| `mappings.json` | Directory mappings for `coswap run` (`coswap map`), keyed by the account and workspace, not the slot. |
+| `sessions/` | One small file per running `coswap run` (its directory and session account), removed when it ends. |
 | `autoswitch_state.json` | The auto-switch loop's cooldown, last switch, quarantined logins (by a hash of the token, never the token) and, while a live loop runs, the pin it owns and the mode before it. |
 | `codex-swap.log` | Failed usage requests and other notes, rotated at 1 MB with three older copies. |
 
@@ -326,12 +394,15 @@ output is not a terminal.
 | A pin stays after `coswap auto --once` | A single check keeps its pin; run `coswap auto on`. The loop returns to automatic selection when it stops. |
 | The auto theme picks the wrong colors | The background is detected once at startup. Detection is skipped under tmux, GNU screen, Windows, and the Linux console, which use dark. Choose dark or light with Ctrl+T or `coswap theme dark`. |
 | Codex reports that no saved account is available | Every eligible account is disabled, needs sign-in, or is at its usage limit. Check Watch and Auto-switch view, or switch to an account that is ready. |
+| A command says the shell is inside a coswap run session | It was started from a Codex session with its own account, where account changes are refused. Run it from a normal shell, or `unset CODEX_SWAP_SESSION`. |
+| `remove` says an account has a live session-mode Codex instance | A `coswap run` session uses that account. Exit it, then remove the account. |
+| Codex says the pin was set by this session's launcher | The session's account cannot serve requests now. Wait for its reset, sign in again, or exit and run another account (`coswap run <account>`). |
 | Resume cannot find a conversation | Open `coswap run -- resume --all` and check that the CLI is using the Codex home that owns the thread. For a thread using a different provider, use the official CLI for that provider. |
 | A usage reading looks old | An idle account is asked about every ten minutes, and an account that hit the usage endpoint's rate limit waits longer. Press `f` to fetch every reading older than three minutes. Failed requests are recorded in `codex-swap.log`. |
 | The command is missing after installing | Open a new terminal and check that uv's tool directory is on `PATH` (`uv tool update-shell` adds it). |
 
 `uv tool uninstall codex-swap-tui` removes both commands. Account state and
 session history belong to Codex and its account manager, so retain those
-directories when removing the app. Codex Swap's own settings, aliases, usage cache
-and log stay in its data root until you delete that directory or run
+directories when removing the app. Codex Swap's own settings, aliases, directory
+mappings, usage cache and log stay in its data root until you delete that directory or run
 `coswap purge` first.

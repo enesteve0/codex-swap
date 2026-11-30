@@ -98,6 +98,9 @@ def upstream() -> Iterator[tuple[Upstream, str]]:
 
 @pytest.fixture
 def home(temp_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    # Everything below runs on the fixture home only.
+    assert Path(paths.pool_path()).resolve().is_relative_to(temp_home.resolve())
+    assert Path(paths.codex_home()).resolve().is_relative_to(temp_home.resolve())
     a, b = account("a"), account("b")
     Path(paths.pool_path()).write_text(json.dumps({"version": 3, "accounts": [a, b], "activeIndex": 0,
                                                    "activeIndexByFamily": {"codex": 0, "gpt-5.2": 0}}))
@@ -125,6 +128,24 @@ def test_a_turn_streams_through_the_router_with_the_selected_account(home, upstr
     assert record["status"] == 200 and record["completed"]
     assert [(s["token"], s["account"]) for s in fake.seen] == [(home["a"]["accessToken"], "ws-a")]
     assert fake.seen[0]["body"]["input"] == "hi", "the zstd body reached upstream decoded"
+
+
+@pytest.mark.parametrize("selector", ["2", "b@example.test"])
+def test_a_session_account_serves_this_terminal_and_leaves_the_pool_selection_alone(home, upstream, selector) -> None:
+    fake, base = upstream
+    before = Path(paths.pool_path()).read_text()
+    assert launcher.launch([], account=selector, start=partial(start_proxy, upstream_base=base)) == 0
+    record = json.loads(home["record"].read_text())
+    assert record["status"] == 200 and record["completed"]
+    assert [(s["token"], s["account"]) for s in fake.seen] == [(home["b"]["accessToken"], "ws-b")]
+    assert Path(paths.pool_path()).read_text() == before, "no pin, cursor or generation is written"
+
+
+def test_a_session_account_at_its_limit_fails_closed_instead_of_falling_back(home, upstream) -> None:
+    fake, base = upstream
+    fake.limited.add(home["b"]["accessToken"])
+    assert launcher.launch([], account="2", start=partial(start_proxy, upstream_base=base)) != 0
+    assert [s["account"] for s in fake.seen] == ["ws-b"], "never account a"
 
 
 def test_a_quota_rejection_falls_back_to_the_next_account_within_one_request(home, upstream) -> None:

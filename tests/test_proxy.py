@@ -772,6 +772,221 @@ def test_a_reorder_during_an_out_of_turn_attempt_moves_the_cursor_to_the_serving
     assert saved["accounts"][0]["lastSwitchReason"] == "rotation"
 
 
+# A `coswap run` session's account: upstream's ephemeral forced pin (forcedAccountIndex, issue #623),
+# named by identity and passed to start_proxy. tests/test_session_pin.py proves the same cases against
+# codex-multi-auth's real router.
+
+REAL_ENSURE_FRESH = refresh.ensure_fresh  # before the `refreshes` fixture stubs it
+
+
+def selection(pool: dict) -> dict:
+    """Every field a session request must leave alone: the pin, every cursor, the generation, and the
+    per-row marks a cursor move stamps (lastSwitchReason, lastUsed)."""
+    return {"pinnedAccountIndex": pool.get("pinnedAccountIndex"), "activeIndex": pool.get("activeIndex"),
+            "activeIndexByFamily": pool.get("activeIndexByFamily"), "affinityGeneration": pool.get("affinityGeneration"),
+            "rows": [(row.get("lastSwitchReason"), row.get("lastUsed")) for row in pool["accounts"]]}
+
+
+@pytest.fixture
+def session(upstream: FakeUpstream, refreshes: dict, pool_path: str, temp_home: Path, monkeypatch: pytest.MonkeyPatch):
+    """Starts a router whose session account is `row` (by identity); every router stops at the end."""
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    handles: list[Any] = []
+
+    def start(row: dict) -> Any:
+        handle = start_proxy(upstream_base=upstream.base_url, pool_path=pool_path,
+                             codex_home=str(temp_home / ".codex"), session_account=model.identity(row))
+        handles.append(handle)
+        return handle
+    yield start
+    for handle in handles:
+        handle.stop()
+
+
+@pytest.fixture
+def cursor_moves(monkeypatch: pytest.MonkeyPatch) -> list[tuple]:
+    """Every cursor edit the router asks for, even one move_cursor itself would refuse."""
+    calls: list[tuple] = []
+    real = policy.move_cursor
+
+    def spy(pool: dict, row: dict, family: str, now: int, forced: str | None = None) -> bool:
+        calls.append((row.get("accountId"), family, forced))
+        return real(pool, row, family, now, forced)
+    monkeypatch.setattr(policy, "move_cursor", spy)
+    return calls
+
+
+@pytest.mark.parametrize("mode", ["pinned", "automatic"])
+def test_a_session_account_takes_every_request_and_writes_no_selection(session, upstream, pool_path, cursor_moves, mode):
+    families = {family: 0 for family in schema.MODEL_FAMILIES}
+    rows = three(pool_path, activeIndexByFamily=families, affinityGeneration=7,
+                 **({"pinnedAccountIndex": 0} if mode == "pinned" else {}))
+    before = selection(read_pool(pool_path))
+    handle = session(rows[2])
+    assert turn(handle, "responses").status == 200
+    assert call(handle, "/models", method="GET").status == 200
+    assert [r["token"] for r in upstream.requests] == [C, C], "c out of turn, over a pin on a, for every route"
+    assert selection(read_pool(pool_path)) == before
+    assert cursor_moves == [], "no cursor edit is even attempted for a session request"
+
+
+def test_a_session_account_is_still_a_pin_through_its_network_error_cooldown(session, upstream, pool_path):
+    """The only routable account is the session's, and only as a pin (upstream's allowPinnedCooldown)."""
+    later = now_ms() + 60_000
+    rows = [account("a", rateLimitResetTimes={QUOTA_KEY.format("a"): later}),
+            account("b", rateLimitResetTimes={QUOTA_KEY.format("b"): later}),
+            account("c", coolingDownUntil=later, cooldownReason="network-error")]
+    write_pool(pool_path, rows)
+    assert turn(session(rows[2]), "retry").status == 200
+    assert upstream.tokens == [C]
+
+
+def test_a_session_account_that_hits_its_limit_fails_closed_and_keeps_the_bookkeeping(session, upstream, pool_path):
+    rows = three(pool_path)
+    upstream.behaviors[C] = QUOTA
+    before = selection(read_pool(pool_path))
+    handle = session(rows[2])
+    rejected = turn(handle, "limited")
+    error = rejected.json()["error"]
+    assert (rejected.status, error["code"], error["pin_source"], error["reason"], error["pinnedAccountIndex"]) == (
+        429, "codex_pinned_account_unavailable", "forced", "rate-limited", 2)
+    assert error["message"].endswith("; the pin was set by this session's launcher, so relaunch to select a different account.")
+    assert upstream.tokens == [C], "never another account"
+    saved = read_pool(pool_path)
+    assert QUOTA_KEY.format("c") in saved["accounts"][2]["rateLimitResetTimes"], "rate-limit bookkeeping goes on"
+    assert selection(saved) == before
+    # The marker now holds it back before any upstream request, still as a forced pin, not pool exhaustion.
+    again = turn(handle, "still limited")
+    assert (again.status, again.json()["error"]["code"], again.json()["error"]["pin_source"]) == (
+        429, "codex_pinned_account_unavailable", "forced")
+    assert upstream.tokens == [C]
+
+
+@pytest.mark.parametrize("state", ["removed", "disabled", "workspace-disabled", "needs sign-in", "rate-limited"])
+def test_a_session_account_that_left_or_cannot_serve_fails_closed(session, upstream, pool_path, state):
+    rows = three(pool_path)
+    handle = session(rows[1])
+    later = now_ms() + 120_000
+    edits = {
+        "removed": lambda pool: model.mutate(pool, "remove", model.ref(rows[1]), now_ms()),
+        "disabled": lambda pool: model.mutate(pool, "disable", model.ref(rows[1]), now_ms()),
+        "workspace-disabled": lambda pool: {**pool, "accounts": [pool["accounts"][0], {
+            **pool["accounts"][1], "workspaces": [{"id": "fixture-b", "enabled": False}]}, pool["accounts"][2]]},
+        "needs sign-in": lambda pool: {**pool, "accounts": [pool["accounts"][0], {
+            **pool["accounts"][1], "authInvalidatedAt": now_ms()}, pool["accounts"][2]]},
+        "rate-limited": lambda pool: {**pool, "accounts": [pool["accounts"][0], {
+            **pool["accounts"][1], "rateLimitResetTimes": {QUOTA_KEY.format("b"): later}}, pool["accounts"][2]]},
+    }
+    store.transaction(edits[state], pool_path)
+    rejected = turn(handle, "turn")
+    error = rejected.json()["error"]
+    expected = {"removed": (None, "missing"), "disabled": (1, "disabled"), "rate-limited": (1, "rate-limited"),
+                "workspace-disabled": (1, "workspace-disabled"), "needs sign-in": (1, policy.AUTH_INVALIDATION_MARKER)}
+    assert (rejected.status, error["code"], error["pin_source"]) == (429, "codex_pinned_account_unavailable", "forced")
+    assert (error["pinnedAccountIndex"], error["reason"]) == expected[state]
+    if state == "removed":
+        assert error["message"] == ("The pinned account is currently unavailable (missing); the pin was set by this "
+                                    "session's launcher, so relaunch to select a different account.")
+    assert upstream.requests == [], "never another account"
+
+
+def test_a_session_follows_its_account_across_reorders_removals_and_new_credentials(session, upstream, pool_path):
+    """By identity in every fresh read: a swap, a move, another account's removal, a token refresh of a
+    legacy row (no stored recordId), then signing in again to it."""
+    import test_refresh
+    from codex_swap.auth.claims import CLAIM_PATH
+    from codex_swap.auth.login import Selection, apply_login
+    from codex_swap.auth.oauth import Tokens
+
+    legacy = {key: value for key, value in account("b").items() if key != "recordId"}
+    rows = [account("a"), legacy, account("c")]
+    write_pool(pool_path, rows)
+    handle = session(legacy)
+
+    def served() -> tuple[str, str | None]:
+        """The token and workspace of the last request, and the session account's saved token now."""
+        assert turn(handle, "turn").status == 200
+        last = upstream.requests[-1]
+        current = next(row for row in read_pool(pool_path)["accounts"] if row["accountId"] == "fixture-b")
+        assert last["token"] == current["accessToken"]
+        return last["token"], last["headers"].get("chatgpt-account-id")
+
+    assert served() == (B, "fixture-b")
+    store.transaction(lambda pool: model.swap(pool, model.ref(rows[0]), model.ref(legacy)), pool_path)  # [b, a, c]
+    assert served() == (B, "fixture-b")
+    store.transaction(lambda pool: model.move(pool, model.ref(legacy), 3), pool_path)  # [c, a, b]
+    assert served() == (B, "fixture-b")
+    store.transaction(lambda pool: model.mutate(pool, "remove", model.ref(rows[0]), now_ms()), pool_path)  # [c, b]
+    assert served() == (B, "fixture-b")
+
+    endpoint = test_refresh.FakeTokenEndpoint()
+    try:
+        refreshed = test_refresh.access_token("fixture-b", "fixture-b@example.test")
+        endpoint.replies["refresh-fixture-b"] = test_refresh.Reply(body=test_refresh.token_body(refreshed, "refresh-b-2"))
+        current = next(row for row in read_pool(pool_path)["accounts"] if row["accountId"] == "fixture-b")
+        REAL_ENSURE_FRESH(current, pool_path=pool_path, auth_base=endpoint.base, skew_ms=24 * 3_600_000)
+    finally:
+        endpoint.close()
+    assert endpoint.count("refresh-fixture-b") == 1
+    assert served() == (refreshed, "fixture-b")
+
+    again = test_refresh.access_token("fixture-b", "fixture-b@example.test", nonce="sign-in-again")
+    tokens = Tokens(access=again, refresh="refresh-b-3", expires=now_ms() + 3_600_000,
+                    id_token=jwt({"email": "fixture-b@example.test", CLAIM_PATH: {"chatgpt_account_id": "fixture-b"}}))
+    target = model.ref(next(row for row in read_pool(pool_path)["accounts"] if row["accountId"] == "fixture-b"))
+    store.transaction(lambda pool: apply_login(pool, tokens, Selection(), now_ms(), target=target, expected={
+        "accountId": "fixture-b", "email": "fixture-b@example.test"})[0], pool_path)
+    assert served() == (again, "fixture-b")
+    assert [r["headers"].get("chatgpt-account-id") for r in upstream.requests] == ["fixture-b"] * 6
+
+
+def test_signing_in_again_to_a_legacy_row_gives_it_a_new_identity_and_the_session_fails_closed(session, upstream,
+                                                                                                   pool_path):
+    """The one case a session cannot follow: a row with no stored recordId (saved by an old
+    codex-multi-auth) whose login is written again before any refresh stored its derived id. The login
+    write, like upstream's (tests/test_auth_oracle.py), keeps no recordId, so the derived identity hashes
+    the new refresh token. The session then fails closed; it never reaches another account."""
+    from codex_swap.auth.claims import CLAIM_PATH
+    from codex_swap.auth.login import Selection, apply_login
+    from codex_swap.auth.oauth import Tokens
+
+    legacy = {key: value for key, value in account("b").items() if key != "recordId"}
+    write_pool(pool_path, [account("a"), legacy, account("c")])
+    handle = session(legacy)
+    assert turn(handle, "before").status == 200 and upstream.tokens == [B]
+    tokens = Tokens(access=jwt({CLAIM_PATH: {"chatgpt_account_id": "fixture-b"}}), refresh="refresh-b-new",
+                    expires=now_ms() + 3_600_000, id_token=jwt({"email": "fixture-b@example.test"}))
+    store.transaction(lambda pool: apply_login(pool, tokens, Selection(), now_ms(), target=model.ref(legacy), expected={
+        "accountId": "fixture-b", "email": "fixture-b@example.test"})[0], pool_path)
+    assert "recordId" not in read_pool(pool_path)["accounts"][1]
+    rejected = turn(handle, "after")
+    error = rejected.json()["error"]
+    assert (rejected.status, error["reason"], error["pinnedAccountIndex"], error["pin_source"]) == (
+        429, "missing", None, "forced")
+    assert upstream.tokens == [B], "no request after the identity changed"
+
+
+def test_a_reorder_during_a_session_attempt_reports_the_account_by_its_new_slot(session, upstream, pool_path):
+    rows = three(pool_path)
+    handle = session(rows[0])
+    arrived, release = hold(upstream, A, QUOTA)
+    rejected = during(lambda: turn(handle, "pinned"), arrived, release,
+                      lambda: store.transaction(lambda pool: model.swap(pool, model.ref(rows[0]), model.ref(rows[2])), pool_path))
+    error = rejected.json()["error"]
+    assert (rejected.status, error["pin_source"], error["pinnedAccountIndex"], error["account_skip_reasons"]) == (
+        429, "forced", 2, {"2": "rate-limited"})
+    assert QUOTA_KEY.format("a") in read_pool(pool_path)["accounts"][2]["rateLimitResetTimes"]
+
+
+def test_a_session_request_is_recorded_for_last_routed(session, upstream, pool_path, temp_home):
+    rows = three(pool_path)
+    before = now_ms()
+    assert turn(session(rows[2]), "turn").status == 200
+    routed = read_runtime_state(read_pool(pool_path), str(temp_home / ".codex" / "multi-auth")).last_inference_at
+    assert routed[:2] == [None, None] and before <= routed[2] <= now_ms()
+
+
 # Bookkeeping for the dashboard and lifecycle
 
 def test_the_serving_account_is_recorded_for_last_routed(proxy, upstream, pool_path, temp_home, two):

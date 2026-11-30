@@ -51,12 +51,16 @@ def _check_upstream(base: str) -> None:
 
 
 def start_proxy(*, upstream_base: str = CHATGPT_BASE, pool_path: str | None = None,
-                codex_home: str | None = None) -> ProxyHandle:
-    """Start the router and return once it is accepting connections."""
+                codex_home: str | None = None, session_account: str | None = None) -> ProxyHandle:
+    """Start the router and return once it is accepting connections.
+
+    ``session_account`` (an account identity, ``model.identity``) routes every request to that account
+    only, over the stored pin, and never writes the selection: upstream's ephemeral forced pin. It is
+    passed here, never through the environment."""
     _check_upstream(upstream_base)
     # Resolved once, so the router never follows a later change of environment.
     router = Router(upstream_base, pool_path or paths.pool_path(), codex_home or paths.codex_home(),
-                    secrets.token_urlsafe(32))
+                    secrets.token_urlsafe(32), session_account)
     loop = asyncio.new_event_loop()
     loop.set_exception_handler(lambda _loop, _context: None)
     started: concurrent.futures.Future[str] = concurrent.futures.Future()

@@ -1491,3 +1491,70 @@ async def test_on_the_real_backend_only_a_known_failure_kind_reaches_the_screen(
         for fragment in ("chatgpt.com", "upstream", "eyJ", "KeyError", "\x1b"):
             assert fragment not in text
     assert asked == []
+
+
+# P5: a live `coswap run` session's account and the run-session guard reach the dashboard through the
+# real backend, as BackendErrors in Claude Swap's output modal.
+
+
+def box_text(app: CodexSwapApp) -> str:
+    """The text inside a modal's border, its wrapped lines joined back up."""
+    inside = [match.group(1).strip() for line in screen(app).splitlines() if (match := re.search(r"│(.*)│", line))]
+    return " ".join(part for part in inside if part)
+
+
+def _local_pool(monkeypatch: pytest.MonkeyPatch) -> tuple[object, Callable[[], bytes]]:
+    from autoswitch_fixtures import pool_bytes, write_pool
+    from codex_swap import usage_store
+    from codex_swap.local import LocalBackend
+    from codex_swap.model import ref
+    from codex_swap.usage import FetchOutcome
+    monkeypatch.setattr(usage_store, "fetch_outcomes", lambda accounts, *_, **__: {
+        key(ref(row)): FetchOutcome(error="http-500") for row in accounts})
+    write_pool("ab")
+    return LocalBackend(), pool_bytes
+
+
+async def test_the_dashboards_remove_reports_a_live_session_in_claude_swaps_words(monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+
+    from autoswitch_fixtures import keyof
+    from codex_swap import sessions
+    backend, pool_bytes = _local_pool(monkeypatch)
+    sessions.register(os.getcwd(), keyof("b"), pid=os.getpid())
+    before = pool_bytes()
+    app = CodexSwapApp(backend, "remove")  # type: ignore[arg-type]
+    async with app.run_test(size=(120, 40)) as pilot:
+        await settle(pilot)
+        await press(pilot, "down", "enter")
+        assert app.view == "confirm"
+        await press(pilot, "enter")
+        await wait_until(pilot, lambda: app.view == "output")
+        await settle(pilot)
+        assert in_box(app, r"Remove account 2 — failed")
+        assert (f"Error: Account-2 (b@example.test) has a live session-mode Codex instance (PID {os.getpid()}). "
+                "Exit it first, then retry remove.") in box_text(app)
+    assert pool_bytes() == before
+
+
+@pytest.mark.parametrize(("view", "keys", "title"), [("switch", ("down", "enter"), r"Switch to account 2 — failed"),
+                                                     ("remove", ("down", "enter", "enter"), r"Remove account 2 — failed")])
+async def test_the_dashboards_edits_are_refused_inside_a_session(monkeypatch: pytest.MonkeyPatch, view: str,
+                                                                keys: tuple[str, ...], title: str) -> None:
+    import os
+
+    from autoswitch_fixtures import keyof
+    from codex_swap import sessions
+    backend, pool_bytes = _local_pool(monkeypatch)
+    sessions.register(os.getcwd(), keyof("a"), pid=os.getpid())
+    monkeypatch.setenv(sessions.SESSION_ENV, str(os.getpid()))
+    before = pool_bytes()
+    app = CodexSwapApp(backend, view)  # type: ignore[arg-type]
+    async with app.run_test(size=(120, 40)) as pilot:
+        await settle(pilot)
+        await press(pilot, *keys)
+        await wait_until(pilot, lambda: app.view == "output")
+        await settle(pilot)
+        assert in_box(app, title)
+        assert f"Error: {sessions.SESSION_SHELL}" in box_text(app)
+    assert pool_bytes() == before

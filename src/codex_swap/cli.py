@@ -2,10 +2,10 @@
 
 The verb table, help text and guards are ported from Claude Swap's cli.py (realiti4/claude-swap,
 MIT): memorable verbs are rewritten into hidden flags for one main parser, and the verbs with
-positional arguments (`alias`, `threshold`, `priority`, `swap`, `move`, `config`) have their own
-parsers. Differences, for Codex Swap's contract: a usage error exits 1 (argparse exits 2), and in
-JSON mode it is printed as the error envelope; `run` keeps Codex Swap's own form, and `auto` adds
-the Codex-only `auto status` and `auto on`; `--debug` is global, stripped before any `--`.
+positional arguments (`run`, `map`, `unmap`, `alias`, `threshold`, `priority`, `swap`, `move`,
+`config`) have their own parsers. Differences, for Codex Swap's contract: a usage error exits 1
+(argparse exits 2), and in JSON mode it is printed as the error envelope; `auto` adds the Codex-only
+`auto status` and `auto on`; `--debug` is global, stripped before any `--`.
 
 Every command except `help` and `--version` first recovers the pin of an auto-switch loop that died
 without stopping (autoswitch.recover_dead_owner).
@@ -143,7 +143,11 @@ Commands:
   %(prog)s threshold                  list the global default and overrides
   %(prog)s priority <num|email> <tier>  set priority (higher first; default 0)
   %(prog)s priority                   list account priorities
-  %(prog)s run [-- ...]               start or resume Codex through the router
+  %(prog)s run <num|email> [-- ...]   run Codex as an account, this terminal only
+  %(prog)s run [-- ...]               run this dir's mapped account, else the pool
+  %(prog)s map <num|email> [path]     map a directory to an account
+  %(prog)s map                        list directory mappings
+  %(prog)s unmap [path]               remove a directory mapping
   %(prog)s alias <num|email> <name>   set a short alias for an account
   %(prog)s alias <num|email> --unset  remove an account's alias
   %(prog)s alias                      list all aliases
@@ -167,7 +171,7 @@ EPILOG = """Flags combine with subcommands:
   %(prog)s add --slot 3                      # add to a specific slot
   %(prog)s add --alias dev                   # add and give it a short alias
   %(prog)s remove 2 --yes                    # remove without the confirmation prompt
-  %(prog)s run -- resume --all               # forward args after '--' to codex
+  %(prog)s run 2 -- resume --all             # forward args after '--' to codex
   %(prog)s config set autoswitch.threshold 80
 
 Add --debug to any command (before a run command's --) to log details to stderr as well."""
@@ -314,6 +318,75 @@ def _priority_command(argv: list[str], backend: Any) -> None:
         switcher.print_priorities(backend)
     else:
         switcher.set_priority(backend, args.account, None if args.unset else args.priority)
+
+
+RUN_EPILOG = """
+Examples:
+  coswap run 2
+  coswap run user@example.com
+  coswap run dev -- resume --all      # forward args after '--' to codex
+  coswap run                          # this directory's mapped account, else the pool
+"""
+
+
+def _run_command(argv: list[str]) -> int:
+    """`run [NUM|EMAIL] [--debug] [-- codex arguments]` (Claude Swap's _run_command): everything after
+    the first `--` goes to Codex. The account is resolved by the launcher, which prints its notices to
+    stderr, since stdout is Codex's."""
+    if "--" in argv:
+        split = argv.index("--")
+        head, tail = argv[:split], argv[split + 1:]
+    else:
+        head, tail = argv, []
+    parser = Parser(prog=f"{prog_name()} run", usage="%(prog)s [-h] [--debug] [NUM|EMAIL] [-- codex arguments]",
+                    description="Launch Codex as a saved account in this terminal only (the shared pool's selection "
+                                "and other terminals are unaffected). Without an account, the current directory's "
+                                "mapping decides; with neither, the session follows the shared pool.",
+                    formatter_class=argparse.RawDescriptionHelpFormatter, epilog=RUN_EPILOG)
+    parser.add_argument("account", nargs="?", metavar="NUM|EMAIL",
+                        help="Account to run (number, email, or alias). Omit to use the current directory's mapping "
+                             "(see `coswap map`).")
+    parser.add_argument("--debug", action="store_true", help="Enable debug logging")
+    args, extra = parser.parse_known_args(head)
+    if extra:
+        parser.error(f"unrecognized arguments: {' '.join(extra)} (Codex's arguments go after --)")
+    guard_root()
+    from .launcher import launch
+    return launch(tail, account=args.account)
+
+
+def _map_command(argv: list[str], backend: Any) -> None:
+    """`map [NUM|EMAIL] [PATH]` (Claude Swap's _map_command): with no account, list the mappings."""
+    from . import switcher
+    parser = _account_parser("map", "Map a saved account to a directory so `coswap run` (with no account) "
+                             "launches it there. With no arguments, lists all mappings.", """
+Examples:
+  coswap map 2 ~/work/client-app
+  coswap map user@example.com          # map the current directory
+  coswap map                           # list all mappings
+""")
+    parser.add_argument("account", nargs="?", metavar="NUM|EMAIL",
+                        help="Account to map (number, email, or alias). Omit to list mappings.")
+    parser.add_argument("path", nargs="?", metavar="PATH", help="Directory to map (default: current directory)")
+    parser.add_argument("--debug", action="store_true", help="Enable debug logging")
+    args = parser.parse_args(argv)
+    guard_root()
+    if args.account is None:
+        switcher.list_mappings(backend)
+    else:
+        switcher.map_directory(backend, args.account, args.path)
+
+
+def _unmap_command(argv: list[str], backend: Any) -> None:
+    """`unmap [PATH]` (Claude Swap's _unmap_command)."""
+    from . import switcher
+    parser = Parser(prog=f"{prog_name()} unmap",
+                    description="Remove a directory → account mapping (default: current directory).")
+    parser.add_argument("path", nargs="?", metavar="PATH", help="Directory to unmap (default: current directory)")
+    parser.add_argument("--debug", action="store_true", help="Enable debug logging")
+    args = parser.parse_args(argv)
+    guard_root()
+    switcher.unmap_directory(args.path)
 
 
 def _swap_command(argv: list[str], backend: Any) -> None:
@@ -547,7 +620,13 @@ def _run_auto_engine(args: argparse.Namespace) -> int:
     import time as _time
 
     from .autoswitch import AutoSwitchEngine, AutoSwitchEvent, pct_label
+    from .sessions import refuse_session_shell
     from .settings import load_settings, merged_with_cli
+
+    if not args.dry_run:
+        # A live engine changes the shared selection: refused at start inside a session shell (Claude
+        # Swap refuses its every switch there). A dry run writes nothing and stays allowed.
+        refuse_session_shell()
 
     def jsonl_emit(event: AutoSwitchEvent) -> None:
         print(json.dumps(event.to_json(), ensure_ascii=False), flush=True)
@@ -635,15 +714,10 @@ def run(argv: list[str], backend: Any) -> int | None:
     recover_engine_pin(argv)
     verb = argv[0] if argv else None
     if verb == "run":
-        rest = argv[1:]
-        if rest and rest[0] != "--":
-            raise UsageError("run takes Codex arguments after --", f"usage: {prog_name()} run [-- codex arguments]\n",
-                             f"{prog_name()} run")
-        guard_root()
-        from .launcher import launch
-        return launch(rest[1:])
+        return _run_command(argv[1:])
     commands = {"auto": _auto_command, "alias": _alias_command, "threshold": _threshold_command,
-                "priority": _priority_command, "swap": _swap_command, "move": _move_command, "theme": _theme_command}
+                "priority": _priority_command, "swap": _swap_command, "move": _move_command, "theme": _theme_command,
+                "map": _map_command, "unmap": _unmap_command}
     if verb in commands:
         return commands[verb](argv[1:], backend)
     if verb == "config":

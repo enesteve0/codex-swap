@@ -22,15 +22,17 @@ files in their exact format, so both can run at the same time.
 | [`pace.py`](../src/codex_swap/pace.py) | Weekly pace: expected use, the ahead-of-pace test, and straight-line projections. |
 | [`autoswitch.py`](../src/codex_swap/autoswitch.py), [`autoswitch_pool.py`](../src/codex_swap/autoswitch_pool.py), [`lines.py`](../src/codex_swap/lines.py) | The auto-switch engine and its events, its view of the pool and the usage store, and the per-window switch lines. |
 | [`auth/`](../src/codex_swap/auth) | Browser sign-in, token claims, and lease-safe token refresh. |
-| [`launcher.py`](../src/codex_swap/launcher.py) | `run`: preconditions, the argument guard, resume provider lookup, and the Codex child process. |
-| [`sessions.py`](../src/codex_swap/sessions.py) | The registry of running `run` sessions and its liveness check. |
+| [`launcher.py`](../src/codex_swap/launcher.py) | `run`: preconditions, the session account (named, or the directory's mapping), the argument guard, resume provider lookup, and the Codex child process. |
+| [`sessions.py`](../src/codex_swap/sessions.py) | The registry of running `run` sessions with their session accounts, its liveness check, and the run-session guard. |
+| [`mappings.py`](../src/codex_swap/mappings.py) | Directory to account mappings for `run` (`mappings.json`). |
 | [`proxy/`](../src/codex_swap/proxy) | The loopback router that sends each Codex request through an eligible saved account. |
 | [`data_paths.py`](../src/codex_swap/data_paths.py), [`settings.py`](../src/codex_swap/settings.py) | The data root for Codex Swap's own files, and `settings.json`. |
 | [`logging_config.py`](../src/codex_swap/logging_config.py), [`json_output.py`](../src/codex_swap/json_output.py) | The rotating log and `--debug`; the `--json` envelope. |
 | [`fsutil.py`](../src/codex_swap/fsutil.py), [`locking.py`](../src/codex_swap/locking.py) | Atomic 0600 writes and the file lock for those own files. |
 
 The data root, settings, usage store, poll policy, pace, logging, JSON
-envelope, command line, per-account metadata and the auto-switch engine are
+envelope, command line, per-account metadata, the auto-switch engine, `run`'s
+session mode, directory mappings and the run-session guard are
 ported from Claude Swap 1.2.0 with the closest Codex equivalent;
 each ported module names its source. The dashboard and CLI use the same backend
 interface, so dashboard tests substitute a fixture backend. Pool, runtime, sign-in, refresh, and router tests
@@ -338,7 +340,9 @@ replaced the user's pin stays. The gate shows the router's stale save keeps
 the cleared pin cleared.
 
 Every command except `help` and `--version` first checks for a dead owner
-(`recover_dead_owner`). It reads the state file without a lock, so with no
+(`recover_dead_owner`), inside a `coswap run` session too, where the
+run-session guard may then refuse the command itself (see "Codex Swap's own
+files"). It reads the state file without a lock, so with no
 file or a live owner nothing is created or written. For a dead owner it does
 what that loop's stop would have done. An owner is alive only while its pid
 is alive and its heartbeat is within the gap; in the same process, only while
@@ -503,6 +507,55 @@ screen, for `TERM=dumb` or `linux`, and without a terminal; those cases use dark
    copies Codex's own login into the pool, and Codex Swap never writes
    `auth.json`, so that login stays independent of the saved accounts.
 
+### A session's account (the forced pin)
+
+`coswap run <account>` (or the current directory's mapping, see
+`mappings.py`) is Claude Swap's session mode. The Codex equivalent is
+codex-multi-auth's ephemeral per-invocation pin, `forcedAccountIndex` (issue
+#623, `runtime-rotation-proxy.js`), which the launcher passes to
+`start_proxy(session_account=...)`, never through the environment. For that
+router only it takes precedence over the stored pin
+(`policy.effective_pin`: forced, else `pinnedAccountIndex`), and every place
+that reads the pin uses it: the attempt budget and the failure body in
+`server.py`, the cursor move after an out-of-turn success, and `_order`,
+`eligible_count`, `choose` and `move_cursor` in `policy.py`. So a session
+request is a deterministic pick with no cursor advance, it rides out a
+network-error cooldown as any pin does, and it fails with
+`codex_pinned_account_unavailable` (pin source `forced`, upstream's "relaunch"
+remedy) instead of falling back. It writes no selection: `pinnedAccountIndex`,
+every cursor, `activeIndex`, `affinityGeneration` and `lastSwitchReason` stay
+as they were. Rate-limit markers, cooldowns, token refresh and the
+last-routed record are written as for any request.
+
+Upstream names the forced pin by index. Codex Swap names it by account
+identity (`model.identity`: the record identity and selected workspace, the
+key `accounts.json`, the usage store and the auto-switch engine use) and
+finds it in every fresh read of the pool (`model.index_of`), because `swap`,
+`move`, `add --slot` and removals renumber slots. A token refresh stores a
+legacy row's derived record id before rotating its token, so the identity
+survives it; signing in again keeps a stored record id. An account that has
+left the pool is still a pin with no index: the request fails with upstream's
+"The pinned account is currently unavailable (missing)" sentence. One case
+cannot survive: signing in again to a legacy row that never had a stored
+record id changes its derived identity (the login write stores none, as
+upstream's does: `tests/test_auth_oracle.py` compares the written rows and
+their record ids), so a session or mapping on it then reads as gone and fails
+closed. `tests/test_session_pin.py` proves the forced pin over a stored pin, on
+an automatic pool, an unavailable account's body and the untouched selection
+against codex-multi-auth's real router started with `forcedAccountIndex`.
+Upstream answers an unavailable pin with 503; Codex Swap keeps its 429, since
+Codex retries a 503 about 30 times.
+
+The launcher resolves a named account deterministically (an ambiguous email is
+an error, never a prompt), refuses a disabled one (Codex-specific: the router
+would fail every request), and prints Claude Swap's notices to stderr: the
+`Launching Account-N (email) [session mode]` banner, or for a run with no
+account the mapping's account, else `No account mapped for <cwd>` or `Mapped
+account <email> no longer exists` and a run that follows the shared pool. The
+registry entry names the session account; Codex's environment gets
+`CODEX_SWAP_SESSION=<launcher pid>` (see "The run-session guard" below), and a
+run that follows the pool drops an inherited value.
+
 Managed launches need Codex's own ChatGPT login to be valid: Codex refuses
 overrides of its built-in provider, and its API-key mode forces an onboarding
 that writes `auth.json`. Direct Codex sessions use the official CLI's own launch
@@ -521,10 +574,11 @@ keys, so none of this lives in the pool.
 | `settings.json` | `schemaVersion` 1 and the `autoswitch`, `ui` and `updates` settings (`settings.py`). |
 | `accounts.json` | `schemaVersion` 1 and each account's `alias`, `threshold` and `priority` (`accounts_meta.py`). |
 | `cache/usage.json` | The usage store. |
-| `sessions/<pid>.json` | One entry per running `run` session. |
+| `sessions/<pid>.json` | One entry per running `run` session, naming its session account. |
+| `mappings.json` | `schemaVersion` 1 and the directory mappings for `run`: each normalized absolute directory with its account identity, the email (display only) and when it was added (`mappings.py`). |
 | `autoswitch_state.json` | The auto-switch engine's cooldown and last switch (by account identity), its departure snapshot for the no-return bar, the unreadable-usage counters, quarantined logins (by a hash of the refresh token), and the live loop's ownership record. |
 | `codex-swap.log` | The log, rotated at 1 MB with three backups. |
-| `mappings.json`, `menubar_settings.json`, `cache/update_check.json` | Reserved for run mappings, the menu bar and the update check. |
+| `menubar_settings.json`, `cache/update_check.json` | Reserved for the menu bar and the update check. |
 
 Everything there is written atomically with 0600 files in 0700 directories.
 A write through a symlinked file lands where the link points, and the link
@@ -554,12 +608,58 @@ everywhere a command takes one (slot first, then alias, then email, as Claude
 Swap resolves them).
 
 **Session registry.** `run` writes `sessions/<pid>.json` (`pid`, `startedAt`,
-`cwd`, and an `account` field, null for now) before Codex starts. It removes
+`cwd`, and `account`: the session account's identity, or null for a run that
+follows the shared pool) before Codex starts. It removes
 the entry however the launch ends: a normal exit, Codex ending on a forwarded
 signal, a failed start or an exception. `sessions.live_sessions()` returns the
 entries whose process still exists, using `os.kill(pid, 0)` on POSIX and
 psutil on Windows, and deletes the rest, such as those left by a killed
-process.
+process. `sessions.live_pids_for(identity)` is the one comparison the
+auto-switch engine's skip (`PoolSource.live_session_pids_for`: a live tick
+never freshens or pins a session's account, and leaves its expired token
+alone) and `remove`'s refusal share. A run that follows the pool names no
+account, so it holds nothing back. A registry write that fails is logged and
+Codex still starts: the router still keeps the session on its account, but
+the refusals below cannot see it.
+
+**Directory mappings.** `mappings.py` ports Claude Swap's `mappings.py`:
+`normalize_path` (expanded, absolute, symlinks resolved, `normcase`d) and the
+nearest-ancestor lookup (the longest mapped key on the chain from the root to
+the directory). An entry names the account identity, never a slot, with its
+email for display. Reads are forgiving; a write is a read-modify-write under
+`.mappings.lock` that refuses to replace a corrupt or other-version file, as
+`accounts.json` does. Removing an account through Codex Swap (`remove`, or the
+occupant `add --slot` overwrites) drops its mappings and says how many;
+`purge` takes the file with the data root. Windows paths (drive letters, case
+folding) are unverified.
+
+**The run-session guard.** Claude Swap's `_refuse_session_shell` refuses
+account changes from a shell inside a `cswap run` session. Here the launcher
+sets `CODEX_SWAP_SESSION=<launcher pid>` for a run with a session account, and
+`sessions.refuse_session_shell()` refuses only while `sessions/<that
+pid>.json` is live and names an account, so a stale exported value never
+refuses. Its call sites follow Claude Swap's nine:
+
+| Claude Swap (`switcher.py`) | Codex Swap verb | Where it is checked |
+| --- | --- | --- |
+| `set_alias` (1114), `unset_alias` (1150) | `alias N NAME`, `alias N --unset` | `switcher.set_alias`, `LocalBackend.set_alias` |
+| `swap_accounts` (1211) | `swap` | `switcher.swap_accounts`, `LocalBackend.swap` |
+| `move_account` (1646) | `move` | `switcher.move_account`, `LocalBackend.move` |
+| `add_account` (4184) | `add`, `add N`, the dashboard's Add and Sign in again | `switcher.add_account`, `LocalBackend.sign_in` (before the browser), `LocalBackend.replace` |
+| `add_account_from_token` (4468) | none (no token accounts) | |
+| `remove_account` (4672) | `remove`, the dashboard's Remove | `switcher.remove_account` (before the prompt), `LocalBackend.change`/`remove` |
+| `_perform_switch` (7690) | `switch N`, bare `switch`, `switch --strategy`, the dashboard's switch and Best pick; Codex-only `auto on` and the Auto-switch view's `a` | `switcher.switch`/`switch_to`, `LocalBackend.change` |
+| `_perform_switch` via the engine's `switch_to` | a live `coswap auto` loop or `--once`, the Auto-switch view's go-live | `cli._run_auto_engine` (at start), `AutoSwitchEngine.claim` |
+| `purge` (8369) | `purge` | `switcher.purge` |
+
+As in Claude Swap, `threshold`, `priority`, `enable`/`disable`, `map`/`unmap`,
+`config` and every read stay allowed, and so does a dry run, which writes
+nothing. The dashboard's edits reach the backend's check and show its message
+in the output modal; going live shows it as a warning and stays in dry-run.
+Dead-owner recovery (`recover_engine_pin`) still runs at the start of every
+command inside a session, before any refusal. The guard is best effort: a
+user who sets Codex's `shell_environment_policy` to drop
+`CODEX_SWAP_SESSION` bypasses it.
 
 **Log.** `codex-swap.log` is created on the first record written; a command
 that logs nothing leaves no file. It records INFO and above, such as failed

@@ -1,4 +1,10 @@
-"""The real backend: the shared pool, upstream's runtime files, live usage and sign-in."""
+"""The real backend: the shared pool, upstream's runtime files, live usage and sign-in.
+
+Every surface's edits come through here, so two of Claude Swap's refusals live here too
+(realiti4/claude-swap, MIT): the run-session guard (``_refuse_session_shell``, at the edits Claude Swap
+guards: the switch family, add, remove, swap, move and the alias setters) and the live-session check
+before an account is removed (``_ensure_no_live_session``).
+"""
 from __future__ import annotations
 
 import dataclasses
@@ -12,7 +18,7 @@ from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from typing import Any, Mapping
 
-from . import model, settings
+from . import model, sessions, settings
 from .accounts_meta import (AccountMeta, AccountsMeta, MetadataError, normalize_account_priority,
                             normalize_account_threshold, normalize_alias)
 from .backend import THEMES, BackendError, Snapshot, Theme
@@ -25,6 +31,13 @@ UNREADABLE = "Saved account storage could not be validated."
 BUSY = "Could not save the account change. Try again after other Codex account operations finish."
 NO_ACCOUNTS = "There are no saved accounts. Use Add account first."
 STALE = "The selected account or workspace has changed. Reopen the account list."
+LIVE_SESSION = ("{account} has a live session-mode Codex instance (PID {pids}). "
+                "Exit it first, then retry {action}.")
+
+# The edits Claude Swap refuses inside a session shell: the switch family (its _perform_switch; `auto`
+# is Codex's way back to automatic selection, which changes the selection too) and remove. Its
+# threshold, priority and enable/disable setters are not guarded, so neither are they here.
+_GUARDED = frozenset({"switch", "auto", "remove"})
 
 _logger = logging.getLogger("codex-swap")
 
@@ -106,7 +119,7 @@ class LocalBackend:
         if not pool:
             return Snapshot(accounts=[], selected=None, last_routed=None, mode="automatic")
         now = _now_ms()
-        items = self._with_meta(rows(pool["accounts"], now))
+        items = self.with_meta(rows(pool["accounts"], now))
         index = selected_index(pool)
         selected = items[index] if index is not None and 0 <= index < len(items) else None
         mode = "pinned" if isinstance(pool.get("pinnedAccountIndex"), int) else "automatic"
@@ -125,7 +138,7 @@ class LocalBackend:
         return Snapshot(accounts=items, selected=selected, last_routed=last_routed, mode=mode, quotas=quotas)
 
     @staticmethod
-    def _with_meta(items: list[Row]) -> list[Row]:
+    def with_meta(items: list[Row]) -> list[Row]:
         """Rows carrying their alias and own threshold from accounts.json (an unreadable file reads as
         neither)."""
         meta = AccountsMeta().load(key(row.ref) for row in items)
@@ -207,20 +220,51 @@ class LocalBackend:
     # Edits
 
     def change(self, action: Operation, target: AccountRef | None) -> None:
-        self._edit(lambda pool: mutate(pool, action, target, _now_ms()))
+        if action in _GUARDED:
+            sessions.refuse_session_shell()
         if action == "remove" and target is not None:
-            self._forget(target)
-        elif action == "switch" and target is not None:
+            self.remove(target)
+            return
+        self._edit(lambda pool: mutate(pool, action, target, _now_ms()))
+        if action == "switch" and target is not None:
             self._replan_new_active(target)
 
+    def remove(self, target: AccountRef) -> int:
+        """Remove a saved account (``mutate("remove")``): refused inside a session shell and while a
+        ``coswap run`` session holds the account. Drops its ``accounts.json`` metadata and, as Claude
+        Swap's ``_prune_mappings`` does, its directory mappings. Returns how many mappings went."""
+        sessions.refuse_session_shell()
+        self.refuse_live_session(target, "remove")
+        self._edit(lambda pool: mutate(pool, "remove", target, _now_ms()))
+        return self._forget(target)
+
+    def refuse_live_session(self, target: AccountRef, action: str) -> None:
+        """Claude Swap's ``_ensure_no_live_session``: refuse to remove or displace an account while a
+        ``coswap run`` session has it as its session account. A session that follows the shared pool
+        holds no account."""
+        pids = sessions.live_pids_for(key(target))
+        if not pids:
+            return
+        pool = _read()
+        found = next((row for row in rows(pool["accounts"], _now_ms()) if row.ref == target), None) if pool else None
+        account = f"Account-{found.slot} ({found.email})" if found else "This account"
+        raise BackendError(LIVE_SESSION.format(account=account, pids=", ".join(map(str, pids)), action=action))
+
     @staticmethod
-    def _forget(target: AccountRef) -> None:
-        """Drop a removed account's metadata. Best-effort: the removal has already committed, and a
-        stale key only keeps an alias nobody can select."""
+    def _forget(target: AccountRef) -> int:
+        """Drop a removed account's metadata and directory mappings. Best-effort: the removal has
+        already committed, a stale metadata key only keeps an alias nobody can select, and a stale
+        mapping launches the default account with a notice. Returns how many mappings went."""
+        from .mappings import MappingStore
         try:
             AccountsMeta().drop(key(target))
         except (MetadataError, OSError) as error:
             _logger.warning("Could not drop the removed account's settings (%s)", type(error).__name__)
+        try:
+            return MappingStore().prune_account(key(target))
+        except (BackendError, OSError) as error:
+            _logger.warning("Could not drop the removed account's directory mappings (%s)", type(error).__name__)
+            return 0
 
     @staticmethod
     def _replan_new_active(target: AccountRef) -> None:
@@ -232,20 +276,25 @@ class LocalBackend:
             _logger.warning("Post-switch poll re-plan failed (switch itself succeeded): %s", type(error).__name__)
 
     def swap(self, first: AccountRef, second: AccountRef) -> None:
-        """Exchange two saved entries' slots, re-matching both inside the transaction."""
+        """Exchange two saved entries' slots, re-matching both inside the transaction. A session that
+        has either account keeps it: the router finds it by identity."""
+        sessions.refuse_session_shell()
         self._edit(lambda pool: model.swap(pool, first, second))
 
     def move(self, target: AccountRef, slot: int) -> None:
         """Move one saved entry to `slot` (1-based), re-matching it inside the transaction."""
+        sessions.refuse_session_shell()
         self._edit(lambda pool: model.move(pool, target, slot))
 
-    def replace(self, occupant: AccountRef, target: AccountRef, slot: int) -> None:
+    def replace(self, occupant: AccountRef, target: AccountRef, slot: int) -> int:
         """`add --slot`'s overwrite, in one transaction: remove ``occupant`` (``mutate("remove")``,
         whose rules decide the generation bump), then move ``target`` to ``slot``, or to the last slot
-        when the removal left fewer. The occupant's metadata is dropped."""
-
+        when the removal left fewer. Refused while a session holds the occupant; its metadata and
+        directory mappings are dropped. Returns how many mappings went."""
+        sessions.refuse_session_shell()
+        self.refuse_live_session(occupant, "the operation")
         self._edit(lambda pool: model.replace(pool, occupant, target, slot, _now_ms()))
-        self._forget(occupant)
+        return self._forget(occupant)
 
     @staticmethod
     def _edit(edit: Callable[[dict[str, Any]], dict[str, Any]]) -> None:
@@ -283,6 +332,7 @@ class LocalBackend:
                 normalized = normalize_alias(alias)
             except ValueError as error:
                 raise BackendError(str(error)) from error
+        sessions.refuse_session_shell()
         items = self._live_rows(target)
         target_key = key(target)
         others = {key(row.ref): row.slot for row in items if row.ref != target}
@@ -369,7 +419,9 @@ class LocalBackend:
 
     def sign_in(self, target: AccountRef | None, *,
                 check: Callable[[AccountRef, dict[str, Any]], None] | None = None) -> Any:
-        """Browser sign-in in the terminal; returns auth.login.SignInResult (the entry written)."""
+        """Browser sign-in in the terminal; returns auth.login.SignInResult (the entry written). Refused
+        inside a session shell before the browser opens."""
+        sessions.refuse_session_shell()
         if not sys.stdin.isatty():
             raise BackendError("Sign-in requires an interactive terminal.")
         from .auth.login import sign_in_result

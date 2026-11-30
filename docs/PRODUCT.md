@@ -88,6 +88,12 @@ to choose again.
   alone. The next command recovers a loop that was killed. `--dry-run` only
   reports, and `--once` keeps its pin. Auto-switch view runs the same engine,
   in dry-run until the user goes live, and only while it is open.
+- **Session accounts** (`coswap run <account>`, Claude Swap's session mode)
+  route one terminal's managed session to one account, by account identity,
+  without changing the pool's selection; it fails rather than falls back when
+  that account cannot serve. `coswap map` makes an account the default for
+  `run` in a directory. From inside such a session, account changes are
+  refused, and `remove` refuses an account a running session uses.
 - Managed launches keep conversations in the existing Codex home. Users
   should be able to reopen ordinary, imported, and compressed threads under
   their original IDs. Resuming a thread uses the same provider metadata that

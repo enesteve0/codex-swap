@@ -184,7 +184,10 @@ def test_empty_home_and_command_errors(capsys) -> None:
     (["list", "--yes"], "--yes can only be used with 'add', 'remove' or 'purge'"),
     (["remove", " "], "'remove' requires a non-empty NUM|EMAIL"),
     (["theme", "purple"], "theme takes one of: dark, light, auto (system is auto)"),
-    (["run", "resume"], "run takes Codex arguments after --"),
+    (["run", "2", "resume"], "unrecognized arguments: resume (Codex's arguments go after --)"),
+    (["run", "resume", "--all"], "unrecognized arguments: --all (Codex's arguments go after --)"),
+    (["map", "1", "/work", "extra"], "unrecognized arguments: extra"),
+    (["unmap", "/work", "extra"], "unrecognized arguments: extra"),
     (["auto", "off"], "auto takes status, on, or options such as --once (see coswap auto --help)"),
     (["auto", "status", "now"], "auto status takes no arguments"),
     (["auto", "--interval", "soon"], "argument --interval: invalid float value: 'soon'"),
@@ -299,7 +302,7 @@ def test_without_debug_nothing_is_logged_or_created(capsys) -> None:
 
 def test_debug_after_the_separator_belongs_to_codex(capsys, monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[list[str]] = []
-    monkeypatch.setattr(launcher, "launch", lambda args: seen.append(args) or 0)
+    monkeypatch.setattr(launcher, "launch", lambda args, account=None: seen.append(args) or 0)
     assert cli(capsys, "run", "--debug", "--", "resume", "--debug")[0] == 0
     assert seen == [["resume", "--debug"]]
     assert cli_module.split_debug(["--debug", "run", "--", "--debug"]) == (["run", "--", "--debug"], True)

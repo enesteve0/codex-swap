@@ -21,9 +21,12 @@ from unittest import mock
 
 import pytest
 
-from codex_swap import data_paths, launcher
+from codex_swap import data_paths, launcher, model, sessions
+from codex_swap.accounts_meta import AccountsMeta
 from codex_swap.backend import BackendError
-from codex_swap.pool import paths
+from codex_swap.mappings import MappingStore
+from codex_swap.model import SelectionError
+from codex_swap.pool import paths, store
 from codex_swap.proxy import ProxyHandle
 
 BASE_URL = "http://127.0.0.1:1234"
@@ -39,7 +42,7 @@ UNNAMED_THREAD = "019a0000-0000-7000-8000-000000000004"
 MISSING_THREAD = "019a0000-0000-7000-8000-000000000005"
 SCRUBBED = ("OPENAI_BASE_URL", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "NODE_OPTIONS", "CODEX_SWAP_LAUNCH",
             "CODEX_MULTI_AUTH_BYPASS", "CODEX_MULTI_AUTH_FORCE_ACCOUNT", "CODEX_MULTI_AUTH_FORCE_ACCOUNT_INDEX",
-            "CODEX_MULTI_AUTH_RUNTIME_PROXY_UPSTREAM_BASE_URL")
+            "CODEX_MULTI_AUTH_RUNTIME_PROXY_UPSTREAM_BASE_URL", "CODEX_SWAP_SESSION")
 
 STUB = f"""
 import json, os, signal, sys, time
@@ -49,7 +52,8 @@ with open(record, "w") as handle:
     json.dump({{
         "session": json.load(open(entry)) if os.path.exists(entry) else None,
         "argv": sys.argv[1:],
-        "env": {{name: os.environ.get(name) for name in ("OPENAI_API_KEY", "NO_PROXY", "no_proxy", "CODEX_SWAP_TEST_KEEP")}},
+        "env": {{name: os.environ.get(name) for name in ("OPENAI_API_KEY", "NO_PROXY", "no_proxy", "CODEX_SWAP_TEST_KEEP",
+                                                       "CODEX_SWAP_SESSION")}},
         "scrubbed": sorted(name for name in os.environ if name.upper() in {SCRUBBED!r}),
         "sigint": "ignored" if signal.getsignal(signal.SIGINT) == signal.SIG_IGN else "default",
     }}, handle)
@@ -166,7 +170,8 @@ def session_entries() -> list[str]:
     return sorted(path.name for path in directory.iterdir()) if directory.exists() else []
 
 
-def launch(router: Router, args: list[str], terminal: tuple[str, ...] = ("stdin", "stdout")) -> int:
+def launch(router: Router, args: list[str], terminal: tuple[str, ...] = ("stdin", "stdout"),
+           account: str | None = None) -> int:
     """Run the launcher with the named streams reporting a terminal.
 
     Patched around the call, not in a fixture, because pytest's capture re-installs
@@ -175,12 +180,13 @@ def launch(router: Router, args: list[str], terminal: tuple[str, ...] = ("stdin"
     with contextlib.ExitStack() as stack:
         for name in terminal:
             stack.enter_context(mock.patch.object(sys, name, Terminal()))
-        return launcher.launch(args, start=router)
+        return launcher.launch(args, account=account, start=router)
 
 
-def refused(router: Router, args: list[str], terminal: tuple[str, ...] = ("stdin", "stdout")) -> str:
-    with pytest.raises(BackendError) as error:
-        launch(router, args, terminal)
+def refused(router: Router, args: list[str], terminal: tuple[str, ...] = ("stdin", "stdout"),
+            account: str | None = None, error_type: type[Exception] = BackendError) -> str:
+    with pytest.raises(error_type) as error:
+        launch(router, args, terminal, account)
     assert router.calls == [], "nothing starts when the launch is refused"
     return str(error.value)
 
@@ -206,7 +212,7 @@ def test_plain_run_routes_codex_through_the_router(ready, stub: Path, router: Ro
         assert seen["env"]["no_proxy"] == "localhost,127.0.0.1,::1"
     assert seen["scrubbed"] == [], "inherited credentials and overrides never reach Codex"
     assert seen["env"]["CODEX_SWAP_TEST_KEEP"] == "kept"
-    assert router.calls == [{"codex_home": paths.codex_home(), "pool_path": paths.pool_path()}]
+    assert router.calls == [{"codex_home": paths.codex_home(), "pool_path": paths.pool_path(), "session_account": None}]
     assert router.stops == 1
 
 
@@ -269,6 +275,183 @@ def test_codex_env_scrubs_case_insensitively() -> None:
     assert env["NO_PROXY"] == "localhost,127.0.0.1,::1"
     if sys.platform != "win32":
         assert env["no_proxy"] == "localhost,127.0.0.1,::1"
+
+
+# Session accounts (`run [NUM|EMAIL|ALIAS]`) and directory mappings
+
+
+def accounts_pool(*rows: dict) -> list[dict]:
+    """Saved accounts a, b, c (or `rows`), with stored record ids."""
+    rows = rows or tuple({"accountId": f"ws-{name}", "recordId": f"record-{name}", "email": f"{name}@example.test",
+                          "accessToken": f"access-{name}", "refreshToken": f"refresh-{name}",
+                          "expiresAt": 4102444800000, "addedAt": 1, "lastUsed": 0, "enabled": True} for name in "abc")
+    Path(paths.pool_path()).write_text(json.dumps({"version": 3, "accounts": list(rows), "activeIndex": 0}))
+    return list(rows)
+
+
+def identity(row: dict) -> str:
+    return model.identity(row)
+
+
+def plain(text: str) -> str:
+    return re.sub(r"\x1b\[[0-9;]*m", "", text)
+
+
+@pytest.mark.parametrize("selector", ["2", "b@example.test", "B@Example.test", "dev"])
+def test_a_named_account_is_this_sessions_own(ready, stub: Path, router: Router, capsys, selector: str) -> None:
+    rows = accounts_pool()
+    AccountsMeta().set_field(identity(rows[1]), "alias", "dev")
+    assert launch(router, ["resume", "--all"], account=selector) == 0
+    seen = recorded(stub)
+    assert router.calls == [{"codex_home": paths.codex_home(), "pool_path": paths.pool_path(),
+                             "session_account": identity(rows[1])}], "the router's forced pin, by identity"
+    assert seen["session"]["account"] == identity(rows[1]), "the registry names the session account"
+    assert seen["env"]["CODEX_SWAP_SESSION"] == str(os.getpid()), "the guard variable names the launcher"
+    assert seen["argv"] == BASE + ["resume", "--all"]
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert plain(err) == "Launching Account-2 (b@example.test) [session mode]\n", "notices go to stderr"
+    assert session_entries() == []
+
+
+def test_a_run_that_follows_the_pool_drops_an_inherited_guard_variable(ready, stub: Path, router: Router,
+                                                                      capsys, monkeypatch: pytest.MonkeyPatch) -> None:
+    accounts_pool()
+    monkeypatch.setenv("CODEX_SWAP_SESSION", "4242")  # started inside another session's shell
+    assert launch(router, []) == 0
+    seen = recorded(stub)
+    assert seen["env"]["CODEX_SWAP_SESSION"] is None and seen["scrubbed"] == []
+    assert seen["session"]["account"] is None
+    assert router.calls[0]["session_account"] is None
+    assert plain(capsys.readouterr().err) == f"No account mapped for {os.getcwd()} — launching the default account.\n"
+
+
+def test_the_nearest_mapped_directory_names_the_session_account(ready, stub: Path, router: Router, capsys,
+                                                               tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    rows = accounts_pool()
+    work = tmp_path / "work"
+    deep = work / "client" / "app" / "src"
+    deep.mkdir(parents=True)
+    MappingStore().set(work, identity(rows[0]), "a@example.test")
+    MappingStore().set(work / "client", identity(rows[2]), "c@example.test")
+    monkeypatch.chdir(deep)
+    assert launch(router, []) == 0
+    assert router.calls[0]["session_account"] == identity(rows[2]), "the deepest mapping wins"
+    assert recorded(stub)["session"]["account"] == identity(rows[2])
+    assert plain(capsys.readouterr().err) == "Launching Account-3 (c@example.test) [session mode]\n"
+    # A named account beats the mapping.
+    assert launch(router, [], account="1") == 0
+    assert router.calls[1]["session_account"] == identity(rows[0])
+
+
+def test_a_mapping_follows_its_account_to_another_slot(ready, stub: Path, router: Router, capsys,
+                                                       tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    rows = accounts_pool()
+    MappingStore().set(tmp_path, identity(rows[2]), "c@example.test")
+    accounts_pool(rows[2], rows[0], rows[1])  # c is slot 1 now
+    monkeypatch.chdir(tmp_path)
+    assert launch(router, []) == 0
+    assert router.calls[0]["session_account"] == identity(rows[2])
+    assert plain(capsys.readouterr().err) == "Launching Account-1 (c@example.test) [session mode]\n"
+
+
+def test_a_mapping_whose_account_left_launches_the_default_account(ready, stub: Path, router: Router, capsys,
+                                                                   tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    rows = accounts_pool()
+    MappingStore().set(tmp_path, '["record-gone", "ws-gone"]', "gone@example.test")
+    monkeypatch.chdir(tmp_path)
+    assert launch(router, []) == 0
+    assert router.calls[0]["session_account"] is None and recorded(stub)["session"]["account"] is None
+    assert recorded(stub)["env"]["CODEX_SWAP_SESSION"] is None
+    assert plain(capsys.readouterr().err) == "Mapped account gone@example.test no longer exists — launching the default account.\n"
+    assert rows
+
+
+@pytest.mark.parametrize(("selector", "message"), [
+    ("9", "Account-9 does not exist"),
+    ("nobody@example.test", "No account found with identifier: nobody@example.test"),
+    ("resume", "No account found with identifier: resume"),
+    ("test@example.test", "Email 'test@example.test' is ambiguous — matches accounts: 1 [Workspace …kspace-0], "
+                          "2 [Workspace …kspace-1]. Use account number instead (e.g., coswap switch 1)."),
+])
+def test_an_account_that_does_not_resolve_is_refused_without_a_prompt(ready, stub: Path, router: Router,
+                                                                       selector: str, message: str) -> None:
+    write_pool(True, True)
+    assert refused(router, [], account=selector, error_type=SelectionError) == message
+    assert not stub.exists() and session_entries() == []
+
+
+def test_a_disabled_account_is_refused_at_launch(ready, stub: Path, router: Router, tmp_path: Path,
+                                                 monkeypatch: pytest.MonkeyPatch) -> None:
+    rows = accounts_pool()
+    rows[1]["enabled"] = False
+    accounts_pool(*rows)
+    expected = ("Account-2 (b@example.test) is disabled, so the router would refuse every request in this session. "
+                "Enable it with coswap enable 2, or run another account.")
+    assert refused(router, [], account="2") == expected
+    MappingStore().set(tmp_path, identity(rows[1]), "b@example.test")
+    monkeypatch.chdir(tmp_path)
+    assert refused(router, []) == expected, "a mapped account is held to the same rule"
+    assert not stub.exists() and session_entries() == []
+
+
+def test_a_running_sessions_account_is_skipped_by_a_live_auto_switch_tick(ready, stub: Path, router: Router,
+                                                                          monkeypatch: pytest.MonkeyPatch) -> None:
+    """End to end: the registry entry the real launcher writes, while the stand-in Codex waits, is what the
+    engine's skip-live-session reads. As in Claude Swap, only a live tick consults it (when it freshens
+    its target); a dry run stops at the decision. The skip is silent: the tick moves on to the next
+    candidate."""
+    from autoswitch_fixtures import Harness, pinned_name, seed, stop_all_engines
+    from autoswitch_fixtures import write_pool as write_engine_pool
+    # A live tick writes the pool: on the fixture home only.
+    assert Path(paths.pool_path()).resolve().is_relative_to(Path(os.environ["HOME"]).resolve())
+    assert data_paths.data_root().resolve().is_relative_to(Path(os.environ["HOME"]).resolve())
+    write_engine_pool("abc", pinnedAccountIndex=0)
+    monkeypatch.setenv("CODEX_SWAP_TEST_ACTION", "wait")
+    started, release = Path(f"{stub}.ready"), Path(f"{stub}.release")
+    found: dict[str, object] = {}
+
+    def tick_while_codex_runs() -> None:
+        deadline = time.monotonic() + 10
+        while not started.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        try:
+            found["registered"] = sessions.live_pids_for(model.identity(store.read_pool()["accounts"][1]))
+            dry = Harness(dry_run=True)
+            dry.source._live_sessions = sessions.live_sessions
+            seed(dry.clock, {"a": (92, 10), "b": (10, 10), "c": (40, 10)})
+            dry.tick()
+            found["dry"] = [(event.to_ref.get("number"), event.dry_run) for event in dry.switches()]
+            live = Harness(clock=dry.clock)
+            live.source._live_sessions = sessions.live_sessions
+            live.tick()
+            found["live"] = [(event.to_ref.get("number"), event.dry_run) for event in live.switches()]
+            found["freshened"] = list(live.freshened)
+            found["pinned"] = pinned_name()
+        finally:
+            release.touch()
+
+    helper = threading.Thread(target=tick_while_codex_runs)
+    helper.start()
+    try:
+        assert launch(router, [], account="b@example.test") == 0
+    finally:
+        release.touch()
+        helper.join()
+        stop_all_engines()
+    assert found["registered"] == [os.getpid()]
+    assert found["dry"] == [(2, True)], "a dry run decides on b and never looks at sessions"
+    assert found["live"] == [(3, False)] and found["freshened"] == ["c"], "b, the session's account, is skipped"
+    assert found["pinned"] == "c"
+    assert session_entries() == []
+
+
+def test_codex_env_sets_the_guard_variable_only_for_a_session_account() -> None:
+    inherited = {"codex_swap_session": "1", "PATH": "/bin"}
+    assert "codex_swap_session" not in launcher.codex_env(inherited, CLIENT_KEY)
+    assert "CODEX_SWAP_SESSION" not in launcher.codex_env(inherited, CLIENT_KEY)
+    env = launcher.codex_env(inherited, CLIENT_KEY, 4321)
+    assert env["CODEX_SWAP_SESSION"] == "4321" and "codex_swap_session" not in env
 
 
 # Argument guard

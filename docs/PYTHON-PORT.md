@@ -652,6 +652,67 @@ Deliberate differences from Claude Swap:
   no message, URL or token from the file reaches the screen. `coswap list`
   and `--json` still print the stored value as before.
 
+### P5 status (2026-11-30): run parity
+
+Claude Swap 1.2.0's session mode, directory mappings and run-session guard are
+ported (`cli.py` `_run_command` 112-202, `_run_launch` 205-270, `_map_command`
+296-366, `_unmap_command` 369-402; `session.py` `SessionManager.run` 752-870
+and `exec_default` 992-1006; `mappings.py`; `switcher.py` `resolve_account` 1075-1100,
+`slot_for_directory` 1819-1837, `list_mappings` 1839-1864, `_prune_mappings`
+1023-1035, `_ensure_no_live_session` 3290-3316 and `_refuse_session_shell`
+7633-7662 with its nine call sites):
+
+- `coswap run [NUM|EMAIL|ALIAS] [--debug] [-- codex args]`: Claude Swap's
+  grammar, everything after `--` going to Codex. The account is the router's
+  forced pin (codex-multi-auth's `forcedAccountIndex`, issue #623) by identity,
+  passed to `start_proxy(session_account=...)`; it wins over the stored pin,
+  never writes the selection and fails closed with `pin_source: "forced"`.
+  The forced pin is proven against the oracle (`tests/test_session_pin.py`).
+- With no account, the nearest mapped ancestor of the current directory, else
+  the default account (the shared pool) with Claude Swap's notices. The
+  `Launching Account-N (email) [session mode]` banner and every notice go to
+  stderr.
+- `map [NUM|EMAIL] [PATH]` and `unmap [PATH]`, with `mappings.json`
+  (`schemaVersion` 1, keyed by account identity) in the data root; `remove`
+  and the `add --slot` overwrite prune the removed account's mappings.
+- The registry entry names the session account, which turns on the engine's
+  `skip-live-session` and `remove`'s refusal ("has a live session-mode Codex
+  instance (PID …). Exit it first, then retry remove."), in the backend so
+  the dashboard gets it too.
+- `CODEX_SWAP_SESSION=<launcher pid>` and `sessions.refuse_session_shell` at
+  Claude Swap's call sites (the table is in ARCHITECTURE, "The run-session
+  guard").
+- `list`'s "Running instances" lines name each session's account.
+
+Deliberate differences from Claude Swap:
+- A session account is a router pin, not an isolated profile: Codex sessions
+  share one `CODEX_HOME`, so there is no profile to bootstrap, share or keep
+  in sync.
+- A disabled account is refused at launch (Claude Swap launches it): the router
+  would refuse every request.
+- An unavailable session account answers 429 (upstream's forced pin answers
+  503; Codex retries a 503 about 30 times). An account that has left the pool
+  has no index, so the body says "The pinned account" with upstream's
+  "missing" reason and a null `pinnedAccountIndex`.
+- `swap` and `move` do not refuse an account a session holds (Claude Swap's
+  move the session profile's files and so refuse): the session follows its
+  account by identity.
+- The guard is checked at Claude Swap's call sites, and also refuses a live
+  `coswap auto` at start (Claude Swap's loop fails at each switch instead), the
+  Codex-only `auto on` and the dashboard's `a`, and the Auto-switch view's
+  go-live. It is best effort: Codex's `shell_environment_policy` can drop the
+  variable.
+- `list` names the session's account ("Running instances" in Claude Swap lists
+  Claude Code's own sessions by entrypoint and folder, with no account);
+  `list --json` is unchanged, as Claude Swap's carries no sessions.
+- `mappings.json` is written under a lock and a corrupt or other-version file
+  is never replaced, as `accounts.json`; Claude Swap's store overwrites it.
+- `run`'s help drops Claude Swap's "[EXPERIMENTAL]" label, since `run` without
+  an account is Codex Swap's established launch path; an extra argument before
+  `--` adds "(Codex's arguments go after --)" to argparse's error.
+- The engine checks sessions only in a live tick (when it freshens its target),
+  as Claude Swap's does; a dry run decides without looking at them.
+
 ### Not applicable to Codex
 
 These Claude Swap features depend on Claude-only internals and are left out:
@@ -665,7 +726,13 @@ These Claude Swap features depend on Claude-only internals and are left out:
 - `--token-status`;
 - re-login expiry notes (Codex exposes no refresh-token expiry);
 - `run`'s history and MCP sharing and `run.shareHistory` (Codex sessions
-  already share one `CODEX_HOME`);
+  already share one `CODEX_HOME`), with its `--no-share` and
+  `--share-history`/`--no-share-history` flags, the session profiles and
+  their Keychain entries;
+- `run --require-session` and the same-account fast path it guards against (a
+  session account always routes through its own forced pin, so there is no
+  plain launch on the default login to refuse), and `run`'s API-key account
+  refusal (`_ensure_not_api_key`; Codex Swap has no API-key accounts);
 - the usage store's dead refresh-token quarantine and refused-credential
   stamps (the store never refreshes a token: only a live auto-switch engine
   does, before asking it, and it quarantines a dead login itself), and the
