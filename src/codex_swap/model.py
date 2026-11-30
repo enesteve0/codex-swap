@@ -49,6 +49,11 @@ class Row:
     enabled: bool
     # The account's alias from Codex Swap's own accounts.json (not the pool); "" when none.
     alias: str = ""
+    # Its own switch-away line from accounts.json (`coswap threshold`); None follows autoswitch.threshold.
+    threshold: float | None = None
+    # Whether a pin could route to it now (``unroutable`` is None): Claude Swap's "switchable". A pin
+    # has no fallback, so the auto-switch engine targets only these.
+    routable: bool = True
 
     @property
     def label(self) -> str:
@@ -128,7 +133,8 @@ def rows(accounts: list[Mapping[str, Any]], now_ms: float) -> list[Row]:
         label = workspace.get("name") or (f"Workspace …{workspace_id[-8:]}" if workspace_id else "Workspace unavailable")
         result.append(Row(ref=ref(account), slot=index + 1, email=clean(account.get("email") or "Saved account"),
                           workspace=clean(str(label)), health=health(account, now_ms),
-                          enabled=account.get("enabled") is not False))
+                          enabled=account.get("enabled") is not False,
+                          routable=unroutable(account, now_ms) is None))
     return result
 
 

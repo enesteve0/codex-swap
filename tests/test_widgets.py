@@ -79,6 +79,42 @@ def test_usage_bar_pads_the_figure_rounds_halves_up_and_labels_missing_readings(
     assert usage_bar("7d", None, None, 12).plain == "7d " + "─" * 12 + "  usage unknown"
 
 
+@pytest.mark.parametrize(("pct", "threshold", "expected"), [
+    (50, 90, "━" * 5 + "─" * 4 + "┃"),  # round(0.9 * 10) = cell 9, over the track
+    (95, 90, "━" * 9 + "┃"),  # over the half cell
+    (100, 85, "━" * 8 + "┃" + "━"),  # round(8.5) = cell 8, over the fill
+    (30, 0, "┃" + "━" * 2 + "─" * 7),  # cell 0
+    (30, 100, "━" * 3 + "─" * 6 + "┃"),  # never past the last cell
+    (None, 90, "─" * 10),  # no reading: no tick, as in Claude Swap
+])
+def test_the_switch_line_tick_is_one_amber_cell_at_the_threshold(pct: float | None, threshold: float,
+                                                                  expected: str) -> None:
+    bar = bar_cells(pct, 10, threshold=threshold, palette=LIGHT)
+    assert bar.plain == expected
+    if "┃" in expected:
+        assert styles(bar, "┃") == {LIGHT.sev_warn}
+    assert "┃" not in bar_cells(pct, 10).plain
+
+
+def test_the_card_ticks_the_5h_bar_at_the_threshold_and_the_7d_bar_at_the_weekly_line() -> None:
+    def tick(text: Text, label: str) -> int:
+        line = next(line for line in text.plain.splitlines() if line.lstrip().startswith(label))
+        return line.index("┃") - line.index(label) - len(label) - 1
+
+    both = card(fresh(), threshold=90)
+    assert (tick(both, "5h"), tick(both, "7d")) == (27, 27)  # 30 cells
+    split = card(fresh(), threshold=80, weekly_threshold=97)
+    assert (tick(split, "5h"), tick(split, "7d")) == (24, 29)
+    assert "┃" not in card(fresh()).plain
+
+
+def test_the_panel_ticks_only_the_selected_card() -> None:
+    other = replace(ROW, ref=AccountRef("record-2", "ws-2"), slot=3, email="you@example.test")
+    snapshot = Snapshot(accounts=[ROW, other], selected=ROW, last_routed=None, mode="automatic")
+    text = panel_text(snapshot, lambda row: fresh(), 100, now_ms=NOW, threshold=90).plain
+    assert text.count("┃") == 2 and "you@example.test" in text
+
+
 def test_the_light_palette_comes_from_the_light_theme() -> None:
     assert (LIGHT.accent, DARK.accent) == ("#0064d6", "#2b8fff")
     assert (LIGHT.track, DARK.track) == ("#cec7ba", "#3a3a3a")

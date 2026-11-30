@@ -9,9 +9,10 @@ history. Scheduled warmups are managed separately.
   the pinned codex-multi-auth test oracle; never add a runtime Node dependency.
 - Read the [architecture notes](docs/ARCHITECTURE.md) before changing
   routing, credential handling, account selection, usage polling, the
-  auto-switch engine, or resume. A live auto-switch loop owns the pins it
-  writes and must hand them back on every stop path; never run a live
-  `coswap auto` against a real pool.
+  auto-switch engine, or resume. A live auto-switch engine (the `coswap auto`
+  loop, or the dashboard's Auto-switch view once it goes live) owns the pins it
+  writes and must hand them back on every stop path; never run either live
+  against a real pool.
 - Write the pool only through `codex_swap.pool.store.transaction`. Match
   changes to the saved account and workspace, and keep quota watching
   read-only; a live auto-switch engine refreshes expired candidates through

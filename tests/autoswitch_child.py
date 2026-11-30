@@ -3,16 +3,24 @@
 The test's audit hook and request guard do not reach a child, so this stubs every way out of the
 machine before handing over to cli.main: a usage request fails with an HTTP 500, and a token
 refresh fails as a network error. The parent points HOME, CODEX_HOME, CODEX_MULTI_AUTH_DIR and
-XDG_DATA_HOME at its temporary home.
+XDG_DATA_HOME at its temporary home. test_autoview.py also runs `tui` here, in a pseudo-terminal.
 """
 from __future__ import annotations
 
+import os
 import sys
 
-from codex_swap import usage_store
-from codex_swap.auth import refresh
-from codex_swap.model import key, ref
-from codex_swap.usage import FetchOutcome
+if os.environ.get("AUTOSWITCH_CHILD_CTTY"):
+    # test_autoview.py starts `tui` in a new session on a pseudo-terminal: make it the controlling
+    # terminal, so closing it sends SIGHUP as a real terminal window does.
+    import fcntl
+    import termios
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+from codex_swap import usage_store  # noqa: E402
+from codex_swap.auth import refresh  # noqa: E402
+from codex_swap.model import key, ref  # noqa: E402
+from codex_swap.usage import FetchOutcome  # noqa: E402
 
 
 def _no_usage_requests(accounts: list, *_: object, **__: object) -> dict:

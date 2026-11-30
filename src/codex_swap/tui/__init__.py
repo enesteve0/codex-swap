@@ -27,4 +27,10 @@ def run_dashboard(backend: Backend, initial_view: View = "home", notice: str = "
         background = appearance.probe()
     except Exception:  # Detection must never stop the dashboard from opening.
         background = None
-    return CodexSwapApp(backend, initial_view, notice, theme=theme, background=background).run(mouse=False)
+    app = CodexSwapApp(backend, initial_view, notice, theme=theme, background=background)
+    try:
+        return app.run(mouse=False)
+    finally:
+        # Every exit path waits for an auto-switch engine's hand-back already; this covers an exit
+        # that did not (an unexpected error), so a live engine's pin is handed back before we return.
+        app.stop_engines()

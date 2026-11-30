@@ -107,16 +107,34 @@ its pin (`coswap auto on` returns to automatic). Only one live loop runs at a
 time; `--dry-run` loops can always run, and a `--once` run while a loop is
 live leaves the switching to the loop.
 
+The dashboard's Auto-switch view (`g`) is Claude Swap's auto screen: the same
+engine, run while the view is open. It always opens in dry-run, so opening it
+never switches. The selected account's card marks the switch line on its bars
+(┃); below it come the engine's badge (DRY-RUN or LIVE) with its threshold and
+interval, the Pinned or Automatic mode, the accounts it would switch to ranked
+best first ("Next best", with an account's own line when the lines differ), and
+a timestamped log of its decisions. `l` asks for confirmation (Go live has
+focus) and goes live; `l` again returns to dry-run, which hands an engine pin
+back. `t` arms the threshold: ← and → step it by 1%, Enter applies it for this
+session only (`settings.json` is never written). `a` returns a pinned pool to
+automatic selection; a live engine then leaves your choice alone. Leaving the
+view, quitting, Ctrl+C, closing the terminal or SIGTERM stops the engine, and a
+live engine first returns its pin to automatic selection if the pool was
+automatic before, as the loop does; Codex Swap waits for that before it exits
+or saves your next account change. While a `coswap auto` loop is live, `l`
+says so and the view stays in dry-run.
+
 The dashboard opens with stored readings. While the main menu, Switch
 account or Watch accounts is open, it checks every three seconds and fetches
 usage with read-only requests only when a reading is due. Each account is
 asked at most once every three minutes, an idle account as rarely as every ten
 minutes, and an account that answered with a rate limit less often still.
 Every Codex Swap dashboard shares one usage cache, so opening several does not
-add requests. Auto-switch view
-re-reads the selection every three seconds and makes no usage request.
-The main menu shows the selected account as a card and the others as one-line
-rows (`5h 92% · 7d 63%`, `?` for a window without a reading). Watch shows
+add requests. While Auto-switch view is open its engine is the only one that
+requests usage; the dashboard re-reads the selection and the cache every three
+seconds without requesting. The main menu shows the selected account as a card and the others as one-line
+rows (`5h 92% · 7d 63%`, `?` for a window without a reading); the card's
+bars mark the switch line with an amber tick (┃). Watch shows
 every account as a card with a bar per window, for example
 `5h ━━━━━━━━━━━━━━━━━━━━━━╸───────  76%  resets 2h 47m · 20:39`: whole-percent
 usage, the time until the reported reset and, when the row has room, the
@@ -151,14 +169,18 @@ sessions. A reset time should be interpreted as reported by the workspace.
 | --- | --- | --- |
 | ↑ ↓, Enter | Menus and lists | Move and choose. |
 | Escape, ← | Submenus | Go back one level. |
-| `q` | Main menu | Quit. Quitting stops the dashboard's polling. |
+| `q` | Main menu | Quit. Quitting stops the dashboard's polling and, after a live auto-switch engine has handed its pin back, the dashboard. |
 | `q`, Escape | Other screens and submenus | Go back. |
 | `s`, `w`, `g` | Main menu | Open Switch account, Watch accounts or Auto-switch view. |
 | `f` | Main menu, Watch | Refresh usage now: also fetches readings older than three minutes that are not due yet. A younger reading, or an account waiting after a failure or a rate limit, is not asked again. |
 | `s` | Watch | Show a cursor on the selected account. Enter pins the highlighted account and stays on Watch; Escape hides the cursor again. |
-| `y`, `n` | Remove confirmation | Remove, or cancel. Cancel has focus first. |
+| `b` | Switch account | Best pick: pin the account with the most quota left (`coswap switch --strategy best`'s choice) and stay on the list. When no account has strictly more, nothing changes and a notification says why. |
+| `l` | Auto-switch view | Go live (after a confirmation whose Go live button has focus), or back to dry-run. |
+| `t`, then ← → and Enter | Auto-switch view | Adjust the switch threshold by 1% steps for this session only. |
+| `a` | Auto-switch view, while pinned | Return to automatic selection. |
+| `y`, `n` | Confirmations | Confirm, or cancel. Remove has Cancel focused first; Go live has Go live focused first. |
 | Ctrl+T | Any screen | Cycle the theme: System, Dark, Light. Each step is saved. |
-| Ctrl+C | Any screen | Quit. |
+| Ctrl+C | Any screen | Quit, as `q` does on the main menu. A second Ctrl+C while a live engine hands its pin back closes the dashboard at once; the process still ends only after the hand-back. |
 
 Results such as `Pinned #2 …` and errors appear as short notifications. A
 highlighted account stays highlighted when a refresh reorders the list.
@@ -267,7 +289,8 @@ output is not a terminal.
 | A switch says the workspace changed | Reopen the picker or rerun `list` and select the current entry. |
 | `remove` or `purge` says it asks for confirmation | Run it in a terminal, or add `--yes` in a script. |
 | `switch <email>` says the email is ambiguous | The email has two workspaces; use the slot number from `list`, or an alias (`coswap alias 2 work`). |
-| Auto-switch view stays pinned | Select **Use automatic selection** or run `coswap auto on`. |
+| Auto-switch view stays pinned | Press `a` there, or run `coswap auto on`. A live view returns its own pin to automatic selection when it closes only if the pool was automatic before it went live. |
+| `l` in Auto-switch view says another auto-switch engine is live | A `coswap auto` loop owns the pins (`coswap auto status` shows its pid). Stop it to go live here; the view keeps watching in dry-run. |
 | `coswap auto` says another auto-switch engine is live | Another `coswap auto` loop is running (`coswap auto status` shows its pid). Stop it, or watch with `--dry-run`. |
 | A pin stays after `coswap auto --once` | A single check keeps its pin; run `coswap auto on`. The loop returns to automatic selection when it stops. |
 | The System theme picks the wrong colors | The background is detected once at startup. Detection is skipped under tmux, GNU screen, Windows, and the Linux console, which use Dark. Choose Dark or Light with Ctrl+T or `coswap theme dark`. |

@@ -81,11 +81,13 @@ LIGHT = Palette.from_theme(LIGHT_THEME)
 
 # Usage bars
 
-BAR_FILLED, BAR_HALF, BAR_EMPTY = "━", "╸", "─"
+BAR_FILLED, BAR_HALF, BAR_EMPTY, BAR_TICK = "━", "╸", "─", "┃"
 
 
-def bar_cells(pct: float | None, width: int, *, stale: bool = False, palette: Palette = DARK) -> Text:
-    """Only the bar: a severity-colored fill with a half cell, then the track."""
+def bar_cells(pct: float | None, width: int, *, stale: bool = False, threshold: float | None = None,
+              palette: Palette = DARK) -> Text:
+    """Only the bar: a severity-colored fill with a half cell, then the track, and with `threshold` an
+    amber tick at the switch line (Claude Swap's tick: one cell, drawn over fill or track)."""
     text = Text()
     if pct is None:
         text.append(BAR_EMPTY * width, style=palette.track)
@@ -95,19 +97,24 @@ def bar_cells(pct: float | None, width: int, *, stale: bool = False, palette: Pa
     half = cells - full >= 0.5 and full < width
     color = palette.severity(pct)
     fill = f"{color} dim" if stale else color
-    text.append(BAR_FILLED * full, style=fill)
-    if half:
-        text.append(BAR_HALF, style=fill)
-    text.append(BAR_EMPTY * (width - full - half), style=palette.track)
+    tick = None if threshold is None else min(width - 1, max(0, round(threshold / 100.0 * width)))
+    for start, end, glyph, style in ((0, full, BAR_FILLED, fill), (full, full + half, BAR_HALF, fill),
+                                     (full + half, width, BAR_EMPTY, palette.track)):
+        if tick is not None and start <= tick < end:
+            text.append(glyph * (tick - start), style=style)
+            text.append(BAR_TICK, style=palette.sev_warn)
+            text.append(glyph * (end - tick - 1), style=style)
+        else:
+            text.append(glyph * (end - start), style=style)
     return text
 
 
 def usage_bar(label: str, pct: float | None, suffix: str | None, width: int, *, stale: bool = False,
-              palette: Palette = DARK) -> Text:
-    """One bar line: "5h ━━━━━━╸─────────  47%  resets 2h 13m · 20:39"."""
+              threshold: float | None = None, palette: Palette = DARK) -> Text:
+    """One bar line: "5h ━━━━━━╸─────────┃──  47%  resets 2h 13m · 20:39"."""
     text = Text()
     text.append(f"{label} ", style=palette.muted)
-    text.append(bar_cells(pct, width, stale=stale, palette=palette))
+    text.append(bar_cells(pct, width, stale=stale, threshold=threshold, palette=palette))
     if pct is None:
         text.append("  usage unknown", style=palette.muted)
     else:
@@ -188,11 +195,14 @@ def _card_header(row: Row, palette: Palette, *, active: bool, routed: bool, age:
 
 
 def account_card_text(row: Row, quota: Quota | None, width: int, *, now_ms: float | None = None,
-                      palette: Palette = DARK, active: bool = False, routed: bool = False) -> Text:
+                      palette: Palette = DARK, active: bool = False, routed: bool = False,
+                      threshold: float | None = None, weekly_threshold: float | None = None) -> Text:
     """The full card: a header line, then the 5h and 7d bars, or a health line in their place.
 
     A header too wide for `width` drops the routing note, then the age, then shortens the email and
-    workspace; the stylesheet keeps every line from wrapping.
+    workspace; the stylesheet keeps every line from wrapping. Each bar's tick is the switch line that
+    window is judged against, as in Claude Swap: `threshold` on the 5h bar, and on the 7d bar too
+    unless `weekly_threshold` is set.
     """
     now_ms = time.time() * 1000 if now_ms is None else now_ms
     note = HEALTH_NOTES.get(row.health)
@@ -233,9 +243,10 @@ def account_card_text(row: Row, quota: Quota | None, width: int, *, now_ms: floa
         # The clock goes per row, only where it fits.
         if suffix_full != suffix and overhead + len(suffix_full) <= width:
             suffix = suffix_full
+        line = weekly_threshold if weekly_threshold is not None and label != "5h" else threshold
         text.append("\n    ")
         text.append(usage_bar(f"{label:<{label_width}}", pct, suffix or None, bar_width, stale=stale,
-                              palette=palette))
+                              threshold=line, palette=palette))
     return text
 
 
@@ -313,8 +324,10 @@ def _join(blocks: list[Text]) -> Text:
 
 def panel_text(snapshot: Snapshot | None, quota_of: Callable[[Row], Quota | None], width: int, *,
                loading: bool = False, now_ms: float | None = None, palette: Palette = DARK,
-               compact: bool = True, max_lines: int | None = None) -> Text:
-    """The accounts panel: the selected account as a card, the others (when `compact`) as one-line rows.
+               compact: bool = True, max_lines: int | None = None, threshold: float | None = None,
+               weekly_threshold: float | None = None) -> Text:
+    """The accounts panel: the selected account as a card (its bars ticked at the switch lines), the
+    others (when `compact`) as one-line rows.
 
     With `max_lines`, rows that do not fit are left out (never the card) and a last line counts them.
     """
@@ -327,7 +340,8 @@ def panel_text(snapshot: Snapshot | None, quota_of: Callable[[Row], Quota | None
         routed = _is(snapshot.last_routed, row)
         if _is(snapshot.selected, row):
             blocks.append(account_card_text(row, quota_of(row), width - 2, now_ms=now_ms, palette=palette,
-                                            active=True, routed=routed))
+                                            active=True, routed=routed, threshold=threshold,
+                                            weekly_threshold=weekly_threshold))
         elif compact:
             blocks.append(compact_row_text(row, quota_of(row), now_ms=now_ms, palette=palette, routed=routed,
                                            width=width))
@@ -384,7 +398,8 @@ class ModeRow(Horizontal):
 
 
 class AccountsPanel(Static):
-    """The always-visible monitor (the Auto-switch view shows only its card)."""
+    """The always-visible monitor (the Auto-switch view shows only its card). The card's ticks are the
+    app's switch lines, as in Claude Swap's panel."""
 
     def __init__(self, *, compact: bool = True, id: str | None = None) -> None:
         super().__init__(id=id)
@@ -393,7 +408,8 @@ class AccountsPanel(Static):
     def _text(self, width: int, max_lines: int | None) -> Text:
         app: CodexSwapApp = self.app  # type: ignore[assignment]
         return panel_text(app.snapshot, app.quota, width, loading=app.loading, max_lines=max_lines,
-                          palette=Palette.from_theme(app.current_theme), compact=self._compact)
+                          palette=Palette.from_theme(app.current_theme), compact=self._compact,
+                          threshold=app.threshold_pct, weekly_threshold=app.weekly_threshold_pct)
 
     def get_content_height(self, container: Size, viewport: Size, width: int) -> int:
         # Ask for the whole panel; the CSS max-height caps it and render() fits what is left.

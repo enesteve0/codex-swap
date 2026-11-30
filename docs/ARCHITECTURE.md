@@ -12,7 +12,7 @@ files in their exact format, so both can run at the same time.
 | [`switcher.py`](../src/codex_swap/switcher.py) | The commands' operations, messages and JSON payloads: list, status, switch and its strategies, add, remove, enable/disable, the per-account settings, swap/move and purge. |
 | [`accounts_meta.py`](../src/codex_swap/accounts_meta.py) | Per-account alias, threshold and priority in `accounts.json`, with Claude Swap's validators. |
 | [`printer.py`](../src/codex_swap/printer.py) | Command-line colors (plain text without a terminal or with `NO_COLOR`). |
-| [`tui/`](../src/codex_swap/tui) | The Textual dashboard, styled after Claude Swap's terminal UI: `app.py` holds the screens, navigation, worker threads and polling; `widgets.py` the palette, usage bars, account cards and rows; `appearance.py` the terminal background probe for the System theme; `codex_swap.tcss` the layout. |
+| [`tui/`](../src/codex_swap/tui) | The Textual dashboard, styled after Claude Swap's terminal UI: `app.py` holds the screens, navigation, worker threads, polling and the auto-switch engines' lifetimes; `autoview.py` the Auto-switch view; `modals.py` its confirmation; `base.py` the screens' base; `widgets.py` the palette, usage bars, account cards and rows; `appearance.py` the terminal background probe for the System theme; `codex_swap.tcss` the layout. |
 | [`model.py`](../src/codex_swap/model.py) | Workspace labels, exact account references, selection rules, and pure pool edits. |
 | [`backend.py`](../src/codex_swap/backend.py), [`local.py`](../src/codex_swap/local.py) | The interface the dashboard and CLI share, and its real implementation. |
 | [`pool/`](../src/codex_swap/pool) | The shared pool: path resolution, normalization, serialization, the cross-process lock, and transactions. |
@@ -228,9 +228,11 @@ most ticks make no request. Only one pass runs at a time; while a slow pass
 runs, ticks still re-read the snapshot. The newest snapshot read wins. Watch
 shows "checking usage…" only while a request is out. `f` asks the next pass
 to also fetch readings older than 180 s before their plan; backoff and 429
-holds still apply. Auto-switch view re-reads only the snapshot and makes no
-usage request. Ticks stop when the dashboard quits and before it hands over
-to sign-in.
+holds still apply. On Auto-switch view the engine is the only fetcher, so a
+tick re-reads the snapshot and reads the store without fetching
+(`Backend.usage(store_only=True)`, Claude Swap's store-only lane); leaving the
+view brings back the normal pass. Ticks stop when the dashboard quits and
+before it hands over to sign-in.
 
 Cards show the merged reading. They keep a usable prior reading, dimmed as
 stale, when a request fails.
@@ -247,8 +249,9 @@ reads usage only through the usage store. `autoswitch_pool.py` is its view of
 the pool, the Codex counterpart of the switcher Claude Swap's engine composes:
 one pool read per tick, accounts named by identity (`model.key`), and slot
 numbers only in events. `coswap auto` runs it as a loop or as one tick
-(`--once`); the dashboard and the menu bar will run the same engine in a thread
-(`start`, `stop`, `set_live`, `apply_threshold`).
+(`--once`); the dashboard's Auto-switch view runs it in a thread while the view
+is open (see [Dashboard](#dashboard)), and the menu bar will too (`start`,
+`stop`, `set_live`, `apply_threshold`).
 
 **Switching moves the pin.** The active account is the selected one (the pin,
 or the router's codex cursor in automatic mode). A switch is `model.mutate`'s
@@ -351,7 +354,7 @@ always the state file's lock first, then the pool's.
 ## Dashboard
 
 The dashboard is a Textual app whose screens (main menu, Switch, Watch,
-Auto-switch view, the remove confirmation) redraw from the app's state. Backend
+Auto-switch view, the remove and go-live confirmations) redraw from the app's state. Backend
 calls block, so they run in worker threads and hand results back to the event
 loop; a snapshot read is applied only if no newer read has started. One account
 edit runs at a time, and keys other than Ctrl+C and Ctrl+T are ignored until it
@@ -360,6 +363,46 @@ finishes. A failed edit shows the backend's own message only for a
 the user can choose again. Every list row carries its account reference, and
 the highlight follows `model.key` across refreshes rather than the position,
 so Enter always acts on the row the user saw.
+
+**Auto-switch view** (`autoview.py`, a port of Claude Swap's `tui/autoview.py`).
+Opening the view builds a dry-run engine (`Backend.auto_engine`: the saved
+settings over the shared pool and usage store) and runs its `run_loop` in a
+Textual thread worker; Claude Swap also runs the engine only while its auto
+screen is up. Events reach the screen with `post_message`, which only queues,
+so the engine thread never waits on the UI thread. `l` goes live through a
+confirmation (`set_live(True)`, run in a worker because claiming the pins locks
+the state file); `EngineBusy` from another live loop is shown and the engine
+stays in dry-run. `l` again is `set_live(False)`, after which the loop hands
+an engine pin back. `t` keeps a session threshold on the screen and the bar
+tick and applies it once with `apply_threshold` when adjusting ends; settings
+are never written. `a` is the dashboard's `auto` edit: the engine's heartbeat
+then sees a user change and its stop leaves the pool alone. "Next best" ranks
+the routable accounts other than the selected one by line headroom with the
+engine's lines and ruler (`lines.binding_window`), from the rows' own
+thresholds (`Row.threshold`, from `accounts.json`) and the shown readings.
+
+The app keeps each engine until it has finished. Leaving the view stops the
+engine at once and pops the screen; the hand-back (`stop(wait=True)`) runs in a
+worker, the dashboard is usable meanwhile, and the snapshot is re-read when it
+ends. Every later pool write the user asks for (an edit, Best pick, going live
+again) waits for it in its own worker, so a hand-back can never undo it. Every
+exit (`q`, Quit, Ctrl+C, the hand-off to sign-in) waits for it too, in a
+worker, with input ignored except a second Ctrl+C, which closes the dashboard
+at once; the engine thread is a thread-pool thread, which the interpreter joins
+before the process ends, so the hand-back still finishes. `run_dashboard` waits
+again after the app returns, for an exit that bypassed these paths. While an
+engine exists the app handles SIGHUP and SIGTERM, which otherwise end the
+process at once (Textual 8.2 handles only SIGTSTP and SIGCONT): the handler
+runs on the main thread, stops every engine and waits up to 30 seconds for the
+hand-back without needing the event loop, then asks the app to exit and
+starts a five-second watchdog in case a closed terminal stalls that exit.
+`tests/test_autoview.py` checks SIGHUP, SIGTERM and a closed pseudo-terminal
+against the real `coswap tui`.
+
+**Best pick** (`b` on Switch account) is `switcher.best_pick`: the snapshot,
+`Backend.switch_decisions` (the values `switch --strategy` compares) and
+`switcher.select_best`, with the command's own messages. A target is pinned
+through the app's ordinary `switch` edit, with its notice.
 
 Add account exits the app with a `LoginRequest`; the CLI runs browser sign-in in
 the plain terminal and relaunches the dashboard. For the System theme, the
