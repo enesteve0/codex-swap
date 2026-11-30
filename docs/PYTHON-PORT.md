@@ -1171,6 +1171,13 @@ Deliberate differences from Claude Swap:
   would leave it unable to hand its pin back. Claude Swap has no pins and no
   such refusal. launchd is asked only when an engine is live.
 
+- `fsutil.read_text_with_retry` retries a Windows read that `open()` reports
+  as `EACCES` (`fsutil._transient`), and every reader of the data root's
+  files goes through it. Claude Swap's rule looks only at `winerror`, which
+  `os.replace` sets but `open()` does not (it reports only the C runtime's
+  errno), so its read retries never fire; Windows CI showed the engine's
+  state file read as `[Errno 13]` while a thread replaced it.
+
 Not ported, with the reason (also in "Not applicable to Codex"): the spend
 row, the per-model windows and "Show model limits in title"
 (`title_scoped`), the `rejected (!)` setup-token segment, the re-login expiry

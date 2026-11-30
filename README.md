@@ -10,9 +10,9 @@ The dashboard opens with `codex-swap`, or the short alias `coswap`. Use ↑ and 
 quit from anywhere on the dashboard; `Ctrl+T` cycles the dark, light and auto
 themes.
 
-> **Status: pre-release (0.2.0.dev0).** Tested on macOS with Python 3.12 and
-> 3.14. The code supports Linux and Windows, but this version has not been
-> tested there yet. The remaining hands-on checks are tracked in
+> **Status: pre-release (0.2.0.dev0).** The test suite passes in CI on macOS,
+> Linux and Windows with Python 3.12 and 3.14. Hands-on use so far is on
+> macOS only; the remaining hands-on checks are tracked in
 > [issue #3](https://github.com/enesteve0/codex-swap/issues/3).
 
 ## Quick start
