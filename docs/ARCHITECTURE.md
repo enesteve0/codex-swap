@@ -26,7 +26,8 @@ files in their exact format, so both can run at the same time.
 | [`sessions.py`](../src/codex_swap/sessions.py) | The registry of running `run` sessions with their session accounts, its liveness check, and the run-session guard. |
 | [`mappings.py`](../src/codex_swap/mappings.py) | Directory to account mappings for `run` (`mappings.json`). |
 | [`transfer.py`](../src/codex_swap/transfer.py) | `export`, `import` and `import-usage`: the export envelope, the import's checks and its one pool transaction, and adopting another machine's usage readings. |
-| [`upgrade.py`](../src/codex_swap/upgrade.py) | `upgrade`: the install method (uv tool or pipx), the uv receipt's source, the package manager run, and the build identity read before and after it in a fresh interpreter. |
+| [`upgrade.py`](../src/codex_swap/upgrade.py) | `upgrade`: the install method (uv tool or pipx), the uv receipt's source, the package manager run, the build identity read before and after it in a fresh interpreter, and the running menu bar's restart onto a new build. |
+| [`launch_agent.py`](../src/codex_swap/launch_agent.py), [`app_bundle.py`](../src/codex_swap/app_bundle.py), [`menubar.py`](../src/codex_swap/menubar.py) | The macOS menu bar (see [The macOS menu bar](#the-macos-menu-bar)): its launchd LaunchAgent, the wrapper app that gives it a bundle identifier, and the app: its display helpers, the menu model and actions (`MenuBar`), the live auto-switch engine it hosts, its signal handling and the thin rumps binding (`run`). |
 | [`proxy/`](../src/codex_swap/proxy) | The loopback router that sends each Codex request through an eligible saved account. |
 | [`data_paths.py`](../src/codex_swap/data_paths.py), [`settings.py`](../src/codex_swap/settings.py) | The data root for Codex Swap's own files, and `settings.json`. |
 | [`logging_config.py`](../src/codex_swap/logging_config.py), [`json_output.py`](../src/codex_swap/json_output.py) | The rotating log and `--debug`; the `--json` envelope. |
@@ -35,7 +36,7 @@ files in their exact format, so both can run at the same time.
 The data root, settings, usage store, poll policy, pace, logging, JSON
 envelope, command line, per-account metadata, the auto-switch engine, `run`'s
 session mode, directory mappings, the run-session guard, the transfer
-commands and `upgrade` are ported from Claude Swap 1.2.0 with the closest
+commands, `upgrade` and the macOS menu bar are ported from Claude Swap 1.2.0 with the closest
 Codex equivalent; each ported module names its source. The dashboard and CLI use the same backend
 interface, so dashboard tests substitute a fixture backend. Pool, runtime, sign-in, refresh, and router tests
 run against a temporary home. Compatibility tests also run the pinned
@@ -360,8 +361,8 @@ the pool, the Codex counterpart of the switcher Claude Swap's engine composes:
 one pool read per tick, accounts named by identity (`model.key`), and slot
 numbers only in events. `coswap auto` runs it as a loop or as one tick
 (`--once`); the dashboard's Auto-switch view runs it in a thread while the view
-is open (see [Dashboard](#dashboard)), and the menu bar will too (`start`,
-`stop`, `set_live`, `apply_threshold`).
+is open (see [Dashboard](#dashboard)), and the macOS menu bar runs it live in a
+thread while its auto-switch is on (see [The macOS menu bar](#the-macos-menu-bar)).
 
 **Switching moves the pin.** The active account is the selected one (the pin,
 or the router's codex cursor in automatic mode). A switch is `model.mutate`'s
@@ -667,6 +668,215 @@ overrides of its built-in provider, and its API-key mode forces an onboarding
 that writes `auth.json`. Direct Codex sessions use the official CLI's own launch
 and authentication path.
 
+## The macOS menu bar
+
+Claude Swap's menu bar is ported in two phases: P8a, the service layer (the
+launchd service, the wrapper app, the `menubar` command and its flags, the
+settings file, the notification identity, the framework-build warning, the
+worker stamp, the `upgrade` restart and the `menubar` extra, `rumps>=0.4.0` on
+macOS), and P8b, the app (`menubar.run`, below).
+
+**The service** (`launch_agent.py`, Claude Swap's `launch_agent.py`).
+`coswap menubar` does not draw the menu bar itself: it makes sure launchd runs
+it (`ensure`) and returns. The LaunchAgent `com.codexswap.menubar` runs
+`<console script> menubar --foreground` (the `coswap` script, kept unresolved so
+it survives a reinstall of the tool's virtualenv; `python -m codex_swap` when
+there is none) with `RunAtLoad`, `KeepAlive: {SuccessfulExit: false}` (a crash
+restarts it; the menu's Quit, a clean exit, does not), `ProcessType:
+Interactive`, logs in `~/Library/Logs/com.codexswap.menubar.log` and `.err`, and
+an environment launchd would not otherwise give it: a PATH that finds `coswap`
+and `codex`, the proxy and certificate variables (an empty one too, since an
+empty `https_proxy` cancels `HTTPS_PROXY`), and the profile of the shell that
+installed it: `CODEX_HOME`, `CODEX_MULTI_AUTH_DIR` and `XDG_DATA_HOME`, so the
+worker manages the same pool and data root. `--install-service` from a shell
+with other values reports each change. The plist is written 0600, since a proxy
+URL can carry credentials.
+
+- *Where the plist is* is the Start-at-login preference:
+  `~/Library/LaunchAgents/com.codexswap.menubar.plist` starts at login;
+  `<data root>/com.codexswap.menubar.plist` is bootstrapped for the session
+  only. `set_start_at_login` moves the file and never touches launchd (the
+  menu calls it from the process a bootout would kill). Both present: the login
+  copy wins.
+- `ensure`: no plist means first setup (register at login and bootstrap); a
+  stopped job is kickstarted, an unloaded one bootstrapped, a running one left
+  alone; a plist whose `ProgramArguments` no longer match is rewritten keeping
+  the forwarded environment and reloaded (bootout, wait until launchd has
+  dropped it, bootstrap); a running worker of an older build is restarted
+  (`kickstart -k`).
+- *Which build runs*: the worker writes `menubar_worker.json` (its pid, start
+  time and `upgrade.install_identity()`) at start. A worker whose stamp names
+  another build (version, commit, or the installed files' digest, so a rebuild
+  from the checkout counts) is stale; an identity that cannot be read on either
+  side never is. A worker with no stamp of its own is restarted once when it is
+  older than 60 seconds (`ps -o etime`) and the data root is writable.
+- launchd's own worker is recognised by pid (`launchctl print`), so `coswap
+  menubar` run by launchd draws the menu bar instead of starting the service it
+  already is. A `--foreground` run beside a running service refuses.
+- The Login Items switch (System Settings → General → Login Items &
+  Extensions) is read from launchd's disabled list and `sfltool dumpbtm`
+  (about two seconds, so only before a start and for status). A switched-off
+  service still starts when asked, as macOS allows, with a warning.
+- `uninstall` boots the job out, clears launchd's disabled override, and
+  removes both plists, the logs, the worker stamp and the wrapper app (in
+  `/Applications` and the data root); a wrapper that cannot be deleted is
+  reported, not fatal. `purge` runs it once a purge is confirmed, before the
+  data root goes (see "The menu bar engine" below).
+- `upgrade` (`upgrade._restart_menubar_if_rebuilt`, macOS) restarts a running
+  service when the build identity changed; a quit one stays quit.
+
+**The wrapper app** (`app_bundle.py`, Claude Swap's `app_bundle.py`). Menu bar
+managers key status items by their owner's bundle identifier, which a bare
+interpreter lacks. At every start the worker (re)builds `/Applications/codex-swap
+Menubar.app` (bundle id `com.codex-swap.menubar`, kept distinct from the
+launchd label): an `Info.plist` with `LSUIElement`, a `pyvenv.cfg` whose `home`
+is the base interpreter's directory, `Contents/lib` with links to the install's
+packages and the base `libpython`, and a byte copy of the interpreter as
+`Contents/MacOS/python`. It checks that the copy can `import codex_swap`, then
+re-execs into it. It stays in the plain interpreter, with a warning, when
+`/Applications` is not writable (the bundle then lives in the data root), when
+the bundle cannot be built or started, for a framework build of Python, and
+when `CODEX_SWAP_NO_BUNDLE` is set. Outside the bundle the worker writes a small
+`Info.plist` beside its interpreter so notifications have an identity.
+
+**The app** (`menubar.py`, Claude Swap's `menubar.py` and `snapshot_source.py`)
+has three layers, so that only the last needs AppKit:
+- Pure display helpers on Codex's `Quota` (`usage_summary`, `format_title`,
+  `format_account_label`, `health_label`, `menu_note`, `parse_switch_history`
+  and the rest), compared in tests with what Claude Swap's own functions return
+  for the same inputs (`tests/data/claude_swap_1.2.0_menubar_app.json`).
+- `MenuBar`, the app without rumps: its state, the menu model it builds
+  (`Menu` and `Item`: titles, check marks, tooltips and what each click does),
+  its actions, the engine it hosts and the events it turns into notifications.
+  It reaches the screen only through `MenuUI` (rebuild, the status row's title,
+  the refresh interval, notify, alert, quit).
+- `run()` imports rumps and AppKit lazily (a missing extra raises the CLI's
+  install hint), runs `prepare_process`, sets the accessory activation policy,
+  and binds a `rumps.App` to `MenuBar`: a timer on the refresh interval, a
+  one-second sync tick that applies snapshots and engine events on the main
+  thread, every click forwarded, and Claude Swap's purge of rumps' callback
+  registry before each rebuild.
+
+*Data.* `SnapshotSource` takes `LocalBackend.snapshot` and one
+`LocalBackend.account_usage` pass, the pass `coswap list` runs, so the usage
+store decides what is fetched. While the hosted engine runs, routine refreshes
+read the store only, as Claude Swap's do; *Refresh now* runs a normal pass (not
+the dashboard's forced one). A row shows a sentinel's note
+(`switcher.SENTINEL_NOTES`, cut at its em dash, the whole note as the tooltip)
+or the reading `coswap list` shows. The status row dates the selected
+account's last real reading (for a sentinel row, the stored one). Snapshots
+are taken on a worker thread and applied on the main thread.
+
+*Active-change detection.* Claude Swap watches `~/.claude.json`; here the
+selection lives in the pool file, so the sync tick stats it and reads it only
+when its mtime changed, and refreshes when the selected account or the set of
+accounts differs from the menu's (a switch from any surface, an Add from
+Terminal, a removal from the CLI).
+
+*Actions.* A click calls the command's own function with the slot it showed,
+after checking that the slot still holds the account reference the menu was
+built with: slots are positions, so a click after a reorder is refused ("open
+the menu again") rather than redirected. Switching uses `switcher.switch_to`
+and `switcher.switch` with `as_json`, so nothing prints or prompts and the
+result says whether it switched; Remove (after an alert) and Disable/enable
+use `remove_account` and `set_disabled`, whose terminal output, which names
+emails, is discarded. Their guards apply unchanged: the run-session guard and
+`remove`'s live-session refusal. *Add account…* runs `osascript` to open
+Terminal on `/usr/bin/env [-u NAME] NAME=VALUE … <coswap> add`: a new Terminal
+shell does not inherit the worker's environment, so `CODEX_HOME`,
+`CODEX_MULTI_AUTH_DIR` and `XDG_DATA_HOME` are set again (or unset), every word
+quoted for the shell and the command then quoted as an AppleScript string.
+*Open full log…* runs `open -R`. Both go through `menubar.RUNNER`. The
+Settings items write `menubar_settings.json`, `autoswitch.threshold` in
+`settings.json` (`settings.set_setting`), or move the LaunchAgent
+(`launch_agent.set_start_at_login`).
+
+*Switch history.* `logging_config.log_switch` writes Claude Swap's line,
+`Switched from account X to Y` (or `Activated account N (no prior live
+account)`), by slot whenever the selection moves to another account:
+`LocalBackend.change("switch")` for every manual switch and
+`PoolSource.switch_to` for every engine switch. *Switch history* shows the last
+ten from `codex-swap.log`. The menu bar also logs each account's usage, by
+slot, when its percentages change.
+
+**The menu bar engine.** With auto-switch on (`menubar_settings.json`,
+`coswap menubar --auto-switch`, or the menu), `MenuBar` hosts the same
+`AutoSwitchEngine` as `coswap auto`, live, with the saved settings.
+
+- *Start.* It builds the engine and calls `claim()` before starting the thread
+  that runs `run_loop`, as `coswap auto` does. So another live engine
+  (`EngineBusy`: a `coswap auto` loop, or the dashboard's Auto-switch view gone
+  live) or the run-session guard is a failed start: a notification, the status
+  row's attention state with the reason as its tooltip, and the pins untouched.
+  A predecessor still handing its pin back (the toggle turned off and on, a
+  restart) is waited for first, on a helper thread: its ownership record names
+  this very process, so a claim beside it would be refused.
+- *The record.* `claim()` writes the ownership record in
+  `autoswitch_state.json`: the engine's id, the menu bar's pid and a heartbeat.
+  The engine's first live switch adds the account it pinned and the mode before
+  it, read from the pool inside the `autoswitch` transaction, as for the loop
+  (see [The auto-switch engine](#the-auto-switch-engine)).
+- *Stop paths.* Each stops the engine, and `run_loop` hands an owned pin back
+  in its `finally`:
+  - Quit waits up to 30 seconds for the hand-back, then quits the app.
+  - The toggle going off stops it; the hand-back finishes on the engine thread.
+  - A new threshold restarts it (stop, then start once the old one has handed
+    back), as Claude Swap restarts its engine to apply core settings. A new
+    refresh interval only changes the display timer, as in Claude Swap.
+  - SIGTERM (launchd stopping the job: a `bootout` for an uninstall or a
+    purge), SIGHUP and SIGINT (a `--foreground` run's terminal). A
+    `kickstart -k` restart (an upgrade, `--auto-switch`) kills the running
+    instance; launchctl's manual does not say with which signal, so either way
+    holds: a SIGTERM gets the hand-back below, and a hard kill is the killed
+    process case further down, recovered by the new worker's start.
+    `TerminationWatch`'s handlers only keep the default action
+    away; `signal.set_wakeup_fd` wakes a watcher thread that calls
+    `MenuBar.terminate`: stop, wait up to 15 seconds (under launchd's usual
+    20 seconds before SIGKILL), then `os._exit(128 + signal)`. The main thread
+    is never needed: under Cocoa's run loop it returns to Python only for a
+    timer or a click, and not at all while an alert is open. The exit is
+    unsuccessful, as dying by the signal is, so `KeepAlive: {SuccessfulExit:
+    false}` restarts a menu bar a stray `kill` ended, as it would Claude Swap's.
+    rumps' `App.run` calls PyObjC's `installMachInterrupt()`, which hands SIGINT
+    to Cocoa; the app takes it back on rumps' `before_start` event, emitted
+    right after.
+  - Any other end of the app through Cocoa (`NSApp.terminate_`: a logout, or
+    the menu's own Quit) emits rumps' `before_quit` from
+    `applicationWillTerminate_`, where the app stops the engine and waits for
+    the hand-back too (Quit has already done so).
+  - The engine thread ending on its own (an exception out of `run_loop`)
+    queues an `EngineStoppedEvent`; matched against the engine hosted now
+    (`engine_exit_applies`), it clears it, notifies "Auto-switch stopped" and
+    puts the status row into its click-to-restart state.
+  - A killed process leaves its record with a dead pid: the next `coswap`
+    command's dead-owner recovery hands the pin back, and so does the menu
+    bar's next start, which runs through `cli.main`.
+- *Writes after a stop.* Every pool write the menu makes (a switch, Remove,
+  Disable/enable) first waits, bounded, for a pending hand-back, as the
+  dashboard's `wait_for_handbacks` does: a hand-back still in flight would
+  clear a pin of the same account the user just asked for.
+- *Purge.* `coswap purge` boots the menu bar out once the purge is confirmed
+  and before it deletes the data root, waits (bounded) until the booted-out
+  worker no longer owns the pins, and hands back the pin of a worker that died
+  first, all while the ownership record still exists. Claude Swap removes its
+  menu bar after the delete.
+
+Engine events reach the main thread through a locked queue drained on the
+sync tick, which notifies as Claude Swap does: a live switch, a quarantined
+login, all accounts exhausted, a configuration warning (Codex Swap's engine
+emits none today), an error (each message, digits ignored, at most once an
+hour, and logged), a failed start, and an engine that stopped.
+
+**Safety in development.** launchd addresses the user's login session
+(`gui/<uid>`) whatever `HOME` says, and the wrapper goes to the absolute
+`/Applications`, so a fixture home does not isolate this layer. Every
+`launchctl`, `sfltool` and `ps` goes through `launch_agent.RUNNER`, the menu's
+`osascript` and `open` go through `menubar.RUNNER`, and every location (the
+home, the data root, the applications folder, the interpreter) and `execv` is a
+parameter: tests replace the runners with fakes (`tests/launchd_fakes.py`) and
+pass temporary directories. The app runs in tests against a fake rumps
+(`tests/rumps_fake.py`); the real rumps and PyObjC never load there.
+
 ## Codex Swap's own files
 
 Codex Swap keeps its own state in its data root (`data_paths.py`, Claude
@@ -683,8 +893,10 @@ keys, so none of this lives in the pool.
 | `sessions/<pid>.json` | One entry per running `run` session, naming its session account. |
 | `mappings.json` | `schemaVersion` 1 and the directory mappings for `run`: each normalized absolute directory with its account identity, the email (display only) and when it was added (`mappings.py`). |
 | `autoswitch_state.json` | The auto-switch engine's cooldown and last switch (by account identity), its departure snapshot for the no-return bar, the unreadable-usage counters, quarantined logins (by a hash of the refresh token), and the live loop's ownership record. |
-| `codex-swap.log` | The log, rotated at 1 MB with three backups. |
-| `menubar_settings.json` | Reserved for the menu bar. |
+| `codex-swap.log` | The log, rotated at 1 MB with three backups: switches by slot (the menu bar's Switch history), failed usage requests, and the menu bar's usage lines. |
+| `menubar_settings.json` | The menu bar's display choices and its auto-switch toggle: `show_account_name`, `title_pct`, `refresh_interval` and `auto_switch_enabled` (`menubar.MenuBarSettings`; a mistyped value reads as its default, as in Claude Swap). |
+| `menubar_worker.json` | The running menu bar's `pid`, `started_at` and build identity (`launch_agent.write_worker_stamp`). |
+| `com.codexswap.menubar.plist` | The menu bar's LaunchAgent while Start at login is off (see [The macOS menu bar](#the-macos-menu-bar)). |
 | `cache/update_check.json` | Reserved and unused: Claude Swap caches its release lookup there, and Codex Swap has no update check (`updates.check` has no effect). |
 
 Everything there is written atomically with 0600 files in 0700 directories.
@@ -777,13 +989,23 @@ response body or an email.
 ## Data boundaries
 
 The CLI and dashboard write their own files only in the data root, except
-the file `coswap export` is told to write. Account edits, sign-in, refresh,
+the file `coswap export` is told to write and, on macOS, the menu bar's
+LaunchAgent in `~/Library/LaunchAgents`, its logs in `~/Library/Logs`, its
+wrapper app in `/Applications` and the notification `Info.plist` beside the
+interpreter (see [The macOS menu bar](#the-macos-menu-bar)); `coswap menubar
+--uninstall-service` and `purge` remove all but the last. Account edits, sign-in, refresh,
 router write-backs and `coswap import` go through the pool transaction. The CLI and Codex own the conversation files.
 `coswap upgrade` writes nothing itself: it runs uv or pipx, which rewrite the
-installed tool, and reads the installed metadata before and after.
+installed tool, reads the installed metadata before and after, and on macOS
+restarts a running menu bar when the build changed.
 
 Use synthetic credentials and conversations for fixtures. Treat the native
 login, the pool and its backups, real account or workspace data, and user
 transcripts as private local state. The test suite refuses writes to the real
 Codex home and to the real data root (every platform's layout), and runs
-every oracle process in a temporary home.
+every oracle process in a temporary home. It also refuses to start
+`launchctl`, `sfltool`, `osascript`, `open`, `defaults` or `killall`, any exec,
+and writes to the real `~/Library/LaunchAgents`, `/Applications`,
+`~/Applications`, the menu bar's logs and an `Info.plist` beside the test
+interpreter, and makes an import of the real rumps or PyObjC fail as if the
+extra were not installed.

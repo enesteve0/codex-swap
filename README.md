@@ -70,6 +70,20 @@ machines use the same login, the first refresh on either signs the other out.
 to another, so only one of them has to poll; see
 [Back up and move accounts](docs/USAGE.md#back-up-and-move-accounts).
 
+On macOS, `coswap menubar` puts Claude Swap's menu bar app in the menu bar:
+the selected account and its 5h and 7d use in the title, every account's usage
+in the menu, and a click to switch (a specific account, rotate, best or next
+available), add (a Terminal window running `coswap add`), disable, enable or
+remove an account, with the switch history and the settings beside them. It
+hands the app to launchd, which keeps it running after the terminal closes,
+starts it at login and restarts it after a crash; `--service-status`,
+`--uninstall-service` and `--foreground` manage it. Auto-switching is off until
+you turn it on in the menu or with `coswap menubar --auto-switch`: it then runs
+the same engine as `coswap auto`, and returns its pin to automatic selection
+whenever it stops. It needs the optional `menubar` extra
+(`uv tool install --force --reinstall '.[menubar]'` from your checkout). See
+[Menu bar (macOS)](docs/USAGE.md#menu-bar-macos).
+
 ## Documentation
 
 - [Product specification](docs/PRODUCT.md) explains the scope of the project,

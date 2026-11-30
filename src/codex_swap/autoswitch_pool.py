@@ -33,6 +33,7 @@ from . import model, sessions
 from .accounts_meta import AccountPolicy, AccountsMeta
 from .auth import refresh
 from .json_output import account_ref
+from .logging_config import log_switch
 from .pool import paths, store
 from .proxy import policy
 from .usage import FetchOutcome, request_blocker
@@ -342,7 +343,11 @@ class PoolSource:
             return revised
 
         store.transaction(change, self.pool_path)
-        return SwitchResult(**found) if found else None
+        if not found:
+            return None
+        from_ref, to_ref = found["from_ref"], found["to_ref"]
+        log_switch(from_ref["number"] if from_ref else None, to_ref["number"])
+        return SwitchResult(**found)
 
     def restore_automatic(self, candidates: Collection[str]) -> Restored | None:
         """Hand an engine pin back: if the pin names one of ``candidates``, clear it and point every

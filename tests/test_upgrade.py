@@ -12,16 +12,18 @@ import csv
 import hashlib
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from codex_swap import autoswitch, cli as cli_module, data_paths, sessions, upgrade
+from codex_swap import autoswitch, cli as cli_module, data_paths, launch_agent, sessions, upgrade
 from codex_swap.cli import main
 from codex_swap.local import LocalBackend
 from codex_swap.pool import paths
+from launchd_fakes import FakeLaunchd
 from test_cli import has_line, write_pool
 
 POSIX_FAKES = pytest.mark.skipif(sys.platform == "win32", reason="the fake package manager is a #! script")
@@ -430,6 +432,83 @@ def test_the_menu_bar_hook_gets_both_builds(capfd, install: Install, monkeypatch
     monkeypatch.setattr(upgrade, "_restart_menubar_if_rebuilt", lambda before, after: seen.append((before, after)))
     assert cli(capfd, "upgrade")[0] == 0
     assert [(b["version"], a["version"]) for b, a in seen] == [("0.2.0", "0.3.0")]
+
+
+# The menu bar restart (Claude Swap's _restart_menubar_if_rebuilt), against a fake launchd
+
+
+BUILD = {"version": "0.2.0", "source": None, "directory": "/work/codex-swap", "editable": False, "build": "a" * 64}
+MENU_BAR = pytest.mark.skipif(sys.platform == "win32", reason="launchd's gui/<uid> target: the menu bar is macOS-only")
+
+
+@pytest.fixture
+def launchd(monkeypatch: pytest.MonkeyPatch) -> FakeLaunchd:
+    fake = FakeLaunchd()
+    monkeypatch.setattr(launch_agent, "RUNNER", fake)
+    return fake
+
+
+@MENU_BAR
+@pytest.mark.parametrize("after", [{**BUILD, "version": "0.3.0"}, {**BUILD, "source": "3fec656deadbeef"},
+                                   {**BUILD, "build": "b" * 64}], ids=["version", "commit", "checkout-rebuild"])
+def test_a_changed_build_restarts_a_running_menu_bar(capfd, launchd: FakeLaunchd, after: dict) -> None:
+    launchd.running(pid=88)
+    upgrade._restart_menubar_if_rebuilt(BUILD, after)
+    assert launchd.changes() == [["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/com.codexswap.menubar"]]
+    assert capfd.readouterr() == (f"Menu bar restarted onto {launch_agent.describe_build(after)} (was pid 88).\n", "")
+
+
+@MENU_BAR
+@pytest.mark.parametrize(("before", "after"), [(BUILD, dict(BUILD)), (None, BUILD), (BUILD, None), (None, None)],
+                         ids=["unchanged", "before-unknown", "after-unknown", "both-unknown"])
+def test_an_unchanged_or_unknown_build_restarts_nothing(capfd, launchd: FakeLaunchd, before: dict | None,
+                                                        after: dict | None) -> None:
+    launchd.running(pid=88)
+    upgrade._restart_menubar_if_rebuilt(before, after)
+    assert launchd.calls == [] and capfd.readouterr() == ("", "")
+
+
+@MENU_BAR
+def test_a_quit_menu_bar_stays_quit(capfd, launchd: FakeLaunchd) -> None:
+    launchd.stopped()
+    upgrade._restart_menubar_if_rebuilt(BUILD, {**BUILD, "version": "0.3.0"})
+    assert launchd.verbs() == ["print"] and capfd.readouterr() == ("", "")
+
+
+@POSIX_FAKES
+@pytest.mark.skipif(sys.platform != "darwin", reason="Claude Swap restarts the menu bar on macOS only")
+def test_upgrade_restarts_the_running_menu_bar(capfd, install: Install, launchd: FakeLaunchd) -> None:
+    install.receipt()
+    install.installed(version="0.2.0")
+    install.then(version="0.3.0")
+    launchd.running(pid=88)
+    code, out, err = cli(capfd, "upgrade")
+    assert (code, err) == (0, "")
+    assert re.fullmatch(r"fake uv ran\ncodex-swap upgraded: 0\.2\.0 -> 0\.3\.0\n"
+                        r"Menu bar restarted onto 0\.3\.0 \(build [0-9a-f]{7}\) \(was pid 88\)\.\n", out)
+    assert launchd.changes() == [["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/com.codexswap.menubar"]]
+
+
+@POSIX_FAKES
+@pytest.mark.skipif(sys.platform != "darwin", reason="Claude Swap restarts the menu bar on macOS only")
+def test_a_failed_menu_bar_restart_never_fails_the_upgrade(capfd, install: Install, launchd: FakeLaunchd) -> None:
+    install.receipt()
+    install.installed(version="0.2.0")
+    install.then(version="0.3.0")
+    launchd.running(pid=88)
+    launchd.failures["kickstart"] = (1, "Operation not permitted\n")
+    assert cli(capfd, "upgrade") == (0, "fake uv ran\ncodex-swap upgraded: 0.2.0 -> 0.3.0\nMenu bar not restarted onto the "
+                                        "new build: launchctl kickstart failed (exit 1): Operation not permitted\n", "")
+
+
+@POSIX_FAKES
+@pytest.mark.skipif(sys.platform != "darwin", reason="Claude Swap restarts the menu bar on macOS only")
+def test_an_unchanged_upgrade_leaves_the_menu_bar_alone(capfd, install: Install, launchd: FakeLaunchd) -> None:
+    install.receipt()
+    install.installed(version="0.2.0")
+    launchd.running(pid=88)
+    assert cli(capfd, "upgrade") == (0, "fake uv ran\ncodex-swap is still at 0.2.0.\n", "")
+    assert launchd.calls == []
 
 
 # The verb, its help and its guards

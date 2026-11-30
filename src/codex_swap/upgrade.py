@@ -15,8 +15,9 @@ from PyPI (docs/PYTHON-PORT.md):
   stdlib-only script, and compare a build identity: the version, the commit of a git install, and
   for a directory install a digest of the installed files' RECORD rows, since a rebuild from a
   checkout keeps its version string.
-- Claude Swap restarts a running menu bar onto the new build on macOS; Codex Swap has no menu bar
-  yet, so that step is the empty `_restart_menubar_if_rebuilt` hook.
+- The menu bar step (`_restart_menubar_if_rebuilt`, macOS) compares the same identity, so a rebuild
+  from a checkout restarts a running menu bar too; an identity that could not be read restarts
+  nothing.
 """
 from __future__ import annotations
 
@@ -29,7 +30,7 @@ import tomllib
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from .printer import accent, error
+from .printer import accent, error, warning
 
 DIST_NAME = "codex-swap-tui"
 
@@ -215,9 +216,30 @@ def _on_windows() -> bool:
 
 
 def _restart_menubar_if_rebuilt(before: dict | None, after: dict | None) -> None:
-    """Hook for the menu bar (phase P8). Claude Swap restarts a RUNNING menu bar service onto the
-    new build here when the identity changed (macOS only). Codex Swap has no menu bar yet, so this
-    does nothing; it must never touch launchd before P8 adds the service."""
+    """Restart a RUNNING menu bar service when the upgrade changed the build (Claude Swap's).
+
+    launchd keeps the old process until something restarts it. Only a running service is touched: a
+    quit one stays quit, which is the user's choice to keep. "Changed" compares the whole identity
+    (version, commit and the installed files' digest), so a git install that keeps its version
+    string, and a rebuild from a checkout, count. When either side could not be read nothing is
+    restarted. Other upgrade routes (``uv tool upgrade`` by hand) are covered by the next plain
+    ``coswap menubar``, which compares the worker's build stamp.
+    """
+    if before is None or after is None or after == before:
+        return
+    from . import launch_agent
+    from .backend import BackendError
+
+    try:
+        pid = launch_agent.service_pid()
+        if pid is None:
+            return
+        launch_agent.kickstart(restart=True)
+    except (BackendError, OSError) as exc:
+        # The upgrade itself succeeded; only the restart did not.
+        warning(f"Menu bar not restarted onto the new build: {exc}")
+        return
+    print(f"Menu bar restarted onto {launch_agent.describe_build(after)} (was pid {pid}).")
 
 
 def run_self_upgrade() -> int:

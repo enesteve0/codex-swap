@@ -19,6 +19,11 @@ dependencies = [
   "psutil>=7; sys_platform == 'win32'",
 ]
 
+[project.optional-dependencies]
+# The macOS menu bar (`coswap menubar`), as Claude Swap's `menubar` extra: rumps and the PyObjC Cocoa
+# bindings it brings. Installing it elsewhere is a no-op.
+menubar = ["rumps>=0.4.0; sys_platform == 'darwin'"]
+
 [project.scripts]
 codex-swap = "codex_swap.cli:main"
 # Short alias, like Claude Swap's cswap (which is taken by claude-swap).

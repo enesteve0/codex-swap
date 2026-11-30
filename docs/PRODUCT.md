@@ -13,9 +13,12 @@ Codex remains the agent. Codex Swap supplies account selection, quota display,
 and a managed launch path. It is written in Python and shares the codex-multi-auth
 account pool, so an existing pool and router keep working alongside it. The
 commands are `codex-swap` and the short alias `coswap`; `coswap upgrade`
-rebuilds them from their checkout, and there is no update check. A macOS menu
-bar app and a web dashboard are outside the first release. Scheduled greetings
-and synchronized warmups are handled separately.
+rebuilds them from their checkout, and there is no update check. An optional
+macOS menu bar app (`coswap menubar`, Claude Swap's) shows each account's usage
+and switches, adds, disables and removes accounts from the menu bar, with the
+same auto-switch engine when it is turned on; launchd keeps it running. A web
+dashboard is outside the first release. Scheduled greetings and synchronized
+warmups are handled separately.
 
 ## Main menu
 
@@ -88,7 +91,10 @@ to choose again.
   that was the mode before its first switch, and leaves a pin the user chose
   alone. The next command recovers a loop that was killed. `--dry-run` only
   reports, and `--once` keeps its pin. Auto-switch view runs the same engine,
-  in dry-run until the user goes live, and only while it is open.
+  in dry-run until the user goes live, and only while it is open. The macOS
+  menu bar runs it live while its auto-switch is on, and returns its pin the
+  same way on every stop (Quit, the toggle, a new threshold, launchd stopping
+  it). Only one live engine owns the pins at a time.
 - **Session accounts** (`coswap run <account>`, Claude Swap's session mode)
   route one terminal's managed session to one account, by account identity,
   without changing the pool's selection; it fails rather than falls back when

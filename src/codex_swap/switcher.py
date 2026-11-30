@@ -1094,10 +1094,14 @@ def _inside(path: str | os.PathLike[str], root: str) -> bool:
     return resolved == root or resolved.startswith(root.rstrip(os.sep) + os.sep)
 
 
-def purge(assume_yes: bool = False, *, close_log: Callable[[], None] | None = None) -> None:
+def purge(assume_yes: bool = False, *, close_log: Callable[[], None] | None = None,
+          before_delete: Callable[[], None] | None = None) -> bool:
     """Remove Codex Swap's own data (the data root and the old preferences file), never the shared
     account pool or anything under the Codex home. Refused inside a `coswap run` session shell and
-    while any `coswap run` session is live. ``mappings.json`` goes with the data root."""
+    while any `coswap run` session is live. ``mappings.json`` goes with the data root. Returns whether
+    the purge went ahead (False when the user cancelled). ``before_delete`` runs once the purge is
+    confirmed, before anything is deleted: the CLI removes the menu bar there, so a live menu bar
+    engine hands its pin back while its record still exists."""
     from .pool import paths
     from .sessions import live_sessions
     sessions.refuse_session_shell()
@@ -1127,8 +1131,10 @@ def purge(assume_yes: bool = False, *, close_log: Callable[[], None] | None = No
         confirm = _ask("Are you sure you want to purge all data? [y/N] ")
         if (confirm or "").lower() != "y":
             print(dimmed("Cancelled"))
-            return
+            return False
 
+    if before_delete is not None:
+        before_delete()
     removed: list[str] = []
     if os.path.lexists(root):
         if close_log is not None:
@@ -1155,3 +1161,4 @@ def purge(assume_yes: bool = False, *, close_log: Callable[[], None] | None = No
     else:
         print(f"\n{dimmed('No codex-swap data found to remove.')}")
     print(f"\n{accent('Purge complete.')}")
+    return True
