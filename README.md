@@ -15,6 +15,30 @@ themes.
 > macOS only; the remaining hands-on checks are tracked in
 > [issue #3](https://github.com/enesteve0/codex-swap/issues/3).
 
+## Account risk
+
+Read this before you save more than one account.
+
+- **Deactivation:** OpenAI's [Terms of Use](https://openai.com/policies/terms-of-use/)
+  forbid users to "circumvent any rate limits or restrictions". Accounts that one person
+  used together to get past their usage limits have been deactivated.
+- **Switching at the limit:** moving to another account because one has reached its
+  limit can count as getting around those limits. The auto-switch engine (`coswap auto`,
+  the Auto-switch view and the menu bar toggle) does this automatically.
+- **Automated requests:** requests sent to many accounts at once, such as scheduled
+  warmups, greetings or test probes from one computer, are the clearest sign of this.
+  Codex Swap sends none of these; don't add them alongside it. While it runs, it does
+  read every saved account's usage, with a read-only request at most once every three
+  minutes per account.
+- **No hiding:** Codex Swap cannot make multi-account use safe, and it does not try to
+  hide it.
+
+**Safe use:**
+- one person's own accounts, such as a personal plan and a work seat, each kept for its
+  own work;
+- every colleague on their own seat and their own computer;
+- more capacity bought from OpenAI.
+
 ## Quick start
 
 Install Python 3.12 or later, [uv](https://docs.astral.sh/uv/), and the

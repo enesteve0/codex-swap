@@ -18,8 +18,17 @@ them, and there is no update check. An optional
 macOS menu bar app (`coswap menubar`, Claude Swap's) shows each account's usage
 and switches, adds, disables and removes accounts from the menu bar, with the
 same auto-switch engine when it is turned on; launchd keeps it running. A web
-dashboard is outside the first release. Scheduled greetings and synchronized
-warmups are handled separately.
+dashboard is outside the first release. Codex Swap sends no scheduled greetings,
+synchronized warmups or probes across accounts. Apart from refreshing a saved login before
+switching to it, its only request to an account it is not using is the read-only usage
+reading, at most once every three minutes per account.
+
+**Account risk.** OpenAI's terms forbid getting around rate limits. Accounts that one
+person used together to get past their usage limits have been deactivated, and the
+auto-switch engine switches at the limit automatically. Requests sent to many accounts at
+once are the clearest sign of multi-account use. The product never hides multi-account
+use. The README's "Account risk" section is the user-facing version of this note; keep the
+two in step.
 
 ## Main menu
 
