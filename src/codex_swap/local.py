@@ -439,9 +439,6 @@ class LocalBackend:
 
     # Sign-in
 
-    def add(self, target: AccountRef | None) -> str:
-        return self.sign_in(target).message
-
     def sign_in(self, target: AccountRef | None, *,
                 check: Callable[[AccountRef, dict[str, Any]], None] | None = None) -> Any:
         """Browser sign-in in the terminal; returns auth.login.SignInResult (the entry written). Refused

@@ -20,6 +20,7 @@ import oracle
 from codex_swap import cli as cli_module
 from codex_swap import data_paths, launcher, sessions, settings, usage_store
 from codex_swap.accounts_meta import AccountsMeta
+from codex_swap.backend import BackendError, LoginRequest
 from codex_swap.cli import GENERIC_ERROR, main
 from codex_swap.local import LocalBackend
 from codex_swap.model import Quota, Window, key, ref
@@ -858,6 +859,162 @@ def test_add_slot_moves_an_existing_account(capsys, sign_in_as: Any, terminal: T
     out = cli(capsys, "add", "--slot", "3")[1]
     assert lines(out) == ["Moved from slot 1 → 2", "Updated credentials for Account 2 (b@example.test [B])."]
     assert [a["email"] for a in saved()["accounts"]] == ["a@example.test", "b@example.test"]
+
+
+# Several logins in a row: codex-multi-auth's "Add another account?" after each sign-in that saved one
+
+
+ANOTHER = "Add another account? [y/N] "
+
+
+@pytest.fixture
+def sign_ins(monkeypatch: pytest.MonkeyPatch, terminal: Terminal) -> Any:
+    """Browser sign-ins stubbed at the OAuth step, one script step per sign-in: an email signs in that
+    login (workspace ws-<name>, or the one given as (email, workspace)), an exception is raised there
+    instead. Returns each sign-in's force_new_login (prompt=login)."""
+    from codex_swap.auth import login, oauth
+    script: list[Any] = []
+    forced: list[bool] = []
+
+    def authorize(*, force_new_login: bool, **_: Any) -> Any:
+        assert script, "a sign-in the test did not script"
+        forced.append(force_new_login)
+        step = script.pop(0)
+        if isinstance(step, BaseException):
+            raise step
+        email, workspace = step if isinstance(step, tuple) else (step, f"ws-{step.split('@')[0]}")
+        return oauth.Tokens(access=jwt({CLAIM: {"chatgpt_account_id": workspace}}), refresh=f"rt-{email}",
+                            expires=int(time.time() * 1000) + 3_600_000, id_token=jwt({"email": email}))
+
+    monkeypatch.setattr(login, "_authorize", authorize)
+    monkeypatch.setattr(login, "resolve_login", lambda *_, **__: login.Selection())
+
+    def use(*steps: Any) -> list[bool]:
+        script[:] = steps
+        return forced
+
+    return use
+
+
+def stdout_is_a_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """stdout is a terminal too (called in the test, once capsys holds it), printing plain text."""
+    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
+
+
+def emails() -> list[str]:
+    return [account["email"] for account in saved()["accounts"]]
+
+
+def test_add_asks_for_another_account_until_the_answer_is_no(capsys, sign_ins: Any, terminal: Terminal,
+                                                            monkeypatch: pytest.MonkeyPatch) -> None:
+    forced = sign_ins("a@example.test", "b@example.test", "c@example.test")
+    stdout_is_a_terminal(monkeypatch)
+    terminal.answers = ["y", "yes", "n"]
+    code, out, err = cli(capsys, "add")
+    assert (code, err) == (0, "")
+    assert lines(out) == ["Added Account 1: a@example.test [Workspace …ws-a]",
+                          "Added Account 2: b@example.test [Workspace …ws-b]",
+                          "Added Account 3: c@example.test [Workspace …ws-c]"]
+    assert terminal.prompts == [ANOTHER] * 3
+    assert emails() == ["a@example.test", "b@example.test", "c@example.test"]
+    assert forced == [False, True, True], "each sign-in after the first starts from a fresh login (prompt=login)"
+
+
+def test_add_without_a_terminal_on_stdout_adds_one_and_never_asks(capsys, sign_ins: Any, terminal: Terminal) -> None:
+    sign_ins("a@example.test", "b@example.test")
+    # stdin is a terminal (sign-in needs one); stdout is captured, as in a pipe.
+    assert cli(capsys, "add") == (0, "Added Account 1: a@example.test [Workspace …ws-a]\n", "")
+    code, out, err = cli(capsys, "add", "--json")
+    assert (code, out) == (1, "") and err.endswith("error: --json can only be used with 'list', 'status', or 'switch'\n")
+    assert terminal.prompts == [] and emails() == ["a@example.test"]
+
+
+def test_add_target_slot_and_alias_name_the_first_sign_in_only(capsys, sign_ins: Any, terminal: Terminal,
+                                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    write_pool([entry(0, "old@example.test"), entry(1, "b@example.test", "B")])
+    # Account 2 signs in again, then a new login: kept, the target would refuse it as another account.
+    sign_ins(("b@example.test", "fixture-workspace-1"), "c@example.test")
+    stdout_is_a_terminal(monkeypatch)
+    terminal.answers = ["y", "n"]
+    code, out, _ = cli(capsys, "add", "2", "--slot", "1", "--alias", "first", "--yes")
+    assert code == 0 and lines(out)[-2:] == ["Updated credentials for Account 1 (b@example.test [B]).",
+                                             "Added Account 2: c@example.test [Workspace …ws-c]"]
+    assert terminal.prompts == [ANOTHER] * 2, "--yes answers the slot's question, never this one"
+    assert [(row.email, row.alias) for row in LocalBackend().snapshot().accounts] == [
+        ("b@example.test", "first"), ("c@example.test", "")]
+
+
+@pytest.mark.parametrize("ending", ["cancelled", "failed"])
+def test_a_cancelled_or_failed_sign_in_ends_the_add_loop(capsys, sign_ins: Any, terminal: Terminal,
+                                                         monkeypatch: pytest.MonkeyPatch, ending: str) -> None:
+    from codex_swap.auth import login
+    forced = sign_ins("a@example.test", login._Cancelled() if ending == "cancelled" else BackendError(login.FAILED),
+                      "b@example.test")
+    stdout_is_a_terminal(monkeypatch)
+    terminal.answers = ["y"]
+    code, out, err = cli(capsys, "add")
+    if ending == "cancelled":
+        assert (code, lines(out)[-1], err) == (0, "Sign-in cancelled.", "")
+    else:
+        assert (code, err) == (1, "Error: Sign-in did not complete.\n")
+    assert terminal.prompts == [ANOTHER], "asked after the saved login only"
+    assert len(forced) == 2 and emails() == ["a@example.test"]
+
+
+@pytest.mark.parametrize(("answer", "status"), [(KeyboardInterrupt, 130), (EOFError, 0)])
+def test_ctrl_c_at_add_another_ends_add_with_130_and_end_of_input_means_no(
+        capsys, sign_ins: Any, terminal: Terminal, monkeypatch: pytest.MonkeyPatch, answer: type, status: int) -> None:
+    sign_ins("a@example.test", "b@example.test")
+    stdout_is_a_terminal(monkeypatch)
+    terminal.answers = [answer]
+    code, out, _ = cli(capsys, "add")
+    assert code == status and terminal.prompts == [ANOTHER]
+    assert lines(out)[0] == "Added Account 1: a@example.test [Workspace …ws-a]"
+    assert lines(out)[1:] == (["", "Operation cancelled"] if answer is KeyboardInterrupt else [])
+    assert emails() == ["a@example.test"], "the saved login stays"
+
+
+def scripted_dashboard(monkeypatch: pytest.MonkeyPatch, terminal: Terminal, *requests: Any) -> list[tuple[str, str, int]]:
+    """The dashboard as `coswap tui` opens it: each opening returns the next request (a LoginRequest, or
+    None to quit) and records its view, its notice and how many questions the terminal had asked."""
+    from codex_swap import tui
+    queue = list(requests)
+    opened: list[tuple[str, str, int]] = []
+
+    def run_dashboard(backend: Any, view: str = "home", notice: str = "") -> Any:
+        opened.append((view, notice, len(terminal.prompts)))
+        return queue.pop(0)
+
+    monkeypatch.setattr(tui, "run_dashboard", run_dashboard)
+    return opened
+
+
+def test_the_dashboard_asks_to_add_another_account_before_it_comes_back(capsys, sign_ins: Any, terminal: Terminal,
+                                                                        monkeypatch: pytest.MonkeyPatch) -> None:
+    from codex_swap.auth import login
+    write_pool([entry(0, "old@example.test")])
+    forced = sign_ins("a@example.test", "b@example.test", login._Cancelled())
+    stdout_is_a_terminal(monkeypatch)
+    opened = scripted_dashboard(monkeypatch, terminal, LoginRequest(None), LoginRequest(None), None)
+    terminal.answers = ["y", "n"]
+    code, out, _ = cli(capsys, "tui")
+    assert code == 0 and lines(out) == ["Account added.", "Account added."]
+    # Two sign-ins and both questions before the dashboard came back; a cancelled sign-in asks nothing.
+    assert opened == [("home", "", 0), ("home", "Account added.", 2), ("home", "Sign-in cancelled.", 2)]
+    assert terminal.prompts == [ANOTHER] * 2
+    assert emails() == ["old@example.test", "a@example.test", "b@example.test"] and forced == [True] * 3
+
+
+def test_ctrl_c_at_the_dashboards_add_another_ends_with_130(capsys, sign_ins: Any, terminal: Terminal,
+                                                            monkeypatch: pytest.MonkeyPatch) -> None:
+    sign_ins("a@example.test")
+    stdout_is_a_terminal(monkeypatch)
+    opened = scripted_dashboard(monkeypatch, terminal, LoginRequest(None))
+    terminal.answers = [KeyboardInterrupt]
+    code, out, _ = cli(capsys, "tui")
+    assert (code, lines(out)) == (130, ["Account added.", "", "Operation cancelled"])
+    assert opened == [("home", "", 0)] and emails() == ["a@example.test"]
 
 
 # Per-account settings

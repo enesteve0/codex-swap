@@ -17,6 +17,15 @@ select the workspace you want. To refresh an existing saved login, choose
 **Sign in again** with its account and workspace, or run `coswap add <slot>`.
 To cancel, choose **Back**; the dashboard returns without a change.
 
+To add several logins in a row, answer `y` when a saved sign-in asks
+`Add another account? [y/N]` in the terminal, after `coswap add` or the
+dashboard's **Add account**. The next sign-in starts at once and asks the
+browser for a fresh login instead of reusing its session; a login that is
+already saved is updated in place. Any other answer stops, and the dashboard
+comes back with the result. A cancelled or failed sign-in stops too. Ctrl-C at
+the question quits Codex Swap, from the dashboard too; the logins already
+saved stay. `coswap add` asks only when both stdin and stdout are a terminal.
+
 Managed sessions (`coswap run`) also need the official Codex CLI's own ChatGPT
 login, which is separate from your saved accounts. Codex keeps conversations
 under its built-in provider only while that login is valid. The supported
@@ -165,7 +174,7 @@ and its 5h and 7d use: `⇄ work · 42% · 13%`. The menu, top to bottom:
   switch`, `coswap switch --strategy best` and `--strategy next-available`.
 - **Add account…** opens a Terminal window running `coswap add` (browser
   sign-in) in the menu bar's profile. The new account appears in the menu once
-  it is saved.
+  it is saved; answer `y` to `Add another account?` there to sign in more.
 - **Disable / enable account** and **Remove account** (after a confirmation)
   act on the account you pick. In the first, a check mark means disabled.
 - **Switch history** lists the last ten switches, manual and automatic, from
@@ -517,7 +526,7 @@ when it lapses, the machine fetches for itself again.
 | `watch` | Open Watch accounts over the main menu; Escape returns to the menu. |
 | `auto [--once] [--dry-run] [--json] [--interval S] [--threshold PCT] [--weekly-threshold PCT] [--cooldown S] [--strategy NAME]` | Run the auto-switch loop, or one check with `--once`; see [Auto-switch](#auto-switch). Settings come from `settings.json`; flags override them for this run. |
 | `auto status`, `auto on` | Print the mode, the selection and whether an auto-switch loop is running and owns the pin; or clear the pin (return to automatic selection). |
-| `add [num\|email] [--slot N] [--alias NAME] [--yes]` | Add an account with browser sign-in, or sign in again to a saved entry. `--slot N` then moves it to slot N; if another account is there, it asks `Overwrite slot N? [y/N]` and removes that account on yes (`--yes` skips the question). `--alias` names it. Requires a terminal. |
+| `add [num\|email] [--slot N] [--alias NAME] [--yes]` | Add an account with browser sign-in, or sign in again to a saved entry. `--slot N` then moves it to slot N; if another account is there, it asks `Overwrite slot N? [y/N]` and removes that account on yes (`--yes` skips the question). `--alias` names it. Requires a terminal. When stdout is a terminal too, each saved sign-in then asks `Add another account? [y/N]`, and yes signs in the next account; the target, `--slot` and `--alias` apply to the first only. |
 | `remove <num\|email\|alias> [--yes]`, `rm` | Remove the saved entry after `Are you sure …? [y/N]`. Without a terminal, `--yes` is required. Its alias, settings and directory mappings go with it. Refused while a `coswap run` session uses the account. |
 | `enable <num\|email\|alias>`, `disable …` | Return a saved entry to routing, or hold it out (releasing its pin). |
 | `alias [<num\|email> <name> \| <num\|email> --unset]` | Set, clear or list short aliases. An alias works anywhere a slot or email does. |
