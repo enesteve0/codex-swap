@@ -372,10 +372,11 @@ the code the server gave in parentheses (`usageErrorCode` in `--json`):
 | Account deactivated | The server reports the ChatGPT account deactivated, suspended or deleted. | If the account is restored, sign in again with `coswap add N`; otherwise remove it. |
 | Login refused | A 401 without a known reason. It may pass. | Wait, or sign in again with `coswap add N`. |
 
-The last reading of such an account is never used to decide a switch:
-neither the auto-switch engine nor `switch` moves to it, and if it is the
-selected account, the engine fails over as for an unreadable one. Codex Swap
-stops asking about the first three until the login changes. A `Login refused`
+The last reading of such an account is never used to decide a switch: the
+auto-switch engine never moves to it, and if it is the selected account, the
+engine fails over as for an unreadable one. `switch` skips the first three
+(and `--strategy best` all four). Codex Swap stops asking about the first
+three until the login changes. A `Login refused`
 account is asked again after 30 minutes, 2 hours and 6 hours; after that it
 reads as Needs sign-in. Signing in again, or a router refreshing the login,
 makes the next check read the account again. Nothing about it is written to
