@@ -662,7 +662,8 @@ def test_overwriting_a_login_while_its_refresh_is_in_flight_keeps_the_import(cap
                                                                              outcome: str) -> None:
     """The login write's own guard: a refresh that started on the old token (holding its lease) finds
     the row replaced when it lands, and neither its rotated token nor its failure is written over the
-    imported login."""
+    imported login. Either way the refresh then hands back the imported login, which is the
+    account's now (a refusal of the old token says nothing about it)."""
     refresh._reset_for_tests()
     endpoint = FakeTokenEndpoint()
     endpoint.gate = threading.Event()
@@ -673,10 +674,11 @@ def test_overwriting_a_login_while_its_refresh_is_in_flight_keeps_the_import(cap
         if outcome == "success" else
         Reply(status=401, body={"error": {"message": "Your authentication token has been invalidated."}}))
     errors: list[BaseException] = []
+    returned: list[dict] = []
 
     def refreshing() -> None:
         try:
-            refresh.ensure_fresh(dict(old), auth_base=endpoint.base)
+            returned.append(refresh.ensure_fresh(dict(old), auth_base=endpoint.base))
         except refresh.RefreshError as error:
             errors.append(error)
 
@@ -697,7 +699,7 @@ def test_overwriting_a_login_while_its_refresh_is_in_flight_keeps_the_import(cap
     row = store.read_pool()["accounts"][0]
     assert (row["refreshToken"], row["accessToken"], row["expiresAt"]) == ("imported-refresh-0", "imported-access-0", FAR)
     assert not {"authInvalidatedAt", "coolingDownUntil"} & set(row)
-    assert bool(errors) == (outcome == "invalidated")
+    assert errors == [] and [fresh["refreshToken"] for fresh in returned] == ["imported-refresh-0"]
 
 
 # the round trip

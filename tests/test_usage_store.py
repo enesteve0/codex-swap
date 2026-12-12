@@ -398,7 +398,7 @@ def test_failure_kind_passes_every_kind_this_code_writes_and_nothing_else() -> N
     written = {classify_error(error)[0] for error in errors}
     written |= {outcome.error for outcome in _REFRESH_OUTCOMES.values() if outcome.error}
     assert written >= {"http-429", "timeout", "tls-cert", "network", "bad-response", "identity-mismatch",
-                       "invalid_grant", "lease-busy", "refresh-failed"}
+                       "invalid_grant", "lease-orphaned", "lease-busy", "refresh-failed"}
     for kind in written | set(ERROR_NOTES):
         assert failure_kind(kind) == kind, kind
     assert classify_error(KeyError("fixture"))[0] == "KeyError"  # classify_error's last resort

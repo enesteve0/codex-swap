@@ -6,6 +6,7 @@ import base64
 import hashlib
 import http.server
 import json
+import logging
 import os
 import threading
 import time
@@ -208,6 +209,65 @@ def test_invalidation_phrases(message: str | None, invalidated: bool) -> None:
     assert refresh.is_invalidation(message) is invalidated
 
 
+# The real body of a reused refresh token (the official CLI's REFRESH_TOKEN_REUSED case).
+REUSED = {"error": {"message": "Your refresh token has already been used to generate a new access token. Please try "
+                               "signing in again.", "type": "invalid_request_error", "param": None,
+                    "code": "refresh_token_reused"}}
+CHALLENGE = "<html><head><title>Just a moment...</title></head><body>Checking your browser</body></html>"
+
+
+def body_of(value: Any) -> bytes:
+    return (json.dumps(value) if isinstance(value, dict) else value).encode()
+
+
+@pytest.mark.parametrize("status, body, permanent, code", [
+    # The official CLI's refresh-token codes are permanent at any status, read from the `error`
+    # string, `error.code` or a top-level `code`, whatever their case.
+    (401, REUSED, True, "refresh_token_reused"),
+    (400, {"error": {"code": "refresh_token_expired", "message": "expired"}}, True, "refresh_token_expired"),
+    (403, {"error": "refresh_token_invalidated"}, True, "refresh_token_invalidated"),
+    (409, {"code": " Refresh_Token_Reused "}, True, "refresh_token_reused"),
+    (429, {"error": {"code": "refresh_token_reused"}}, True, "refresh_token_reused"),
+    (503, {"error": {"code": "refresh_token_expired"}}, True, "refresh_token_expired"),
+    (400, {"error": {"message": "no code here"}, "code": "refresh_token_invalidated"}, True, "refresh_token_invalidated"),
+    # Any 401; an unknown code is never written or logged.
+    (401, "", True, None),
+    (401, {"error": {"message": "Unauthorized", "code": "x"}}, True, None),
+    (401, {"error": "invalid_grant"}, True, "invalid_grant"),
+    # invalid_grant on a 400, and on a 403, the only way a 403 is permanent.
+    (400, {"error": "invalid_grant", "error_description": "Refresh token reused"}, True, "invalid_grant"),
+    (400, {"error": {"code": "invalid_grant"}}, True, "invalid_grant"),
+    (403, {"error": "invalid_grant"}, True, "invalid_grant"),
+    (403, CHALLENGE, False, None),
+    (403, {"error": "forbidden"}, False, None),
+    (403, "", False, None),
+    (400, {"error": "invalid_request"}, False, None),
+    # 429 and 5xx are transient, even with an invalidation phrase or invalid_grant.
+    (429, {"error": "invalid_grant"}, False, "invalid_grant"),
+    (429, "", False, None),
+    (500, "Your authentication token has been invalidated.", False, None),
+    (502, CHALLENGE, False, None),
+    # Anything else falls back to codex-multi-auth's phrases.
+    (400, "Your authentication token has been invalidated.", True, None),
+    (403, "Token has been invalidated", True, None),
+    (404, "not found", False, None),
+])
+def test_refresh_failures_are_classified_as_the_codex_cli_does(status: int, body: Any, permanent: bool,
+                                                                code: str | None) -> None:
+    failed = refresh.parse_refresh_response(status, body_of(body), "rt", NOW)
+    assert refresh.classify_failure(failed) == refresh.Failure(permanent, code)
+
+
+@pytest.mark.parametrize("result", [
+    {"type": "failed", "reason": "network_error", "message": "fetch failed"},
+    {"type": "failed", "reason": "unknown", "message": "Refresh timeout after 30000ms"},
+    {"type": "failed", "reason": "invalid_response", "message": "token has been invalidated"},
+    {"type": "failed", "reason": "missing_refresh"},
+])
+def test_only_an_http_answer_can_be_permanent(result: dict) -> None:
+    assert refresh.classify_failure(result) == refresh.Failure(False)
+
+
 # --- The lease ----------------------------------------------------------------------------
 
 def test_leader_publishes_its_result_and_releases_the_lock(endpoint: FakeTokenEndpoint) -> None:
@@ -271,17 +331,53 @@ def test_an_unpublishable_success_keeps_the_lock(endpoint: FakeTokenEndpoint, mo
     assert (lease_dir() / f"{sha('rt-1')}.lock").exists()  # The token is spent: never re-spend it.
 
 
-def test_lease_waits_are_bounded_and_never_steal(endpoint: FakeTokenEndpoint, monkeypatch: pytest.MonkeyPatch) -> None:
+DEAD_PID = 999_999_999  # no process: past every platform's pid range in use
+BLOCKED = {"type": "failed", "reason": "coordination_error", "message": "Refresh blocked by lease coordination."}
+ORPHANED = {"type": "failed", "reason": "coordination_error",
+            "message": "Refresh blocked by an interrupted refresh's lease.", "orphaned": True}
+
+
+def held_lock(token: str = "rt-1", **payload: Any) -> Path:
+    """Another holder's lock on `token`'s lease, written as upstream writes one."""
+    lease_dir().mkdir(parents=True, exist_ok=True)
+    lock_file = lease_dir() / f"{sha(token)}.lock"
+    lock_file.write_text(json.dumps({"tokenHash": sha(token), "pid": DEAD_PID, "acquiredAt": 1, "expiresAt": 2,
+                                     "nonce": "held", **payload}) + "\n")
+    return lock_file
+
+
+@pytest.mark.parametrize("pid, expected", [(os.getpid(), BLOCKED), (DEAD_PID, ORPHANED)], ids=["live", "dead"])
+def test_lease_waits_are_bounded_and_never_steal(endpoint: FakeTokenEndpoint, monkeypatch: pytest.MonkeyPatch,
+                                                 pid: int, expected: dict) -> None:
+    """A lock past its lease is waited out and never stolen. When the wait runs out, a live owner
+    (even one that only reuses the pid) is "blocked"; a dead one left a lease nobody will release."""
     monkeypatch.setenv("CODEX_AUTH_REFRESH_LEASE_WAIT_MS", "400")
     monkeypatch.setenv("CODEX_AUTH_REFRESH_LEASE_POLL_MS", "10")  # clamped to 50
-    lease_dir().mkdir(parents=True)
-    dead = {"tokenHash": sha("rt-1"), "pid": 999_999_999, "acquiredAt": 1, "expiresAt": 2, "nonce": "dead"}
-    (lease_dir() / f"{sha('rt-1')}.lock").write_text(json.dumps(dead) + "\n")
+    lock_file = held_lock(pid=pid)
+    before = lock_file.read_bytes()
     started = time.monotonic()
-    assert refresh._refresh_with_lease("rt-1", endpoint.base, NOW) == {
-        "type": "failed", "reason": "coordination_error", "message": "Refresh blocked by lease coordination."}
+    assert refresh._refresh_with_lease("rt-1", endpoint.base, NOW) == expected
     assert 0.35 < time.monotonic() - started < 15  # generous: slow CI runners
-    assert endpoint.count() == 0 and json.loads((lease_dir() / f"{sha('rt-1')}.lock").read_text()) == dead
+    assert endpoint.count() == 0 and lock_file.read_bytes() == before
+
+
+@pytest.mark.parametrize("payload", [
+    {"expiresAt": FAR},  # a dead owner whose lease has not run out yet
+    {"pid": 0}, {"pid": -5}, {"pid": 2**40}, {"pid": "4242"},  # no pid this check can ask about
+    {"tokenHash": sha("rt-other")},
+    "torn",
+])
+def test_an_uncertain_lock_is_a_held_lease(endpoint: FakeTokenEndpoint, monkeypatch: pytest.MonkeyPatch,
+                                           payload: Any) -> None:
+    monkeypatch.setenv("CODEX_AUTH_REFRESH_LEASE_WAIT_MS", "100")
+    lock_file = held_lock()
+    if payload == "torn":
+        lock_file.write_text('{"tokenHash":"')
+    else:
+        lock_file = held_lock(**payload)
+    before = lock_file.read_bytes()
+    assert refresh._refresh_with_lease("rt-1", endpoint.base, NOW) == BLOCKED
+    assert endpoint.count() == 0 and lock_file.read_bytes() == before
 
 
 def test_lease_settings_follow_upstream_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -437,35 +533,197 @@ def test_a_row_disabled_mid_refresh_keeps_the_new_token_but_is_not_used(endpoint
     assert saved["refreshToken"] == "rt-next" and saved["enabled"] is False
 
 
-@pytest.mark.parametrize("reply, invalidated, cooldown", [
-    (Reply(status=401, body={"error": {"message": "Your authentication token has been invalidated."}}), True, 300_000),
-    (Reply(status=400, body={"error": "invalid_grant", "error_description": "Refresh token reused"}), False, 30_000),
-    (Reply(status=500, body="upstream exploded"), False, 30_000),
-    (Reply(close=True), False, 30_000),
-    (Reply(body="{not json"), False, 30_000),
-    (Reply(body={"access_token": "at"}), False, 30_000),
+@pytest.mark.parametrize("reply, code, cooldown", [
+    (Reply(status=401, body={"error": {"message": "Your authentication token has been invalidated."}}),
+     "token_invalidated", 300_000),
+    (Reply(status=401, body=REUSED), "refresh_token_reused", 300_000),
+    (Reply(status=400, body={"error": "invalid_grant", "error_description": "Refresh token reused"}), "invalid_grant",
+     300_000),
+    (Reply(status=403, body={"error": {"code": "refresh_token_invalidated"}}), "refresh_token_invalidated", 300_000),
+    (Reply(status=403, body=CHALLENGE), None, 30_000),
+    (Reply(status=500, body="upstream exploded"), None, 30_000),
+    (Reply(close=True), None, 30_000),
+    (Reply(body="{not json"), None, 30_000),
+    (Reply(body={"access_token": "at"}), None, 30_000),
 ])
-def test_failures_cool_down_and_only_revocations_invalidate(endpoint: FakeTokenEndpoint, reply: Reply,
-                                                            invalidated: bool, cooldown: int) -> None:
+def test_failures_cool_down_and_permanent_refusals_invalidate(endpoint: FakeTokenEndpoint, reply: Reply,
+                                                              code: str | None, cooldown: int) -> None:
     endpoint.replies["rt-1"] = reply
     path = write_pool(row(), row(refreshToken="rt-2", accountId="acct-2", email="two@example.test"))
     with pytest.raises(refresh.RefreshError) as caught:
         refresh.ensure_fresh(row(), auth_base=endpoint.base, now_ms=NOW)
-    assert caught.value.invalidated is invalidated
+    assert caught.value.invalidated is (code is not None)
     assert "rt-1" not in str(caught.value) and "{" not in str(caught.value)
     saved = store.read_pool(path)["accounts"]
     expected = {**row(), "coolingDownUntil": NOW + cooldown, "cooldownReason": "auth-failure"}
-    if invalidated:
-        expected.update(authInvalidatedAt=NOW, authInvalidationErrorCode="token_invalidated")
+    if code is not None:  # codex-multi-auth's field names, with the code that said so
+        expected.update(authInvalidatedAt=NOW, authInvalidationErrorCode=code)
     assert saved[0] == expected and saved[1] == row(refreshToken="rt-2", accountId="acct-2", email="two@example.test")
 
 
 def test_auth_cooldowns_only_extend(endpoint: FakeTokenEndpoint) -> None:
-    endpoint.replies["rt-1"] = Reply(status=400, body={"error": "invalid_grant"})
+    endpoint.replies["rt-1"] = Reply(status=503, body={"error": "temporarily_unavailable"})
     path = write_pool(row(coolingDownUntil=NOW + 120_000, cooldownReason="network-error"))
     with pytest.raises(refresh.RefreshError):
         refresh.ensure_fresh(row(), auth_base=endpoint.base, now_ms=NOW)
     assert store.read_pool(path)["accounts"][0]["cooldownReason"] == "network-error"
+
+
+def test_a_refusal_is_logged_with_its_code_never_its_body(endpoint: FakeTokenEndpoint,
+                                                          caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO, logger="codex-swap")
+    endpoint.replies["rt-1"] = Reply(status=401, body=REUSED)
+    endpoint.replies["rt-2"] = Reply(status=403, body={"error": {"code": "secret-looking code", "message": "hush"}})
+    accounts = [row(), row(refreshToken="rt-2", accountId="acct-2", email="two@example.test")]
+    write_pool(*accounts)
+    for account in accounts:
+        with pytest.raises(refresh.RefreshError):
+            refresh.ensure_fresh(account, auth_base=endpoint.base, now_ms=NOW)
+    assert [(r.levelno, r.getMessage()) for r in caplog.records if r.name == "codex-swap"] == [
+        (logging.WARNING, "Token refresh for account #1 was refused (HTTP 401, refresh_token_reused): sign in again"),
+        (logging.INFO, "Token refresh for account #2 failed (HTTP 403, no recognized code); it is retried later")]
+    for secret in ("already been used", "secret-looking", "hush", "rt-1", "rt-2", "example.test"):
+        assert secret not in caplog.text
+
+
+# --- ensure_fresh: re-read before marking a login dead ------------------------------------
+
+def refused_while(endpoint: FakeTokenEndpoint, path: str, write: Any) -> Any:
+    """ensure_fresh on rt-1, refused with REUSED; `write` (if any) changes the pool while the
+    refusal is in flight. Returns the fresh account or the RefreshError."""
+    endpoint.replies["rt-1"] = Reply(status=401, body=REUSED)
+    endpoint.gate = threading.Event()
+    outcome: list[Any] = []
+
+    def run() -> None:
+        try:
+            outcome.append(refresh.ensure_fresh(row(), pool_path=path, auth_base=endpoint.base, now_ms=NOW))
+        except refresh.RefreshError as error:
+            outcome.append(error)
+
+    worker = threading.Thread(target=run)
+    worker.start()
+    assert endpoint.arrived.wait(10)
+    if write is not None:
+        store.transaction(write, path)
+    endpoint.gate.set()
+    worker.join(10)
+    return outcome[0]
+
+
+def rotated_meanwhile(expires_at: int) -> Any:
+    """What a lease peer's rotation (or a new sign-in) leaves in the pool: rt-2 in place of rt-1."""
+    return lambda pool: {**pool, "accounts": [{**pool["accounts"][0], "refreshToken": "rt-2",
+                                               "accessToken": access_token(nonce="rotated"), "expiresAt": expires_at}]}
+
+
+def test_a_refusal_never_marks_a_login_another_holder_rotated_and_its_credential_is_used(
+        endpoint: FakeTokenEndpoint) -> None:
+    path = write_pool(row())
+    fresh = refused_while(endpoint, path, rotated_meanwhile(FAR))
+    assert isinstance(fresh, dict) and (fresh["refreshToken"], fresh["accessToken"]) == ("rt-2", access_token(nonce="rotated"))
+    saved = store.read_pool(path)["accounts"][0]
+    assert saved == fresh, "nothing written: no mark, no cooldown on the newer login"
+    assert not {"authInvalidatedAt", "authInvalidationErrorCode", "coolingDownUntil"} & set(saved)
+
+
+def test_a_refusal_after_a_rotation_without_a_usable_credential_is_not_a_dead_login(endpoint: FakeTokenEndpoint) -> None:
+    path = write_pool(row())
+    error = refused_while(endpoint, path, rotated_meanwhile(NOW - 1))
+    assert isinstance(error, refresh.RefreshError) and not error.invalidated and error.reason is None
+    assert str(error) == "This login changed while it was being refreshed; try again."
+    assert not {"authInvalidatedAt", "coolingDownUntil"} & set(store.read_pool(path)["accounts"][0])
+
+
+def test_a_refusal_of_the_token_still_saved_marks_the_login_dead(endpoint: FakeTokenEndpoint) -> None:
+    path = write_pool(row())
+    error = refused_while(endpoint, path, None)
+    assert isinstance(error, refresh.RefreshError) and error.invalidated
+    saved = store.read_pool(path)["accounts"][0]
+    assert (saved["authInvalidatedAt"], saved["authInvalidationErrorCode"]) == (NOW, "refresh_token_reused")
+    assert (saved["coolingDownUntil"], saved["cooldownReason"]) == (NOW + 300_000, "auth-failure")
+
+
+# --- ensure_fresh: an orphaned lease -------------------------------------------------------
+
+def test_a_lease_an_interrupted_refresh_left_behind_needs_sign_in(endpoint: FakeTokenEndpoint,
+                                                                  monkeypatch: pytest.MonkeyPatch,
+                                                                  caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO, logger="codex-swap")
+    monkeypatch.setenv("CODEX_AUTH_REFRESH_LEASE_WAIT_MS", "200")
+    path = write_pool(row())
+    lock_file = held_lock(pid=DEAD_PID)
+    before, pool_before = lock_file.read_bytes(), Path(path).read_bytes()
+    with pytest.raises(refresh.RefreshError) as caught:
+        refresh.ensure_fresh(row(), auth_base=endpoint.base, now_ms=NOW)
+    assert (caught.value.reason, caught.value.invalidated) == ("lease_orphaned", True)
+    assert str(caught.value) == "a refresh was interrupted — sign in again"
+    assert lock_file.read_bytes() == before, "never stolen, never removed"
+    assert Path(path).read_bytes() == pool_before and endpoint.count() == 0
+    assert [r.getMessage() for r in caplog.records if r.name == "codex-swap"] == [
+        "Token refresh for account #1 is blocked for good: an interrupted refresh left its lease behind; sign in again"]
+
+
+def test_a_live_holders_old_lease_is_still_only_busy(endpoint: FakeTokenEndpoint, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CODEX_AUTH_REFRESH_LEASE_WAIT_MS", "200")
+    write_pool(row())
+    lock_file = held_lock(pid=os.getpid())
+    before = lock_file.read_bytes()
+    with pytest.raises(refresh.RefreshError) as caught:
+        refresh.ensure_fresh(row(), auth_base=endpoint.base, now_ms=NOW)
+    assert (caught.value.reason, caught.value.invalidated) == ("coordination_error", False)
+    assert lock_file.read_bytes() == before and endpoint.count() == 0
+
+
+# --- ensure_fresh: Codex's own login is Codex's to refresh ---------------------------------
+
+def codex_login(refresh_token: str, home: Path | None = None) -> Path:
+    target = (home or Path(paths.codex_home())) / "auth.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps({"auth_mode": "chatgpt", "tokens": {
+        "access_token": access_token(), "refresh_token": refresh_token, "id_token": "idt", "account_id": "acct-1"}}))
+    return target
+
+
+def test_a_refresh_token_that_is_also_codexs_own_login_is_never_refreshed(endpoint: FakeTokenEndpoint) -> None:
+    path = write_pool(row())
+    auth = codex_login("rt-1")
+    before = (auth.read_bytes(), Path(path).read_bytes())
+    with pytest.raises(refresh.RefreshError) as caught:
+        refresh.ensure_fresh(row(), auth_base=endpoint.base, now_ms=NOW)
+    assert (caught.value.reason, caught.value.invalidated) == ("codex_login", False)
+    assert str(caught.value) == "this login is also Codex's own sign-in; Codex refreshes it, so Codex Swap won't"
+    assert endpoint.count() == 0 and not lease_dir().exists(), "no request, no lease"
+    assert (auth.read_bytes(), Path(path).read_bytes()) == before, "auth.json read only; nothing written"
+
+
+def test_codexs_own_login_is_read_from_the_codex_home_given(endpoint: FakeTokenEndpoint, tmp_path: Path) -> None:
+    write_pool(row())
+    codex_login("rt-other")  # CODEX_HOME's login is another one
+    other = tmp_path / "router-codex-home"
+    codex_login("rt-1", other)
+    with pytest.raises(refresh.RefreshError) as caught:
+        refresh.ensure_fresh(row(), auth_base=endpoint.base, now_ms=NOW, codex_home=str(other))
+    assert caught.value.reason == "codex_login" and endpoint.count() == 0
+
+
+@pytest.mark.parametrize("auth", [None, "{torn", '{"tokens":{"refresh_token":""}}', '{"OPENAI_API_KEY":"sk"}',
+                                  "another login"], ids=["missing", "torn", "empty", "api-key", "another"])
+def test_without_codexs_login_on_that_token_the_refresh_goes_ahead(endpoint: FakeTokenEndpoint, auth: str | None) -> None:
+    write_pool(row())
+    if auth == "another login":
+        codex_login("rt-native")
+    elif auth is not None:
+        (Path(paths.codex_home()) / "auth.json").write_text(auth)
+    assert refresh.ensure_fresh(row(), auth_base=endpoint.base, now_ms=NOW)["refreshToken"] == "rt-next"
+    assert endpoint.count("rt-1") == 1
+
+
+def test_a_usable_credential_shared_with_codex_is_used_without_any_refresh(endpoint: FakeTokenEndpoint) -> None:
+    write_pool(row(expiresAt=FAR))
+    codex_login("rt-1")
+    assert refresh.ensure_fresh(row(), auth_base=endpoint.base, now_ms=NOW)["expiresAt"] == FAR
+    assert endpoint.count() == 0
 
 
 def test_a_blocked_lease_writes_nothing(endpoint: FakeTokenEndpoint, monkeypatch: pytest.MonkeyPatch) -> None:

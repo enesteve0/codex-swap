@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import threading
 from collections.abc import Callable
 from typing import Any
@@ -16,7 +17,7 @@ import pytest
 
 from autoswitch_fixtures import (CLAIM, FAR_MS, Harness, Reading, account, jwt, keyof, pinned_name, pool, pool_bytes,
                                  seed, state, stop_all_engines, write_pool)
-from codex_swap import data_paths, usage_store
+from codex_swap import data_paths, switcher, usage_store
 from codex_swap.auth import refresh
 from codex_swap.autoswitch import QuarantineEvent, TickOutcome
 from codex_swap.cli import main
@@ -208,6 +209,34 @@ def test_a_dead_refresh_token_is_quarantined_and_the_next_candidate_is_used(endp
     assert stored("b")["lastError"] == "invalid_grant"
 
 
+def test_a_lease_an_interrupted_refresh_left_behind_is_quarantined_and_the_next_candidate_is_used(
+        endpoint: FakeTokenEndpoint, monkeypatch: pytest.MonkeyPatch) -> None:
+    """b's refresh lease belongs to a process that died mid-refresh: the lock is never released (nor
+    stolen), so b needs sign-in. Treated as a dead refresh token, minus the pool mark: the lease is
+    local, so nothing is written for it."""
+    monkeypatch.setenv("CODEX_AUTH_REFRESH_LEASE_WAIT_MS", "200")
+    lease_dir().mkdir(parents=True)
+    lock = lease_dir() / f"{sha('refresh-b')}.lock"
+    lock.write_text(json.dumps({"tokenHash": sha("refresh-b"), "pid": 999_999_999, "acquiredAt": 1, "expiresAt": 2,
+                                "nonce": "interrupted"}) + "\n")
+    held = lock.read_bytes()
+    write_pool([account("a"), account("b", expiresAt=EXPIRED), account("c")])
+    h = Engine(endpoint)
+    seed(h.clock, {"a": (92, 10), "c": (40, 10)})
+    assert h.tick() is TickOutcome.SWITCHED and pinned_name() == "c"
+    quarantined = h.last("account-quarantined")
+    assert isinstance(quarantined, QuarantineEvent)
+    assert (quarantined.number, quarantined.email, quarantined.reason) == ("2", "b@example.test", "lease-orphaned")
+    assert quarantined.human() == ("Account-2 (b@example.test) quarantined: lease-orphaned. "
+                                   "Sign in again with 'coswap add 2' to recover.")
+    assert keyof("b") in state()["quarantine"]
+    assert "authInvalidatedAt" not in pool()["accounts"][1], "nothing written to the shared pool for a local lease"
+    assert lock.read_bytes() == held, "the lock is never stolen"
+    assert endpoint.count("refresh-b") == 0 and h.asked == ["b", "c"]
+    assert stored("b")["lastError"] == "lease-orphaned"
+    assert switcher.ERROR_NOTES["lease-orphaned"] == "a refresh was interrupted — sign in again with 'coswap add'"
+
+
 def test_an_account_quarantined_mid_tick_leaves_the_ticks_candidates(endpoint: FakeTokenEndpoint) -> None:
     """With b out, every candidate left is exhausted: the all-exhausted verdict, not an unreadable
     candidate's "no qualifying candidate"."""
@@ -232,8 +261,9 @@ def test_a_failed_refresh_skips_the_candidate_without_quarantine_and_a_later_tic
     if failure == LEASE_HELD:
         monkeypatch.setenv("CODEX_AUTH_REFRESH_LEASE_WAIT_MS", "200")
         lease_dir().mkdir(parents=True)
-        lock.write_text(json.dumps({"tokenHash": sha("refresh-b"), "pid": 4242, "acquiredAt": 1, "expiresAt": 2,
-                                    "nonce": "held"}) + "\n")
+        # A live holder (this process's pid): an old lease whose owner is gone would be orphaned.
+        lock.write_text(json.dumps({"tokenHash": sha("refresh-b"), "pid": os.getpid(), "acquiredAt": 1,
+                                    "expiresAt": 2, "nonce": "held"}) + "\n")
     else:
         endpoint.replies["refresh-b"] = Reply(status=500, body={"error": "server_error"})
     write_pool([account("a"), account("b", expiresAt=EXPIRED), account("c")])

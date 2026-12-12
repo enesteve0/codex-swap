@@ -90,6 +90,10 @@ _SYSTEMIC_MESSAGES = {
 }
 _SYSTEMIC_STATUSES = tuple(_SYSTEMIC_MESSAGES)
 
+# Freshen statuses that mean only a new sign-in recovers the login: a refresh token the token
+# endpoint refused for good, or one an interrupted refresh's lease locks for good. Either quarantines.
+_DEAD_LOGIN_STATUSES = ("invalid_grant", "lease-orphaned")
+
 # USAGE_TOKEN_EXPIRED is the usage store's sentinel for an expired saved access token. On the
 # active account it means no router has used the account lately (routers refresh a token when they
 # use it): Claude Swap's idle-hold. A live tick refreshes any other account's expired token before
@@ -1072,8 +1076,8 @@ class AutoSwitchEngine:
                 # Dry-run stops at the decision: no token refresh, no quarantine writes.
                 return self._perform(num, email, trigger, left_snapshot)
             status = self.source.freshen(num)
-            if status == "invalid_grant":
-                self._quarantine(num, email, "invalid_grant")
+            if status in _DEAD_LOGIN_STATUSES:
+                self._quarantine(num, email, status)
                 continue
             if status == "transient":
                 transient_failure = True
@@ -1397,15 +1401,16 @@ class AutoSwitchEngine:
         expired and out of the running. Never the active account: as Claude Swap defers its refresh
         to the CLI that owns it, the router refreshes it when it uses it (the idle-hold).
 
-        A dead refresh token quarantines the account, as at a switch, and it leaves this tick's
-        candidates. A held lease or any other failure leaves it token-expired, and the usage
-        store's backoff spaces out the retries (``PoolSource.refresh_expired``).
+        A dead refresh token, or one an interrupted refresh's lease locks for good, quarantines the
+        account, as at a switch, and it leaves this tick's candidates. A held lease or any other
+        failure leaves it token-expired, and the usage store's backoff spaces out the retries
+        (``PoolSource.refresh_expired``).
         """
         statuses = self.source.refresh_expired([num for num in fetch if num != current and num not in quarantined],
                                                scheduled=scheduled, cancel=self._stop)
         for num, status in statuses.items():
-            if status == "invalid_grant":
-                self._quarantine(num, self.source.account_email(num), "invalid_grant")
+            if status in _DEAD_LOGIN_STATUSES:
+                self._quarantine(num, self.source.account_email(num), status)
                 quarantined.add(num)
             elif status in ("lease-busy", "transient"):
                 # Claude Swap's levels: a held lock is routine, any other failure is worth a warning.

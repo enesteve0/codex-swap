@@ -7,14 +7,22 @@ Ports auth/auth.js refreshAccessToken, refresh-queue.js, refresh-lease.js, the r
 branch of runtime/rotation-token-refresh.js ensureFreshAccessToken, the pool write of
 AccountManager.commitRefreshedAuth, storage/pending-auth.js recordPendingAuth and
 runtime/native-login-sync.js.
+
+Where Codex Swap deviates (docs/PYTHON-PORT.md): a refused refresh is classified as the official
+Codex CLI classifies it (codex-rs login/src/auth/manager.rs), not by upstream's phrases alone; a
+refresh token that is also Codex's own login (``auth.json``, read only) is never refreshed here; and a
+lease left behind by an interrupted refresh is reported as needing sign-in instead of "busy".
 """
 from __future__ import annotations
 
 import copy
 import errno
 import hashlib
+import hmac
 import http.client
 import json
+import logging
+import math
 import os
 import re
 import secrets
@@ -27,6 +35,8 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Mapping
 
+from .. import sessions
+from ..fsutil import read_text_with_retry
 from ..pool import paths, store
 from ..pool._js import JS_WHITESPACE, MAX_SAFE_INTEGER, is_finite_number, is_number, is_safe_integer, js_trim
 from ..pool.lock import PoolLockError, file_lock
@@ -44,6 +54,11 @@ INVALIDATION_ERROR_CODE = "token_invalidated"  # accounts.js markAuthInvalidated
 # request/rate-limit-decision.js TOKEN_INVALIDATION_PHRASES (case-insensitive substrings).
 INVALIDATION_PHRASES = ("invalidated oauth token", "authentication token has been invalidated",
                         "oauth token has been invalidated", "token has been invalidated")
+# The OAuth codes of a refresh the official Codex CLI treats as permanent ("sign in again"), at any
+# status (codex-rs classify_refresh_token_failure), and the standard code it also treats so on a 400.
+REFRESH_TOKEN_CODES = frozenset({"refresh_token_expired", "refresh_token_reused", "refresh_token_invalidated"})
+INVALID_GRANT = "invalid_grant"
+MAX_AUTH_JSON_BYTES = 1024 * 1024
 LEASE_TTL_MS = 30_000
 LEASE_WAIT_MS = 35_000
 LEASE_POLL_MS = 150
@@ -61,17 +76,27 @@ _HEX64 = re.compile(r"[0-9a-f]{64}")
 _LEADING_INT = re.compile(r"[+-]?[0-9]+")
 _MESSAGES = {
     "coordination_error": "Another process is refreshing this login; try again shortly.",
+    "lease_orphaned": "a refresh was interrupted — sign in again",
+    "codex_login": "this login is also Codex's own sign-in; Codex refreshes it, so Codex Swap won't",
     "invalid_response": "The token endpoint returned an unexpected response.",
     "missing_refresh": "The token endpoint returned no refresh token.",
     "network_error": "The token endpoint could not be reached.",
     "unknown": "The token refresh did not finish in time.",
 }
+_PID_MAX = 2**31 - 1  # pid_t; a larger number in a lock names no process this check can trust
+
+_logger = logging.getLogger("codex-swap")
 
 
 class RefreshError(Exception):
-    """A refresh failed; `invalidated` means the login must be signed in again. `reason` is
-    "coordination_error" when another process holds the refresh lease (nothing is wrong with the
-    login), else None."""
+    """A refresh failed; `invalidated` means the login must be signed in again. `reason` says why
+    when it is not the token endpoint's answer:
+
+    - "coordination_error": another process holds the refresh lease (nothing is wrong with the login);
+    - "lease_orphaned": a refresh was interrupted and its lease can never be released (invalidated:
+      the refresh token is never spent again, so only a new sign-in recovers);
+    - "codex_login": the refresh token is also Codex's own login, which Codex refreshes (not invalidated).
+    """
 
     def __init__(self, message: str, *, invalidated: bool = False, reason: str | None = None) -> None:
         super().__init__(message)
@@ -178,6 +203,60 @@ def is_invalidation(message: str | None) -> bool:
     """isTokenInvalidationError: the failure explicitly says the login was revoked."""
     lower = (message or "").lower()
     return any(phrase in lower for phrase in INVALIDATION_PHRASES)
+
+
+@dataclass(frozen=True)
+class Failure:
+    """How a failed refresh reads. `permanent`: the login must be signed in again. `code`: the OAuth
+    code it carried, only when it is one this module acts on (REFRESH_TOKEN_CODES or invalid_grant),
+    so no other text from a response body reaches the pool or the log."""
+
+    permanent: bool
+    code: str | None = None
+
+
+def refresh_error_code(body: str | None) -> str | None:
+    """A refused refresh's OAuth code as codex-rs reads it (extract_refresh_token_error_code): the
+    `error` string, else `error.code`, else a top-level `code`; trimmed and lower-cased."""
+    if not body or not js_trim(body):
+        return None
+    try:
+        data = store.parse_json(body)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    error = data.get("error")
+    if isinstance(error, str):
+        code: Any = error
+    elif isinstance(error, dict) and isinstance(error.get("code"), str):
+        code = error["code"]
+    else:
+        code = data.get("code")
+    return (js_trim(code).lower() or None) if isinstance(code, str) else None
+
+
+def classify_failure(result: Mapping[str, Any]) -> Failure:
+    """Whether a failed refresh means the login must be signed in again, as the official Codex CLI
+    decides it, and the code that says so. Only an HTTP answer can, in this order:
+
+    - a refresh-token code (REFRESH_TOKEN_CODES) at any status;
+    - any 401;
+    - invalid_grant on a 400, or on a 403 (a 403 without one of these codes can be an edge proxy's
+      challenge, never a verdict on the login);
+    - a 429 or a 5xx is transient;
+    - anything else keeps codex-multi-auth's invalidation phrases.
+    """
+    if result.get("reason") != "http_error":
+        return Failure(False)
+    status, body = result.get("statusCode"), result.get("message")
+    code = refresh_error_code(body if isinstance(body, str) else None)
+    known = code if code in REFRESH_TOKEN_CODES or code == INVALID_GRANT else None
+    if code in REFRESH_TOKEN_CODES or status == 401 or (status in (400, 403) and code == INVALID_GRANT):
+        return Failure(True, known)
+    if status == 429 or (is_number(status) and 500 <= status <= 599):
+        return Failure(False, known)
+    return Failure(is_invalidation(body if isinstance(body, str) else None), known)
 
 
 def _failure_message(result: TokenResult, invalidated: bool) -> str:
@@ -298,7 +377,25 @@ def _lock_payload(raw: Any) -> dict[str, Any] | None:
     token_hash = raw.get("tokenHash") if isinstance(raw.get("tokenHash"), str) else ""
     if not token_hash or not all(is_finite_number(raw.get(key)) for key in ("pid", "acquiredAt", "expiresAt")):
         return None
-    return {"tokenHash": token_hash, "nonce": raw.get("nonce") if isinstance(raw.get("nonce"), str) else ""}
+    return {"tokenHash": token_hash, "nonce": raw.get("nonce") if isinstance(raw.get("nonce"), str) else "",
+            "pid": math.floor(raw["pid"]), "expiresAt": math.floor(raw["expiresAt"])}
+
+
+def _orphaned(settings: _LeaseSettings, token_hash: str) -> bool:
+    """Whether the lock is past its lease and its owner process is gone. Such a lock is never
+    released: nobody holds it any more, and it is never stolen (the owner may have spent the token
+    before it died). Anything uncertain reads as a lease still held: an unreadable or foreign
+    payload, a pid this check cannot ask about, a check that fails, or a live process, even one
+    that only reuses a dead owner's pid."""
+    payload = _lock_payload(_read_json(settings.lock_path(token_hash)))
+    if payload is None or payload["tokenHash"] != token_hash or _wall_ms() < payload["expiresAt"]:
+        return False
+    if not 0 < payload["pid"] <= _PID_MAX:
+        return False
+    try:
+        return not sessions.pid_alive(payload["pid"])
+    except (OSError, OverflowError, ValueError):
+        return False
 
 
 def _owns_lock(settings: _LeaseSettings, token_hash: str, nonce: str) -> bool:
@@ -352,10 +449,12 @@ def _prune_results(settings: _LeaseSettings) -> None:
 
 
 def _acquire(refresh_token: str, settings: _LeaseSettings) -> tuple[str, Any]:
-    """("owner", nonce), ("follower", result) or ("blocked", None).
+    """("owner", nonce), ("follower", result), ("blocked", None) or ("orphaned", None).
 
     A lock is never stolen or pruned, however old: even a dead owner may have spent the token
-    before losing its response. Raises OSError when the lease directory cannot be made.
+    before losing its response. Once the wait runs out, a lock past its lease whose owner process is
+    gone is "orphaned" rather than "blocked": waiting longer would never help. Raises OSError when
+    the lease directory cannot be made.
     """
     if not js_trim(refresh_token):
         return "blocked", None
@@ -377,7 +476,7 @@ def _acquire(refresh_token: str, settings: _LeaseSettings) -> tuple[str, Any]:
             descriptor = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except FileExistsError:
             if _wall_ms() >= deadline:
-                return "blocked", None
+                return ("orphaned" if _orphaned(settings, token_hash) else "blocked"), None
             time.sleep(settings.poll_ms / 1000)
             continue
         except OSError:
@@ -411,6 +510,10 @@ def _refresh_with_lease(refresh_token: str, auth_base: str, now_ms: int | None) 
         return value
     if role == "blocked":
         return _failed("coordination_error", message="Refresh blocked by lease coordination.")
+    if role == "orphaned":
+        # Upstream's "blocked" too; `orphaned` (never published: failures never are) tells ensure_fresh.
+        return {**_failed("coordination_error", message="Refresh blocked by an interrupted refresh's lease."),
+                "orphaned": True}
     token_hash, result = _sha256(refresh_token), None
     try:
         result = _request_refresh(refresh_token, auth_base, now_ms)
@@ -557,16 +660,16 @@ def _apply_rotation(row: dict[str, Any], result: TokenResult, now: int) -> None:
         row.pop("cooldownReason", None)
 
 
-def _latest_row(path: str, account: Mapping[str, Any]) -> dict[str, Any] | None:
-    """The account's row as saved now, which may already hold a newer credential."""
+def _latest_row(path: str, account: Mapping[str, Any]) -> tuple[dict[str, Any] | None, int | None]:
+    """The account's row as saved now, which may already hold a newer credential, and its index."""
     try:
         pool = store.read_pool(path)
     except (store.PoolUnreadable, OSError):
-        return None
+        return None, None
     if not pool:
-        return None
+        return None, None
     index = _find_row(pool["accounts"], account, None)
-    return pool["accounts"][index] if index is not None else None
+    return (pool["accounts"][index], index) if index is not None else (None, None)
 
 
 def _journal(path: str, source: Mapping[str, Any], result: TokenResult, now: int) -> None:
@@ -612,20 +715,36 @@ def _persist_success(path: str, source: dict[str, Any], result: TokenResult, now
     raise RefreshError("This login changed while it was being refreshed; try again.")
 
 
-def _persist_failure(path: str, source: dict[str, Any], invalidated: bool, now: int) -> None:
-    """Cool the account down (extend only); mark it invalidated only on an explicit revocation."""
-    cooldown_ms = INVALIDATION_COOLDOWN_MS if invalidated else AUTH_FAILURE_COOLDOWN_MS
+@dataclass
+class _FailureWrite:
+    """What a failure's pool write found: the row's index, and the row as saved when it no longer
+    holds the refused credential."""
+
+    index: int | None = None
+    changed: dict[str, Any] | None = None
+
+
+def _persist_failure(path: str, source: dict[str, Any], failure: Failure, now: int) -> _FailureWrite:
+    """Cool the account down (extend only); on a permanent failure also mark it invalidated, under
+    codex-multi-auth's field names. Both only while the row, re-read inside the transaction, still
+    holds the refused credential: a credential another holder rotated meanwhile, or a new login,
+    is never marked dead for an answer about the old one (upstream's credentialChangedWhileRefreshing)."""
+    cooldown_ms = INVALIDATION_COOLDOWN_MS if failure.permanent else AUTH_FAILURE_COOLDOWN_MS
+    found = _FailureWrite()
 
     def change(pool: store.Pool) -> store.Pool | None:
         index = _find_row(pool["accounts"], source, None)
         if index is None:
             return None
         row = pool["accounts"][index]
-        if row.get("enabled") is False or any(row.get(key) != source.get(key)
-                                              for key in ("refreshToken", "accessToken", "expiresAt")):
-            return None  # Disabled, or repaired by another refresh or a new login meanwhile.
-        if invalidated:
-            row["authInvalidatedAt"], row["authInvalidationErrorCode"] = now, INVALIDATION_ERROR_CODE
+        found.index = index
+        if row.get("enabled") is False:
+            return None  # Disabled meanwhile.
+        if any(row.get(key) != source.get(key) for key in ("refreshToken", "accessToken", "expiresAt")):
+            found.changed = copy.deepcopy(row)
+            return None  # Rotated by another holder, or replaced by a new login meanwhile.
+        if failure.permanent:
+            row["authInvalidatedAt"], row["authInvalidationErrorCode"] = now, failure.code or INVALIDATION_ERROR_CODE
         existing = row.get("coolingDownUntil")
         if now + cooldown_ms > (existing if is_number(existing) else 0):
             row["coolingDownUntil"], row["cooldownReason"] = now + cooldown_ms, "auth-failure"
@@ -635,22 +754,60 @@ def _persist_failure(path: str, source: dict[str, Any], invalidated: bool, now: 
         store.transaction(change, path, timeout=_LOCK_TIMEOUT_S)
     except (PoolLockError, store.PoolUnreadable, OSError):
         pass  # The cooldown is advisory; upstream's debounced save also gives up.
+    return found
+
+
+def _codex_login_hash(codex_home: str | None) -> str | None:
+    """A SHA-256 of the refresh token in Codex's own login (`auth.json` in CODEX_HOME, else ~/.codex),
+    read and never written; None when there is none to compare (missing, unreadable, torn, or a
+    keyring login)."""
+    path = os.path.join(codex_home or paths.codex_home(), "auth.json")
+    try:
+        if os.path.getsize(path) > MAX_AUTH_JSON_BYTES:
+            return None
+        auth = store.parse_json(read_text_with_retry(path).removeprefix("﻿"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    tokens = auth.get("tokens") if isinstance(auth, dict) else None
+    token = tokens.get("refresh_token") if isinstance(tokens, dict) else None
+    return _sha256(token) if isinstance(token, str) and token else None
+
+
+def _slot(index: int | None) -> str:
+    return f"account #{index + 1}" if index is not None else "an account"
+
+
+def _log_failure(index: int | None, result: TokenResult, failure: Failure, changed: bool) -> None:
+    """The failure's status and OAuth code by slot. Never the body: a code only from the allow-list."""
+    detail = (f"HTTP {result.get('statusCode')}, {failure.code or 'no recognized code'}"
+              if result.get("reason") == "http_error" else str(result.get("reason") or "unknown"))
+    if changed:
+        _logger.info("Token refresh for %s failed (%s), but a newer login was saved meanwhile; using that",
+                     _slot(index), detail)
+    elif failure.permanent:
+        _logger.warning("Token refresh for %s was refused (%s): sign in again", _slot(index), detail)
+    else:
+        _logger.info("Token refresh for %s failed (%s); it is retried later", _slot(index), detail)
 
 
 def ensure_fresh(account: dict[str, Any], *, pool_path: str | None = None, skew_ms: int = 60_000,
-                 auth_base: str = AUTH_BASE, now_ms: int | None = None) -> dict[str, Any]:
+                 auth_base: str = AUTH_BASE, now_ms: int | None = None, codex_home: str | None = None) -> dict[str, Any]:
     """Return `account` with an access token valid for at least `skew_ms`, refreshing and
     persisting rotated credentials when needed.
 
-    Raises RefreshError when no usable token can be had; failures other than lease contention
-    also cool the account down in the pool. `now_ms` fixes the clock for expiry checks and the
+    Raises RefreshError when no usable token can be had; failures other than the lease's and the
+    refusal below also cool the account down in the pool, and a permanent one marks it invalidated
+    (classify_failure). A refresh token that is also Codex's own login (`auth.json` in `codex_home`,
+    else CODEX_HOME or ~/.codex) is refused before any lease or request: Codex refreshes it, and a
+    refresh here would spend Codex's login. `now_ms` fixes the clock for expiry checks and the
     timestamps written (tests); the lease always runs on the wall clock, as other processes do.
     """
     now = _now(now_ms)
     if _usable(account, now, skew_ms):
         return account
     path = pool_path or paths.pool_path()
-    source = _latest_row(path, account) or copy.deepcopy(account)
+    latest, index = _latest_row(path, account)
+    source = latest or copy.deepcopy(account)
     if source.get("enabled") is False:
         raise RefreshError("This account is disabled.")
     if _usable(source, now, skew_ms):
@@ -658,13 +815,29 @@ def ensure_fresh(account: dict[str, Any], *, pool_path: str | None = None, skew_
     token = source.get("refreshToken")
     if not isinstance(token, str):
         raise RefreshError("This account has no refresh token; sign in again.")
+    codex_login = _codex_login_hash(codex_home)
+    if codex_login is not None and hmac.compare_digest(codex_login, _sha256(token)):
+        _logger.info("Not refreshing %s: its login is also Codex's own sign-in, which Codex refreshes", _slot(index))
+        raise RefreshError(_MESSAGES["codex_login"], reason="codex_login")
     result = _refresh(token, auth_base, now_ms)
     if result.get("type") != "success":
         if result.get("reason") == "coordination_error":
+            if result.get("orphaned"):
+                # Nothing is written: the lock is local, and is left as it is (never stolen).
+                _logger.warning("Token refresh for %s is blocked for good: an interrupted refresh left its "
+                                "lease behind; sign in again", _slot(index))
+                raise RefreshError(_MESSAGES["lease_orphaned"], invalidated=True, reason="lease_orphaned")
             raise RefreshError(_MESSAGES["coordination_error"], reason="coordination_error")  # Says nothing about the login.
-        invalidated = is_invalidation(result.get("message"))
-        _persist_failure(path, source, invalidated, _now(now_ms))
-        raise RefreshError(_failure_message(result, invalidated), invalidated=invalidated)
+        failure = classify_failure(result)
+        written = _persist_failure(path, source, failure, _now(now_ms))
+        _log_failure(written.index if written.index is not None else index, result, failure, written.changed is not None)
+        if written.changed is not None:
+            # Another holder rotated the credential, or a new login replaced it: as _persist_success
+            # does, the saved credential is the account's now when it is usable.
+            if _usable(written.changed, _now(now_ms), skew_ms):
+                return written.changed
+            raise RefreshError("This login changed while it was being refreshed; try again.")
+        raise RefreshError(_failure_message(result, failure.permanent), invalidated=failure.permanent)
     return _persist_success(path, source, result, _now(now_ms), skew_ms)
 
 
