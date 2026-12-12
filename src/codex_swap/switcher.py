@@ -96,6 +96,22 @@ def _ask(prompt: str) -> str | None:
         return None
 
 
+# codex-multi-auth asks this after each sign-in (lib/cli.js promptAddAnotherAccount); worded here like
+# the other questions of the command line.
+ADD_ANOTHER = "Add another account? [y/N] "
+
+
+def add_another() -> bool:
+    """Whether to sign in one more account, asked after a sign-in that saved a login when stdin and
+    stdout are a terminal (never otherwise). Only y or yes is yes, and the end of input is no; Ctrl-C
+    is not caught, so it ends the command (exit 130)."""
+    try:
+        interactive = sys.stdin.isatty() and sys.stdout.isatty()
+    except (AttributeError, ValueError):
+        interactive = False
+    return interactive and (_ask(ADD_ANOTHER) or "").strip().lower() in ("y", "yes")
+
+
 def describe(row: Row) -> str:
     return f"Account-{row.slot} ({row.email})"
 
@@ -731,8 +747,9 @@ def switch_to(backend: LocalBackend, identifier: str, *, force: bool = False, as
 
 
 def add_account(backend: LocalBackend, identifier: str | None, *, slot: int | None = None,
-                alias: str | None = None, assume_yes: bool = False) -> None:
-    """Browser sign-in for a new account, or again for a saved one, then the slot and alias.
+                alias: str | None = None, assume_yes: bool = False) -> bool:
+    """Browser sign-in for a new account, or again for a saved one, then the slot and alias. Returns
+    whether the sign-in saved a login (False when it was cancelled).
 
     Claude Swap's add_account with Codex's browser sign-in: the target slot and the alias are checked
     before the browser opens, and the alias again inside the login's pool transaction (so a conflict
@@ -777,7 +794,7 @@ def add_account(backend: LocalBackend, identifier: str | None, *, slot: int | No
     result = backend.sign_in(target, check=check)
     if result.ref is None:
         print(result.message)
-        return
+        return False
     moved_from = None
     if slot is not None:
         moved_from = _place(backend, result.ref, slot, assume_yes)
@@ -790,7 +807,7 @@ def add_account(backend: LocalBackend, identifier: str | None, *, slot: int | No
     row = next((r for r in after.accounts if r.ref == result.ref), None)
     if row is None:
         print(result.message)
-        return
+        return True
     if moved_from is not None and moved_from != row.slot:
         print(dimmed(f"Moved from slot {moved_from} → {row.slot}"))
     tag = muted(workspace_tag(row.workspace))
@@ -798,6 +815,7 @@ def add_account(backend: LocalBackend, identifier: str | None, *, slot: int | No
         print(f"{accent('Added')} Account {row.slot}: {row.email} {tag}")
     else:
         print(f"{accent('Updated credentials')} for Account {row.slot} ({row.email} {tag}).")
+    return True
 
 
 def _place(backend: LocalBackend, written: Any, slot: int, assume_yes: bool) -> int | None:

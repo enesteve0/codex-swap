@@ -68,8 +68,9 @@ running routers apply it. Edits that only move rows leave the generation alone
 its own (`autoswitch` and `restore-auto`, see
 [The auto-switch engine](#the-auto-switch-engine)).
 
-Sign-in runs in the plain terminal after the dashboard exits, then the
-dashboard comes back with the result as a notification. A new entry gets the record identity the
+Sign-in runs in the plain terminal after the dashboard exits. Each sign-in that
+saved a login asks `Add another account?` there, as `coswap add` does, then the
+dashboard comes back with the last result as a notification. A new entry gets the record identity the
 router would derive; selection, pin, and generation are left unchanged. Display
 and script output contain only account labels, health, selection, quota
 projections and, in `list --json`, the server-side account and workspace ids;
@@ -571,9 +572,11 @@ pseudo-terminal against the real `coswap tui`.
 `switcher.select_best`, with the command's own messages. A target is pinned
 through the app's ordinary `switch` edit, with its notice.
 
-Add account exits the app with a `LoginRequest`; the CLI runs browser sign-in in
-the plain terminal and relaunches the dashboard (refused, like Claude Swap's
-add actions, while another action runs). The themes are Claude Swap's `dark`,
+Add account exits the app with a `LoginRequest` (refused, like Claude Swap's
+add actions, while another action runs). The CLI runs browser sign-in
+(`Backend.sign_in`) in the plain terminal, asks `switcher.add_another` after
+each sign-in that saved a login (yes signs in a new account), and relaunches
+the dashboard with the last result. The themes are Claude Swap's `dark`,
 `light` and `auto` (`Backend.theme` returns `ui.theme`; a saved `system`
 reads as auto), and Ctrl+T cycles them in that order. For the auto theme, the
 dashboard asks the terminal for its background (OSC 11, then DA1 as an ordered

@@ -77,7 +77,7 @@ class FixtureBackend:
     def change(self, action: Operation, target: AccountRef | None) -> None:
         self.actions.append((action, target))
 
-    def add(self, target: AccountRef | None) -> str:
+    def sign_in(self, target: AccountRef | None) -> object:
         raise AssertionError("the dashboard never runs sign-in itself")
 
     def theme(self) -> Theme:

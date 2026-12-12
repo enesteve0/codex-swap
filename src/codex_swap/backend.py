@@ -63,8 +63,9 @@ class Backend(Protocol):
     def change(self, action: Operation, target: AccountRef | None) -> None:
         """Apply one edit inside the pool transaction, re-matching `target` first."""
 
-    def add(self, target: AccountRef | None) -> str:
-        """Run interactive browser sign-in in the terminal and return a user-facing result."""
+    def sign_in(self, target: AccountRef | None) -> Any:
+        """Run interactive browser sign-in in the terminal. Returns auth.login.SignInResult: a user-facing
+        message and, unless the sign-in was cancelled, the entry written."""
 
     def theme(self) -> Theme:
         """The saved ``ui.theme`` ("auto" when none is saved; a saved "system" reads as "auto")."""
