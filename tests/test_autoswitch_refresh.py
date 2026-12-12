@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import threading
+from pathlib import Path
 from collections.abc import Callable
 from typing import Any
 
@@ -18,6 +19,7 @@ import pytest
 from autoswitch_fixtures import (CLAIM, FAR_MS, Harness, Reading, account, jwt, keyof, pinned_name, pool, pool_bytes,
                                  seed, state, stop_all_engines, write_pool)
 from codex_swap import data_paths, switcher, usage_store
+from codex_swap.pool import paths
 from codex_swap.auth import refresh
 from codex_swap.autoswitch import QuarantineEvent, TickOutcome
 from codex_swap.cli import main
@@ -235,6 +237,44 @@ def test_a_lease_an_interrupted_refresh_left_behind_is_quarantined_and_the_next_
     assert endpoint.count("refresh-b") == 0 and h.asked == ["b", "c"]
     assert stored("b")["lastError"] == "lease-orphaned"
     assert switcher.ERROR_NOTES["lease-orphaned"] == "a refresh was interrupted — sign in again with 'coswap add'"
+
+
+def test_a_login_that_is_also_codexs_own_is_quarantined_until_its_credential_changes(
+        endpoint: FakeTokenEndpoint, caplog: pytest.LogCaptureFixture) -> None:
+    """b's refresh token is also Codex's own login (codex-multi-auth can copy that login into the pool),
+    which only Codex refreshes. The engine says so (its own note, not "refresh-failed" or "network?"),
+    quarantines b like a dead token, and releases it once the credential changes: a new sign-in."""
+    caplog.set_level(logging.INFO, logger="codex-swap")
+    auth = Path(paths.codex_home()) / "auth.json"
+    auth.write_text(json.dumps({"auth_mode": "chatgpt", "tokens": {"access_token": "codex-own-access",
+                                                                   "refresh_token": "refresh-b"}}))
+    held = auth.read_bytes()
+    write_pool([account("a"), account("b", expiresAt=EXPIRED), account("c")])
+    h = Engine(endpoint, replies={"b": Reading(10, 10)})
+    seed(h.clock, {"a": (92, 10), "c": (40, 10)})
+    assert h.tick() is TickOutcome.SWITCHED and pinned_name() == "c"
+    quarantined = h.last("account-quarantined")
+    assert isinstance(quarantined, QuarantineEvent)
+    assert (quarantined.number, quarantined.email, quarantined.reason) == ("2", "b@example.test", "codex-login")
+    assert endpoint.count() == 0 and auth.read_bytes() == held, "never refreshed, auth.json only read"
+    assert "error" not in h.kinds(), "no 'could not freshen any candidate (network?)'"
+    assert stored("b")["lastError"] == "codex-login"
+    assert switcher.ERROR_NOTES["codex-login"] == ("this login is also Codex's own sign-in, which Codex refreshes "
+                                                   "itself; sign it in again with 'coswap add' to give the pool its "
+                                                   "own login")
+    messages = [r.getMessage() for r in caplog.records if r.name == "codex-swap"]
+    assert messages.count("Not refreshing account #2: its login is also Codex's own sign-in, which Codex refreshes") == 1
+    assert not [m for m in messages if m.startswith("Could not refresh")]
+    # A new sign-in gives b a login of its own: released, then refreshed and read on a later tick.
+    rows = pool()["accounts"]
+    rows[1]["refreshToken"] = "refresh-b-own"
+    write_pool(rows, pinnedAccountIndex=2)
+    endpoint.replies["refresh-b-own"] = Reply(body=token_body(new_token("b"), "refresh-b-own-2"))
+    h.clock.advance(31)
+    h.tick()
+    released = h.last("account-unquarantined")
+    assert released is not None and (released.number, released.reason) == ("2", "credentials-replaced")
+    assert endpoint.count("refresh-b-own") == 1 and pool()["accounts"][1]["refreshToken"] == "refresh-b-own-2"
 
 
 def test_an_account_quarantined_mid_tick_leaves_the_ticks_candidates(endpoint: FakeTokenEndpoint) -> None:

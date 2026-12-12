@@ -24,6 +24,7 @@ from codex_swap import model
 from codex_swap.pool import paths, store
 from codex_swap.proxy import start_proxy
 from test_proxy import FakeUpstream, call, turn
+from test_proxy import reply as fake_reply
 
 pytestmark = oracle.requires_oracle
 
@@ -72,11 +73,13 @@ def home(temp_home: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return temp_home
 
 
-def upstream_router(home: Path, forced: int | None, kinds: tuple[str, ...] = ("responses",)) -> list[dict]:
+def upstream_router(home: Path, forced: int | None, kinds: tuple[str, ...] = ("responses",),
+                    rejections: dict[str, dict] | None = None) -> list[dict]:
     """codex-multi-auth's router with `forcedAccountIndex`: each request's status, body and the
-    accounts it reached, after its saves have settled."""
+    accounts it reached, after its saves have settled. `rejections` maps an access token to the
+    {status, body} the fake upstream answers it with."""
     results = []
-    with oracle.session("router_session", home, forcedAccountIndex=forced) as router:
+    with oracle.session("router_session", home, forcedAccountIndex=forced, rejections=rejections or {}) as router:
         assert router.read()["event"] == "ready"
         for number, kind in enumerate(kinds):
             done = router.send(cmd="request", id=f"r{number}", kind=kind)
@@ -87,9 +90,13 @@ def upstream_router(home: Path, forced: int | None, kinds: tuple[str, ...] = ("r
     return results
 
 
-def our_router(home: Path, forced: dict | str | None, kinds: tuple[str, ...] = ("responses",)) -> list[dict]:
-    """Codex Swap's router with `session_account` (an identity, or a row's identity)."""
+def our_router(home: Path, forced: dict | str | None, kinds: tuple[str, ...] = ("responses",),
+               rejections: dict[str, dict] | None = None) -> list[dict]:
+    """Codex Swap's router with `session_account` (an identity, or a row's identity), and the same
+    `rejections` as upstream_router's."""
     fake = FakeUpstream()
+    for token, rejection in (rejections or {}).items():
+        fake.behaviors[token] = fake_reply(rejection["status"], rejection["body"])
     fake.start()
     identity = model.identity(forced) if isinstance(forced, dict) else forced
     handle = start_proxy(upstream_base=fake.base_url, pool_path=paths.pool_path(), codex_home=str(home / ".codex"),

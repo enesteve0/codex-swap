@@ -719,6 +719,26 @@ def test_without_codexs_login_on_that_token_the_refresh_goes_ahead(endpoint: Fak
     assert endpoint.count("rt-1") == 1
 
 
+def test_a_refusal_of_codexs_own_login_is_logged_once_per_credential(endpoint: FakeTokenEndpoint,
+                                                                     caplog: pytest.LogCaptureFixture) -> None:
+    """A router asks on every request that reaches the account, the engine on every retry: one line per
+    credential (per process), and another once the credential changes."""
+    caplog.set_level(logging.INFO, logger="codex-swap")
+    path = write_pool(row())
+    codex_login("rt-1")
+    for _ in range(3):
+        with pytest.raises(refresh.RefreshError):
+            refresh.ensure_fresh(row(), auth_base=endpoint.base, now_ms=NOW)
+    store.transaction(lambda pool: {**pool, "accounts": [row(refreshToken="rt-2")]}, path)
+    codex_login("rt-2")  # Codex refreshed its own login, and the pool took the new token too
+    for _ in range(2):
+        with pytest.raises(refresh.RefreshError):
+            refresh.ensure_fresh(row(refreshToken="rt-2"), auth_base=endpoint.base, now_ms=NOW)
+    assert [r.getMessage() for r in caplog.records if r.name == "codex-swap"] == [
+        "Not refreshing account #1: its login is also Codex's own sign-in, which Codex refreshes"] * 2
+    assert endpoint.count() == 0 and "rt-1" not in caplog.text and "rt-2" not in caplog.text
+
+
 def test_a_usable_credential_shared_with_codex_is_used_without_any_refresh(endpoint: FakeTokenEndpoint) -> None:
     write_pool(row(expiresAt=FAR))
     codex_login("rt-1")

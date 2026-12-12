@@ -301,6 +301,26 @@ def test_a_pin_that_needs_sign_in_names_the_account_and_the_remedy() -> None:
             "Account 1 needs sign-in — run coswap add 1")
 
 
+def test_a_login_a_401_invalidated_in_automatic_mode_says_what_the_next_request_does() -> None:
+    skips = {1: policy.AUTH_INVALIDATION_MARKER}
+    assert policy.signed_out(1, saved(), skips, moves_on=True) == {"error": {
+        "message": "Account 2 (a@example.test) needs sign-in — run coswap add 2. Your next request uses another account.",
+        "code": "codex_account_needs_sign_in", "accountIndex": 1, "reason": policy.AUTH_INVALIDATION_MARKER,
+        "account_skip_reasons": {"1": policy.AUTH_INVALIDATION_MARKER}}}
+    assert policy.signed_out(1, saved(email=None), skips, moves_on=False)["error"]["message"] == (
+        "Account 2 needs sign-in — run coswap add 2")
+
+
+def test_a_pin_that_is_also_codexs_own_login_names_the_remedy() -> None:
+    body = policy.codex_own_login(0, saved(email="evil\x1b[2J@example.test"), {0: policy.CODEX_LOGIN}, forced=True)
+    assert body == {"error": {
+        "message": "Account 1 (evil [2J@example.test) is also Codex's own sign-in, which Codex refreshes itself; sign it "
+                   "in again with coswap add 1 to give the pool its own login.",
+        "code": "codex_pinned_account_unavailable", "pinnedAccountIndex": 0, "reason": policy.CODEX_LOGIN,
+        "pin_source": "forced", "reset_at": None, "retry_after_ms": None,
+        "account_skip_reasons": {"0": policy.CODEX_LOGIN}}}
+
+
 def test_error_bodies_say_what_to_do() -> None:
     pinned = policy.pinned_unavailable(1, {1: "rate-limited"}, NOW + 90_000, NOW)["error"]
     assert pinned["message"] == ("Pinned account 2 is currently unavailable (rate-limited); the cached rate limit will be "

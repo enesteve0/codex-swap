@@ -74,6 +74,8 @@ ERROR_NOTES = {
     # A live auto-switch loop's refresh of an expired account before reading its usage failed.
     "invalid_grant": "the refresh token was refused — sign in again with 'coswap add'",
     "lease-orphaned": "a refresh was interrupted — sign in again with 'coswap add'",
+    "codex-login": ("this login is also Codex's own sign-in, which Codex refreshes itself; sign it in again "
+                    "with 'coswap add' to give the pool its own login"),
     "lease-busy": "another process was refreshing this login; retried after a backoff",
     "refresh-failed": "the token refresh failed; retried after a backoff",
 }

@@ -573,6 +573,8 @@ def _reset_for_tests() -> None:
     with _flights_lock:
         _flights.clear()
         _rotated.clear()
+    with _codex_logins_lock:
+        _codex_logins_noted.clear()
     with _native_lock:
         _native_seen.clear()
 
@@ -777,6 +779,20 @@ def _slot(index: int | None) -> str:
     return f"account #{index + 1}" if index is not None else "an account"
 
 
+_codex_logins_noted: set[str] = set()  # refresh-token hashes already logged as Codex's own, in this process
+_codex_logins_lock = threading.Lock()
+
+
+def _note_codex_login(token_hash: str, index: int | None) -> None:
+    """Log a refused refresh of Codex's own login once per credential (per process), not per retry:
+    a router asks on every request that reaches the account, and the engine on every retry."""
+    with _codex_logins_lock:
+        if token_hash in _codex_logins_noted:
+            return
+        _codex_logins_noted.add(token_hash)
+    _logger.info("Not refreshing %s: its login is also Codex's own sign-in, which Codex refreshes", _slot(index))
+
+
 def _log_failure(index: int | None, result: TokenResult, failure: Failure, changed: bool) -> None:
     """The failure's status and OAuth code by slot. Never the body: a code only from the allow-list."""
     detail = (f"HTTP {result.get('statusCode')}, {failure.code or 'no recognized code'}"
@@ -817,7 +833,7 @@ def ensure_fresh(account: dict[str, Any], *, pool_path: str | None = None, skew_
         raise RefreshError("This account has no refresh token; sign in again.")
     codex_login = _codex_login_hash(codex_home)
     if codex_login is not None and hmac.compare_digest(codex_login, _sha256(token)):
-        _logger.info("Not refreshing %s: its login is also Codex's own sign-in, which Codex refreshes", _slot(index))
+        _note_codex_login(codex_login, index)
         raise RefreshError(_MESSAGES["codex_login"], reason="codex_login")
     result = _refresh(token, auth_base, now_ms)
     if result.get("type") != "success":

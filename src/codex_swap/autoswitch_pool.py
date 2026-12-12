@@ -62,6 +62,7 @@ _REFRESH_OUTCOMES = {
     "skip-live-session": FetchOutcome(skipped="live-session"),
     "invalid_grant": FetchOutcome(error="invalid_grant"),
     "lease-orphaned": FetchOutcome(error="lease-orphaned"),
+    "codex-login": FetchOutcome(error="codex-login"),
     "lease-busy": FetchOutcome(error="lease-busy"),
     "transient": FetchOutcome(error="refresh-failed"),
 }
@@ -243,9 +244,10 @@ class PoolSource:
 
         Returns "ok", "invalid_grant" (a dead refresh token: quarantine), "lease-orphaned" (an
         interrupted refresh left its lease behind, so the token is never refreshed again: quarantine
-        too), "lease-busy" (another process holds this login's refresh lease), "transient" (any other
-        failure: try the next target, retry next tick) or "skip-live-session" (a `coswap run` session
-        holds it).
+        too), "codex-login" (the refresh token is also Codex's own login, which Codex refreshes:
+        quarantine until the credential changes), "lease-busy" (another process holds this login's
+        refresh lease), "transient" (any other failure: try the next target, retry next tick) or
+        "skip-live-session" (a `coswap run` session holds it).
         """
         account = self._account(account_key)
         if account is None:
@@ -259,6 +261,8 @@ class PoolSource:
         except refresh.RefreshError as error:
             if error.reason == "lease_orphaned":
                 return "lease-orphaned"
+            if error.reason == "codex_login":
+                return "codex-login"
             if error.invalidated:
                 return "invalid_grant"
             return "lease-busy" if error.reason == "coordination_error" else "transient"

@@ -197,7 +197,8 @@ file order:
 current refresh token is known dead, decided inside the transaction on the row
 as it is then: `authInvalidatedAt` (a refused refresh, or the router's
 invalidation), or an auto-switch quarantine entry whose fingerprint (the
-SHA-256 of the refresh token) is that row's current token. A quarantine read
+SHA-256 of the refresh token) is that row's current token. A quarantine for
+being Codex's own login does not count: that token still works. A quarantine read
 before the transaction can therefore never condemn a token that a refresh
 rotated meanwhile. After the transaction, the written accounts' quarantine
 entries are released (under the state lock, never inside the pool's) and their
@@ -379,10 +380,10 @@ for a pin (`policy.pin_skip_reason`: its short network-error cooldown still
 lets a pin through, so a network blip does not move the pin). In automatic
 mode the router handles its own markers. Before a live switch, a target whose token expires
 within ten minutes is refreshed through `auth.refresh.ensure_fresh` (the
-shared lease); only a dead refresh token quarantines it (refused for good, or
-locked for good by an interrupted refresh's lease; see
-[Token refresh](#token-refresh)), and the quarantine is released when a new
-sign-in changes the token. A dry run never refreshes, because a refresh writes
+shared lease); only a refresh token that cannot be refreshed here quarantines
+it (refused for good, locked for good by an interrupted refresh's lease, or
+also Codex's own login; see [Token refresh](#token-refresh)), and the
+quarantine is released when a new sign-in changes the token. A dry run never refreshes, because a refresh writes
 the pool.
 
 **Expired candidates are refreshed before they are read.** Neither router
@@ -402,9 +403,10 @@ a time:
 - It freshens the account through `ensure_fresh` under the shared lease, and
   puts the new credential in the tick's snapshot, so the read uses it.
 - It settles the claim. After a refresh the claim is released for the read.
-  A dead refresh token is recorded as a failed read (`invalid_grant`, or
-  `lease-orphaned` for a lease an interrupted refresh left behind), and the
-  engine quarantines the account with its event, as at a switch. A held lease
+  A refresh token that cannot be refreshed here is recorded as a failed read
+  (`invalid_grant`; `lease-orphaned` for a lease an interrupted refresh left
+  behind; `codex-login` for Codex's own login), and the engine quarantines the
+  account with its event, as at a switch. A held lease
   or any other failure is recorded as a failed read (`lease-busy`,
   `refresh-failed`):
   the account stays `token-expired` this tick, and the usage store's backoff
@@ -609,14 +611,16 @@ screen, for `TERM=dumb` or `linux`, and without a terminal; those cases use dark
    426 so Codex uses HTTP streaming, and responses stream through without
    buffering.
 5. Only before any response byte reaches Codex, and only in automatic mode, a
-   request moves to the next eligible account after a usage-limit 429, a 401,
-   a transport error, or a failed token refresh. Rate-limit markers, cooldowns,
-   invalidation, and the cursor are written as codex-multi-auth writes them.
-   Capacity 429s and server errors (also an overload reported inside a started
-   stream) pass through for Codex's own retries and cost the account nothing.
-   No usable account is reported as a 429, and a pin whose login needs sign-in
-   as a 400; a pool account's problem is never a 401 (see
-   [What Codex is told](#what-codex-is-told)).
+   request moves to the next eligible account after a usage-limit 429, a 401
+   that does not invalidate the login, a transport error, or a failed token
+   refresh. A 401 that invalidates the login ends the request instead, as in
+   codex-multi-auth. Rate-limit markers, cooldowns, invalidation, and the
+   cursor are written as codex-multi-auth writes them. Capacity 429s and
+   server errors (also an overload reported inside a started stream) pass
+   through for Codex's own retries and cost the account nothing. No usable
+   account is reported as a 429; a request a revoked login ended, and a pin
+   that needs sign-in or is also Codex's own login, as a 400. A pool
+   account's problem is never a 401 (see [What Codex is told](#what-codex-is-told)).
 6. Token refresh takes codex-multi-auth's cross-process refresh lease, so the
    two routers never spend the same single-use refresh token. The router never
    copies Codex's own login into the pool, never refreshes a saved login that
@@ -633,18 +637,39 @@ route is the serving account's, and the router never forwards it:
 - The account is marked as codex-multi-auth marks it: a token invalidation
   sets `authInvalidatedAt` with its code and the five-minute cooldown; any
   other 401 the 30-second auth cooldown.
-- In automatic mode a Responses request moves on to the next eligible
-  account, at most four per request (codex-multi-auth answers 401 there and
-  stops, to avoid presenting each account's token in turn; the four-attempt
-  bound limits that). A route that goes to its account once answers the
-  pool's 429, and so does a pool where every account failed.
-- A pin whose login needs sign-in, whether marked by this request, marked
-  before, or refused at its refresh (`RefreshError.invalidated`), gets a 400:
-  `Account N (<email>) needs sign-in — run coswap add N`, with the
-  pinned-unavailable body's fields (`reason` is the needs-sign-in marker,
-  `pin_source` manual or forced). Codex shows a 400's message and does not
-  retry it. Every other unavailable pin keeps its 429
-  (`server._unavailable`, `policy.needs_sign_in`).
+- A 401 that invalidates the login ends the request on every route, pinned
+  or automatic. This matches codex-multi-auth on no rotation, and differs
+  only in the status code. Presenting another account's token right after a
+  revocation is how a cascade of invalidations starts, so no other account is
+  tried for that request. The answer is a 400, which Codex shows and does not
+  retry, where codex-multi-auth answers 401:
+  - in automatic mode, `Account N (<email>) needs sign-in — run coswap add N.
+    Your next request uses another account.` (code
+    `codex_account_needs_sign_in`), the last sentence only when the mark was
+    saved and another account is eligible;
+  - for a pin, `Account N (<email>) needs sign-in — run coswap add N`, with the
+    pinned-unavailable body's fields (`reason` is the needs-sign-in marker,
+    `pin_source` manual or forced).
+
+  N is the account's slot in a read of the pool made after the mark
+  (`server._signed_out`). The next request skips the account through
+  `authInvalidatedAt`, as every selection does.
+- Any other 401 moves an automatic-mode Responses request on to the next
+  eligible account, at most four per request. A route that goes to its
+  account once answers the pool's 429, and so does a pool where every account
+  failed.
+- A pin that cannot be refreshed gets a 400 too (`server._unavailable`):
+  - the needs-sign-in one when its login was marked before or refused at its
+    refresh (`RefreshError.invalidated`);
+  - `Account N (<email>) is also Codex's own sign-in, which Codex refreshes
+    itself; sign it in again with coswap add N to give the pool its own
+    login.` when its refresh token is Codex's own login
+    (`policy.codex_own_login`).
+
+  In automatic mode both move the request on to the next account, as since
+  Phase 2 (codex-multi-auth also stops after its refresh endpoint revokes a
+  login). A pool with no account left answers its 429, listing
+  `codex-own-login` for the latter. Every other unavailable pin keeps its 429.
 
 The router's only 401 is its own, to a caller that presents neither its key
 nor a token it knows.
@@ -677,7 +702,11 @@ token that no longer works (codex-rs `login/src/auth/manager.rs`):
   (`CODEX_HOME`, else `~/.codex`; the router passes its own Codex home), which
   is read and never written. A match is refused (`RefreshError.reason`
   `codex_login`: "this login is also Codex's own sign-in; Codex refreshes it,
-  so Codex Swap won't"), and nothing is written.
+  so Codex Swap won't"), nothing is written, and the refusal is logged once
+  per credential (per process). The router answers a pin with its own 400
+  (see [What Codex is told](#what-codex-is-told)) and skips the account in
+  automatic mode. The live engine quarantines the login until its credential
+  changes (`codex-login`, with its own usage note).
 - **Orphaned lease.** The lease is waited out as codex-multi-auth waits it, and
   never stolen. When the wait ends on a lock past its `expiresAt` whose owner
   pid is gone (`sessions.pid_alive`), the refresh fails as `lease_orphaned`

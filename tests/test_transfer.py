@@ -99,11 +99,11 @@ def fingerprint(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-def quarantine(account: dict, token: str) -> None:
+def quarantine(account: dict, token: str, reason: str = "invalid_grant") -> None:
     path = data_paths.autoswitch_state_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"schemaVersion": 1, "quarantine": {model.identity(account): {
-        "email": account["email"], "reason": "invalid_grant", "at": "2026-11-30T00:00:00Z",
+        "email": account["email"], "reason": reason, "at": "2026-11-30T00:00:00Z",
         "refreshTokenFingerprint": fingerprint(token)}}}))
 
 
@@ -570,6 +570,19 @@ def test_a_quarantined_login_is_replaced_and_its_quarantine_released(capsys, tmp
     code, _, err = cli(capsys, "import", str(file))
     assert code == 0 and lines_of(err)[0] == "Replaced user1@example.test (slot 2 was quarantined: refresh token dead)"
     assert autoswitch.quarantined_logins() == {}
+
+
+def test_a_login_quarantined_for_being_codexs_own_is_no_dead_token(capsys, tmp_path: Path) -> None:
+    """The engine quarantines a login that is also Codex's own sign-in, which still works: a plain
+    import skips it, as any healthy login, and only --force replaces it."""
+    local = [login(0), login(1)]
+    write_pool(local)
+    quarantine(local[1], local[1]["refreshToken"], reason="codex-login")
+    before = pool_bytes()
+    file = write_file(tmp_path / "b.json", envelope({**login(1), "refreshToken": "imported-refresh-1"}))
+    assert lines_of(cli(capsys, "import", str(file))[2])[0] == "Skipped user1@example.test (already exists, use --force)"
+    assert pool_bytes() == before and autoswitch.quarantined_logins() != {}
+    assert autoswitch.quarantined_logins(dead_only=True) == {}
 
 
 def test_a_verdict_on_an_earlier_token_never_condemns_the_current_one(capsys, tmp_path: Path) -> None:
