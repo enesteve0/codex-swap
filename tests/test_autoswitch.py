@@ -482,6 +482,31 @@ def test_a_target_near_expiry_is_refreshed_through_the_shared_lease_before_it_is
         endpoint.close()
 
 
+def test_a_switch_target_that_is_also_codexs_own_login_is_quarantined_never_a_network_error() -> None:
+    """The switch-time freshen of the only candidate meets Codex's own login: a quarantine with its
+    reason, then no viable target. Never "could not freshen any candidate (network?)"."""
+    from pathlib import Path
+
+    from codex_swap.pool import paths
+    endpoint = FakeTokenEndpoint()
+    try:
+        clock = Clock()
+        soon = int(clock() * 1000) + 5 * 60_000  # inside FRESHEN_BUFFER_MS, not expired: read, then freshened
+        (Path(paths.codex_home()) / "auth.json").write_text(json.dumps({"tokens": {"refresh_token": "refresh-b"}}))
+        write_pool([account("a"), account("b", expiresAt=soon)])
+        live = Harness(clock=clock, freshen=functools.partial(refresh.ensure_fresh, auth_base=endpoint.base))
+        seed(clock, {"a": (92, 10), "b": (10, 10)})
+        before = pool_bytes()
+        assert live.tick() is TickOutcome.BLOCKED
+        assert live.kinds()[-2:] == ["account-quarantined", "no-switch"] and "error" not in live.kinds()
+        quarantined = live.last("account-quarantined")
+        assert isinstance(quarantined, QuarantineEvent) and (quarantined.number, quarantined.reason) == ("2", "codex-login")
+        assert live.last("no-switch").reason == "no-viable-target"
+        assert endpoint.count() == 0 and pool_bytes() == before
+    finally:
+        endpoint.close()
+
+
 # Two engines
 
 

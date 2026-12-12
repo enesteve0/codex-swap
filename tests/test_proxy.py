@@ -445,6 +445,31 @@ def test_an_invalidated_token_ends_the_request_and_the_next_request_skips_the_lo
     assert read_pool(pool_path)["activeIndexByFamily"]["gpt-5.2"] == 1, "b served out of turn: the cursor follows"
 
 
+def test_an_invalidated_login_whose_mark_was_not_saved_promises_nothing(proxy, upstream, pool_path, two, monkeypatch):
+    """A busy pool can keep the mark from landing (the router's edits are best effort): the next request
+    may meet the same login again, so the answer does not promise another account."""
+    from codex_swap.proxy import server
+    monkeypatch.setattr(server.Router, "_edit_now", lambda self, target, edit: None)
+    upstream.behaviors[A] = INVALIDATED_401
+    rejected = turn(proxy, "turn")
+    assert (rejected.status, rejected.json()["error"]["message"]) == (
+        400, "Account 1 (fixture-a@example.test) needs sign-in — run coswap add 1")
+    assert upstream.tokens == [A] and "authInvalidatedAt" not in read_pool(pool_path)["accounts"][0]
+
+
+def test_a_login_invalidated_mid_request_that_left_the_pool_still_ends_the_request(proxy, upstream, pool_path):
+    """Removed while its attempt was in flight: there is no slot to name, and still no other account's
+    token in that request. The pool's 429 answers it."""
+    rows = three(pool_path)
+    arrived, release = hold(upstream, A, INVALIDATED_401)
+    rejected = during(lambda: turn(proxy, "turn"), arrived, release,
+                      lambda: store.transaction(lambda pool: model.mutate(pool, "remove", model.ref(rows[0]), now_ms()),
+                                                pool_path))
+    error = rejected.json()["error"]
+    assert (rejected.status, error["code"], error["reason"]) == (429, "codex_runtime_rotation_pool_exhausted", "auth-failure")
+    assert upstream.tokens == [A] and names(read_pool(pool_path)) == "bc"
+
+
 def test_an_invalidated_login_with_no_other_account_promises_none(proxy, upstream, pool_path):
     write_pool(pool_path, [account("a"), account("b", enabled=False)])
     upstream.behaviors[A] = INVALIDATED_401
