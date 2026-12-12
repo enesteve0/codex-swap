@@ -227,7 +227,8 @@ urllib's default User-Agent), and the dashboard in Windows Terminal.
    - Rotate on a confirmed quota 429, and on transport errors, only before
      headers.
    - On a capacity 429, back off.
-   - On a token-invalidation 401, mark the account and surface the error.
+   - On a token-invalidation 401, mark the account and surface the error
+     (since 2026-12-12 never as a 401: see "Dead logins").
    - Once the response has started (`prepare()` called), never replay.
    - Pinned mode never rotates.
 6. **Tokens.**
@@ -259,9 +260,9 @@ retry-after and quota detection, the refresh lease in both directions (one token
 no lock stealing), pending-auth journals and native-login sync.
 
 Deliberate differences, following PRODUCT.md:
-- Rotation only before any response byte, on a confirmed quota 429, a 401 without an
-  invalidation phrase, a transport error, or a refresh failure; capacity 429s and 5xx pass
-  through for Codex's own retries. Pinned mode never rotates.
+- Rotation only before any response byte, on a confirmed quota 429, a 401, a transport error,
+  or a refresh failure; capacity 429s and 5xx pass through for Codex's own retries. Pinned mode
+  never rotates. A pool login's 401 never reaches Codex (see "Dead logins" below).
 - No usable account and an unreadable pool answer 429 (upstream 503; Codex retries 503 about
   30 times).
 - `/models` returns the selected account's catalog without merging accounts; voice calls are
@@ -517,10 +518,11 @@ Deliberate differences from Claude Swap:
 - Only the accounts a tick is about to fetch are refreshed. An expired
   candidate outside that set, or one whose claim or refresh failed, reads as
   `token-expired` for the tick. Claude Swap would serve its stored reading.
-- A failed refresh is recorded as `invalid_grant`, `lease-busy` (Claude Swap's
-  `consume-busy`) or `refresh-failed`. An invalidated login is quarantined by
-  the engine and marked in the pool by the shared protocol, not by the usage
-  store's dead-token strikes.
+- A failed refresh is recorded as `invalid_grant`, `lease-orphaned` (see
+  "Dead logins" below), `lease-busy` (Claude Swap's `consume-busy`) or
+  `refresh-failed`. An invalidated login is quarantined by the engine and
+  marked in the pool by the shared protocol, not by the usage store's
+  dead-token strikes.
 - Refreshes run one after another before the pass's requests. Claude Swap's
   run inside its parallel fetches.
 
@@ -1212,6 +1214,98 @@ instance), and `Menu.add(None)`, `clear`, the `menu` setter (an update that
 appends), `Timer` (including its interval setter, a no-op while running),
 `alert`'s return values, the callback registry and the two events behave as
 `tests/rumps_fake.py` models them.
+
+### Dead logins (2026-12-12): the refresh and router layers
+
+A pool login that can no longer refresh is now recognized the way the
+official Codex CLI recognizes its own, and never reaches Codex as a 401.
+Deliberate differences from codex-multi-auth 2.26.2, each checked against
+the oracle in `compat/`:
+
+- **Refresh classification.** codex-multi-auth decides whether a refused
+  refresh invalidated the login by its phrases alone
+  (`isTokenInvalidationError` on the body), and whether to retry by status.
+  Codex Swap follows codex-rs (`login/src/auth/manager.rs`): the codes
+  `refresh_token_expired`, `refresh_token_reused` and
+  `refresh_token_invalidated` are permanent at any status (read from the
+  `error` string, `error.code` or a top-level `code`, in any case), and so
+  are any 401 and `invalid_grant` on a 400. A 403 is permanent only with one
+  of those codes (`invalid_grant` included), since a bare 403 can be an edge
+  proxy's challenge. 429 and 5xx are transient, even when the body holds a
+  phrase. Anything else keeps the phrases. A permanent failure is marked with
+  upstream's field names and the code that said so (`authInvalidationErrorCode`
+  is one of those codes, else `token_invalidated`): upstream's loader keeps any
+  code, and its selection gate reads only `authInvalidatedAt`.
+  `tests/test_refresh_oracle.py` shows a `refresh_token_reused` row skipped as
+  invalidated, as a `token_invalidated` row is, and pins both sides' writes
+  where they differ: a 400 `invalid_grant`, a 401 `refresh_token_reused`, a
+  400 `refresh_token_expired` and a 403 `invalid_grant`, which upstream only
+  cools down for 30 s, and a 429 or 5xx with a phrase, which upstream marks.
+  Only those codes reach the pool or the log line (slot, status and code);
+  the body never does.
+- **The re-read before marking.** Upstream compares the credential in its
+  in-memory manager (`credentialChangedWhileRefreshing`). When another holder
+  rotated it, or a new login replaced it, during the refresh, upstream marks
+  nothing and returns the newer credential if it is usable. The port re-read
+  the row inside the pool transaction and wrote nothing, but still raised
+  "invalidated". The router then skipped, and the engine quarantined, a login
+  another holder had just rotated. Now a refusal marks the row only while it
+  still holds the refused refresh token (and the access token and expiry
+  sent with it). Otherwise it hands back the saved credential when usable,
+  else a retryable error, as a successful refresh does.
+- **The non-401 answer.** Upstream answers a token invalidation, from the
+  backend or from the refresh endpoint, with a 401, and does not rotate. That
+  stops cascade invalidation (presenting each account's token in turn from
+  one IP), and lets the client prompt for a new login. On other routes it
+  marks and rotates as for Responses, except transcription, whose 401 it
+  forwards. Codex, though, answers any 401 by re-reading and refreshing its
+  own `auth.json` login and retrying, up to about six times a turn, which
+  spends the user's own login over a pool account's problem. Codex Swap marks
+  the account as upstream does. An automatic-mode Responses request then
+  moves to the next eligible account, at most four per request (the bound on
+  the cascade). A route that goes to its account once answers the pool's 429.
+  A pin whose login needs sign-in (marked now or before, or refused at its
+  refresh) gets a 400 with `Account N (<email>) needs sign-in — run coswap
+  add N`, which Codex shows and does not retry. Any other unavailable pin
+  keeps its 429. A session's forced pin answers the same 400 where upstream
+  answers 503. Upstream's 401 body (`buildTokenInvalidationBody`) is no longer
+  ported.
+- **The orphaned-lease message.** Upstream waits on a lock it may never
+  steal, then reports `coordination_error`. For a lock whose owner died
+  mid-refresh it does so forever: that lock blocks the token until the next
+  login. Codex Swap waits the same and never steals. When the wait ends on a
+  lock past its `expiresAt` whose owner pid is gone (`sessions.pid_alive`), it
+  reports `lease_orphaned`, "a refresh was interrupted — sign in again", and
+  writes nothing to the pool. A live owner (even one reusing the pid), an
+  unreadable payload or a pid out of range is still "busy". The live engine
+  quarantines that login (`lease-orphaned` in the usage store, with its
+  note), and the router treats it as needing sign-in. The oracle test shows
+  upstream reporting "blocked" on the same lock, and both sides leaving it.
+- **The shared-token refusal.** Upstream's native-login sync copies Codex's
+  own login into its matching pool row, after which Codex and the pool hold
+  one single-use refresh token, and whichever refreshes first leaves the
+  other with a spent one. Codex Swap never refreshes a row whose refresh
+  token is Codex's own: it reads `auth.json` (`CODEX_HOME`, else `~/.codex`;
+  the router passes its own Codex home), never writes it, and compares
+  SHA-256 digests. A match is refused before any lease or request, with
+  reason `codex_login` and "this login is also Codex's own sign-in; Codex
+  refreshes it, so Codex Swap won't", and nothing is written. A Codex login
+  kept in the keyring has no `auth.json` to compare.
+
+Verified: the classification table, a 403 with and without a code, the
+marks and cooldowns each answer writes, the log line, the re-read (a rotated
+token is never marked and its credential is used; one still saved is
+marked), the shared-token refusal with a fixture `CODEX_HOME` (and a Codex
+home passed in), the orphaned lease (a dead owner past its lease, a live one,
+and the uncertain locks, each left in place), the engine's quarantine of an
+orphaned lease, and the router never answering a pool problem with a 401 on
+any route, pinned or automatic, including when every account fails. The
+oracle shows upstream keeping and skipping a `refresh_token_reused` mark.
+Tests also lock in that a capacity 429 and an in-stream
+`server_is_overloaded` event cost the account nothing and switch nothing.
+Not verified: the token endpoint's real answers beyond the reused body quoted
+above, and Codex's own reaction to the 400, which follows the codex-rs
+reading above rather than a live turn.
 
 ### Not applicable to Codex
 
