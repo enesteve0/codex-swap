@@ -240,12 +240,17 @@ class Router:
                                                                codex_home=self.codex_home))
             except refresh.RefreshError as error:
                 # ensure_fresh already saved what upstream saves for a failed refresh, and deliberately
-                # nothing for a lease or for Codex's own login. The request goes on to the next account,
-                # after a refused refresh too (upstream stops there; docs/PYTHON-PORT.md, "Dead logins");
-                # a pin ends in _unavailable.
+                # nothing for a lease or for Codex's own login. A refresh the token endpoint refused for
+                # good ends the request, as a 401 that invalidates the login does (and as upstream's
+                # does): presenting the next account's token right after a revocation is how a cascade
+                # starts. An interrupted refresh's lease or Codex's own login revoked nothing, so those
+                # go on to the next account; a pin ends in _unavailable.
                 reason = (policy.AUTH_INVALIDATION_MARKER if error.invalidated
                           else policy.CODEX_LOGIN if error.reason == "codex_login" else "auth-failure")
                 skips.update(dict.fromkeys(attempt, reason))
+                if error.invalidated and error.reason is None:
+                    signed_out = attempt[0]
+                    continue
                 failure = "auth-failure"
                 continue
             # A refresh can rotate a legacy row's token, which changes its derived identity.

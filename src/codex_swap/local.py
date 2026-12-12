@@ -194,7 +194,10 @@ class LocalBackend:
             # The last failure, for "usage unavailable · …" or the usage endpoint's refusal of the
             # login, unless another sentinel says why instead, as `coswap list` words it
             # (switcher.usage_lines). A refusal's sentinel is the refusal itself.
-            kind = failure_kind(entry.last_error) if entry.sentinel in (None, entry.auth_failure) else None
+            # An expired token the engine could not refresh for good shows that failure, as `list` does.
+            from .switcher import stuck_refresh
+            kind = (failure_kind(entry.last_error) if entry.sentinel in (None, entry.auth_failure)
+                    or stuck_refresh(entry) is not None else None)
             if quota is not None and kind is not None:
                 quota = dataclasses.replace(quota, last_error=kind, error_code=entry.error_code)
             if quota is not None:

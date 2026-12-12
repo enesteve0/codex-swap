@@ -110,11 +110,29 @@ def auth_note(kind: str, code: str | None, slot: int) -> str:
     return f"{note} ({code})" if code else note
 
 
+# The auto-switch engine's refresh failures that leave an expired token expired until a new sign-in:
+# their note says why, where the expired token's "retries automatically" would mislead.
+STUCK_REFRESH_KINDS = frozenset({"invalid_grant", "lease-orphaned", "codex-login"})
+
+
+def stuck_refresh(entry: Any) -> str | None:
+    """The engine's refresh failure that keeps this account's expired token expired, if that is why it
+    allows no request; else None. ``entry`` is a usage_store.UsageEntry."""
+    if entry.sentinel == "token-expired" and entry.last_error in STUCK_REFRESH_KINDS:
+        return entry.last_error
+    return None
+
+
 def account_note(entry: Any, slot: int) -> str | None:
     """Why an account shows no usage of its own: a sentinel's note (a credential that allows no
     request, or a refusal that stops them), or a standing refusal of the login that is still being
-    retried; None when its readings speak for themselves. ``entry`` is a usage_store.UsageEntry."""
+    retried; None when its readings speak for themselves. An expired token the engine could not
+    refresh for good (STUCK_REFRESH_KINDS) shows that failure's note instead of the expired token's.
+    ``entry`` is a usage_store.UsageEntry."""
     refusal = entry.auth_failure
+    stuck = stuck_refresh(entry)
+    if stuck is not None:
+        return ERROR_NOTES[stuck]
     if entry.sentinel is not None and entry.sentinel != refusal:
         return SENTINEL_NOTES.get(entry.sentinel, entry.sentinel).format(slot=slot)
     return auth_note(refusal, entry.error_code, slot) if refusal is not None else None

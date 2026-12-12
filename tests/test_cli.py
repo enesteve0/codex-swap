@@ -494,6 +494,29 @@ class Refusing(Fetches):
         return found
 
 
+@pytest.mark.parametrize("kind, note", [
+    ("codex-login", "this login is also Codex's own sign-in"),
+    ("lease-orphaned", "a refresh was interrupted — sign in again"),
+    ("invalid_grant", "the refresh token was refused — sign in again"),
+])
+def test_an_expired_token_the_engine_could_not_refresh_names_why_in_list_and_on_the_dashboard(
+        capsys, kind: str, note: str) -> None:
+    """The engine quarantined the login (its refresh failed for good), so its expired token stays
+    expired: `list` and the dashboard name that failure, never "token expired … retries automatically".
+    A transient refresh failure keeps the expired token's note."""
+    import threading
+    stuck, waiting = entry(0, expiresAt=1), entry(1, expiresAt=1)
+    write_pool([stuck, waiting])
+    seed_usage(stuck, 20, 10, error=kind, backoff=3600)
+    seed_usage(waiting, 20, 10, error="lease-busy", backoff=3600)
+    out = cli(capsys, "list")[1]
+    assert note in out
+    assert out.count("token expired — refreshed when a router next uses it") == 1, "only the transient one"
+    shown = LocalBackend().usage(threading.Event(), store_only=True)
+    assert shown[key(ref(stuck))].last_error == kind
+    assert shown[key(ref(waiting))].last_error is None
+
+
 def test_list_and_status_show_a_refused_login_with_its_fix_and_code(capsys, monkeypatch) -> None:
     fetches = Refusing()
     monkeypatch.setattr(usage_store, "fetch_outcomes", fetches)

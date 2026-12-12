@@ -1314,10 +1314,14 @@ the oracle in `compat/`:
   - A pin whose login needs sign-in, marked before or refused at its refresh,
     gets the same 400. Any other unavailable pin keeps its 429. A session's
     forced pin answers the same 400 where upstream answers 503.
-  - One difference remains, deliberately left as it was since Phase 2:
-    upstream also ends the request when its refresh endpoint revokes the
-    login, while Codex Swap moves an automatic-mode request on to the next
-    account after any failed refresh.
+  - A refresh the token endpoint refuses for good (the classification above)
+    ends an automatic-mode request the same way, as upstream's does: no other
+    account's token is presented right after a revocation. A failed refresh
+    that revoked nothing still moves the request on to the next account: a
+    transient failure, an interrupted refresh's lease, or Codex's own login.
+    `tests/test_proxy.py`
+    `test_a_refresh_refused_for_good_ends_an_automatic_request_without_another_account`
+    covers it.
   - Upstream's 401 body (`buildTokenInvalidationBody`) is no longer ported.
 - **The orphaned-lease message.** Upstream waits on a lock it may never
   steal, then reports `coordination_error`. For a lock whose owner died

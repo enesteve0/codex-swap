@@ -718,6 +718,10 @@ route is the serving account's, and the router never forwards it:
   N is the account's slot in a read of the pool made after the mark
   (`server._signed_out`). The next request skips the account through
   `authInvalidatedAt`, as every selection does.
+- A refresh the token endpoint refused for good (`RefreshError.invalidated`
+  with no `reason`) ends the request the same way, in automatic mode too. A
+  failed refresh that revoked nothing moves the request on: a transient
+  failure, an interrupted refresh's lease, or Codex's own login.
 - Any other 401 moves an automatic-mode Responses request on to the next
   eligible account, at most four per request. A route that goes to its
   account once answers the pool's 429, and so does a pool where every account

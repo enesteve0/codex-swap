@@ -629,19 +629,35 @@ def test_an_in_stream_overload_costs_the_account_nothing_and_the_next_request_st
 
 
 @pytest.mark.parametrize("error", [
-    refresh.RefreshError("refused for good", invalidated=True),
     refresh.RefreshError("refresh failed"),
     refresh.RefreshError("a refresh was interrupted — sign in again", invalidated=True, reason="lease_orphaned"),
     refresh.RefreshError("this login is also Codex's own sign-in", reason="codex_login"),
-], ids=["refused", "failed", "orphaned-lease", "codex-login"])
+], ids=["failed", "orphaned-lease", "codex-login"])
 def test_a_failed_refresh_moves_on_and_leaves_the_pool_to_ensure_fresh(proxy, upstream, pool_path, two, refreshes,
                                                                       error):
-    # ensure_fresh saves its own failure markers, and none for a lease or Codex's own login.
+    # ensure_fresh saves its own failure markers, and none for a lease or Codex's own login. None of these
+    # was a revocation by the token endpoint, so the request goes on to the next account.
     refreshes["fail"][A] = error
     saved = Path(pool_path).read_text(encoding="utf-8")
     assert turn(proxy, "turn").status == 200
     assert upstream.tokens == [B]
     assert read_pool(pool_path)["accounts"][0] == json.loads(saved)["accounts"][0]
+
+
+def test_a_refresh_refused_for_good_ends_an_automatic_request_without_another_account(proxy, upstream, pool_path,
+                                                                                     two, refreshes):
+    """A refresh the token endpoint refused for good ends the request like a revoking 401: no other
+    account's token is presented right after a revocation (upstream stops there too). The fake
+    ensure_fresh saves no mark, so the 400 does not promise that the next request moves on."""
+    refreshes["fail"][A] = refresh.RefreshError("refused for good", invalidated=True)
+    saved = Path(pool_path).read_text(encoding="utf-8")
+    rejected = turn(proxy, "turn")
+    error = rejected.json()["error"]
+    assert (rejected.status, error["code"], error["reason"]) == (
+        400, "codex_account_needs_sign_in", policy.AUTH_INVALIDATION_MARKER)
+    assert error["message"] == "Account 1 (fixture-a@example.test) needs sign-in — run coswap add 1"
+    assert upstream.requests == []
+    assert Path(pool_path).read_text(encoding="utf-8") == saved
 
 
 PINNED_REFRESH_FAILURES = {
