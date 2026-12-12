@@ -4,8 +4,9 @@ Pure ports of codex-multi-auth 2.26.2's routing rules (runtime-rotation-proxy.js
 runtime/rotation-account-selection.js, accounts.js, accounts/rate-limits.js and
 request/rate-limit-decision.js), so both routers read and write the same markers. Where
 Codex Swap's product rules are simpler (docs/PRODUCT.md), the simpler rule wins: selection
-starts at the request family's saved cursor, and only a confirmed quota 429, a plain 401 or a transport error
-moves a request to another account.
+starts at the request family's saved cursor, and only a confirmed quota 429, a 401 or a transport error
+moves a request to another account. A pool login's problem never reaches Codex as a 401, which
+Codex answers by refreshing its own login: a pin whose login needs sign-in gets ``needs_sign_in``'s 400.
 
 A ``coswap run`` session's account is upstream's ephemeral per-invocation pin (``forcedAccountIndex``,
 issue #623): it takes precedence over the stored pin for that router and never writes the selection.
@@ -22,7 +23,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
-from ..model import index_of, key, ref
+from ..model import clean, index_of, key, ref
 from ..pool._js import is_finite_number, js_to_number, js_trim
 from ..pool.schema import MODEL_FAMILIES
 from ..usage import workspace_id
@@ -363,20 +364,8 @@ def retry_after_body_ms(text: str, now: int) -> float | None:
     return None
 
 
-# Error bodies sent to Codex. Never 503 for these: Codex retries a 503 about 30 times.
-
-def token_invalidation_error(text: str) -> dict[str, Any]:
-    """buildTokenInvalidationBody: upstream's message under the token_invalidated code."""
-    message = "OAuth token has been invalidated. Please re-login."
-    parsed = _parse(js_trim(text)) if js_trim(text) else None
-    if isinstance(parsed, dict):
-        nested = parsed.get("error") if isinstance(parsed.get("error"), dict) else {}
-        for candidate in (parsed.get("message"), nested.get("message")):
-            if isinstance(candidate, str) and js_trim(candidate):
-                message = js_trim(candidate)
-                break
-    return {"error": {"message": message, "code": "token_invalidated"}}
-
+# Error bodies sent to Codex. Never 503 for these: Codex retries a 503 about 30 times. Never 401
+# either: Codex answers a 401 by refreshing its own login and retrying.
 
 def _iso(ms: float) -> str:
     """Date.prototype.toISOString."""
@@ -421,6 +410,20 @@ def pinned_unavailable(index: int | None, skips: Mapping[int, str], reset_at: fl
                       "reset_at": _iso(reset_at) if reset_at is not None else None,
                       "retry_after_ms": max(0, math.floor(reset_at - now)) if reset_at is not None else None,
                       "account_skip_reasons": _skips(skips)}}
+
+
+def needs_sign_in(index: int, account: Mapping[str, Any], skips: Mapping[int, str], *,
+                  forced: bool = False) -> dict[str, Any]:
+    """The body of the 400 a pin gets when its login needs sign-in. Upstream answers 401 (or 503 for a
+    pin already marked); Codex answers a 401 by refreshing its own login and retrying, which spends
+    the user's sign-in over a pool account's problem. Codex shows a 400's message and does not retry.
+    The fields are pinned_unavailable's, so a reader of either body finds the same ones."""
+    email = account.get("email")
+    label = f"Account {index + 1}" + (f" ({clean(js_trim(email))})" if isinstance(email, str) and js_trim(email) else "")
+    return {"error": {"message": f"{label} needs sign-in — run coswap add {index + 1}",
+                      "code": "codex_pinned_account_unavailable", "pinnedAccountIndex": index,
+                      "reason": AUTH_INVALIDATION_MARKER, "pin_source": "forced" if forced else "manual",
+                      "reset_at": None, "retry_after_ms": None, "account_skip_reasons": _skips(skips)}}
 
 
 def pool_exhausted(reason: str, retry_after_ms: int, skips: Mapping[int, str]) -> dict[str, Any]:

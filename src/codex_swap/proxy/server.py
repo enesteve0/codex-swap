@@ -233,7 +233,8 @@ class Router:
             attempt = [key(ref(account))]  # the account's keys, for `tried` and its skip reason
             tried.update(attempt)
             try:
-                fresh = await self._blocking(functools.partial(refresh.ensure_fresh, account, pool_path=self.pool_path))
+                fresh = await self._blocking(functools.partial(refresh.ensure_fresh, account, pool_path=self.pool_path,
+                                                               codex_home=self.codex_home))
             except refresh.RefreshError as error:
                 # ensure_fresh already saved what upstream saves for a failed refresh, and
                 # deliberately nothing when another router holds the refresh lease.
@@ -269,7 +270,7 @@ class Router:
                 upstream.close()
                 return wire.error_response(502, "upstream_redirect_rejected",
                                            "Upstream endpoint attempted a redirect; redirects are never followed.")
-            if rotating and upstream.status in (401, 429):
+            if upstream.status == 401 or (rotating and upstream.status == 429):
                 raw = await _read_error_body(upstream)
                 text, now = raw.decode("utf-8", "replace"), _now_ms()
                 if upstream.status == 429 and not policy.is_quota_429(429, text):
@@ -283,13 +284,16 @@ class Router:
                     skips.update(dict.fromkeys(attempt, "rate-limited"))
                     failure = "rate-limit"
                     continue
-                if policy.is_token_invalidation(text):
+                # A 401, on any route, is this pool login's problem and never reaches Codex: Codex
+                # answers a 401 by refreshing its own login and retrying. Mark the account as upstream
+                # does and move on; a pin ends in _unavailable (a 400 when its login needs sign-in).
+                invalidated = policy.is_token_invalidation(text)
+                if invalidated:
                     code = policy.error_code(text) or "token_invalidated"
                     await self._edit(serving, lambda pool, row: policy.mark_invalidated(row, code, now))
-                    return wire.json_response(401, policy.token_invalidation_error(text),
-                                              headers=wire.client_headers(upstream.headers))
-                await self._edit(serving, lambda pool, row: policy.mark_auth_cooldown(row, policy.AUTH_FAILURE_COOLDOWN_MS, now))
-                skips.update(dict.fromkeys(attempt, "auth-failure"))
+                else:
+                    await self._edit(serving, lambda pool, row: policy.mark_auth_cooldown(row, policy.AUTH_FAILURE_COOLDOWN_MS, now))
+                skips.update(dict.fromkeys(attempt, policy.AUTH_INVALIDATION_MARKER if invalidated else "auth-failure"))
                 failure = "auth-failure"
                 continue
             if rotating and 200 <= upstream.status < 300:
@@ -343,11 +347,14 @@ class Router:
 
     def _unavailable(self, pool: store.Pool | None, pin: policy.Pin | None, family: str, model: str | None,
                      skips: dict[str, str], now: int, reason: str) -> web.Response:
-        """No account may take the request: always a 429, since Codex retries a 503 about 30 times.
-        Skip reasons are reported at each account's slot in `pool`, the latest read."""
+        """No account may take the request: a 429, since Codex retries a 503 about 30 times, or a 400
+        when the pin's login needs sign-in, which no wait cures (never a 401, which would send Codex to
+        refresh its own login). Skip reasons are reported at each account's slot in `pool`, the latest read."""
         slots = policy.skips_by_slot(pool, skips)
         if pin is not None:
             pinned = pool["accounts"][pin.index] if pool and pin.index is not None else None
+            if pinned is not None and slots.get(pin.index) == policy.AUTH_INVALIDATION_MARKER:
+                return wire.json_response(400, policy.needs_sign_in(pin.index, pinned, slots, forced=pin.forced))
             reset_at = policy.recovery_at(pinned, family, model, now) if pinned is not None else None
             return wire.json_response(429, policy.pinned_unavailable(pin.index, slots, reset_at, now, forced=pin.forced))
         return wire.json_response(429, policy.pool_exhausted(reason, policy.min_wait_ms(pool, family, model, now), slots))
