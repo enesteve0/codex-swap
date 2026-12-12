@@ -4,8 +4,11 @@ Pure ports of codex-multi-auth 2.26.2's routing rules (runtime-rotation-proxy.js
 runtime/rotation-account-selection.js, accounts.js, accounts/rate-limits.js and
 request/rate-limit-decision.js), so both routers read and write the same markers. Where
 Codex Swap's product rules are simpler (docs/PRODUCT.md), the simpler rule wins: selection
-starts at the request family's saved cursor, and only a confirmed quota 429, a plain 401 or a transport error
-moves a request to another account.
+starts at the request family's saved cursor, and only a confirmed quota 429, a 401 that does not
+invalidate the login, or a transport error moves a request to another account. A pool login's
+problem never reaches Codex as a 401, which Codex answers by refreshing its own login: a 401 that
+invalidates the login ends the request with ``signed_out``'s 400 (upstream also stops there, with a
+401), and a pin that cannot be refreshed gets ``needs_sign_in``'s or ``codex_own_login``'s.
 
 A ``coswap run`` session's account is upstream's ephemeral per-invocation pin (``forcedAccountIndex``,
 issue #623): it takes precedence over the stored pin for that router and never writes the selection.
@@ -22,7 +25,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
-from ..model import index_of, key, ref
+from ..model import clean, index_of, key, ref
 from ..pool._js import is_finite_number, js_to_number, js_trim
 from ..pool.schema import MODEL_FAMILIES
 from ..usage import workspace_id
@@ -42,6 +45,8 @@ TOKEN_INVALIDATION_COOLDOWN_MS = 5 * 60_000
 NETWORK_ERROR_COOLDOWN_MS = 6_000
 MAX_ATTEMPTS = 4  # DEFAULT_MAX_RUNTIME_ACCOUNT_ATTEMPTS
 AUTH_INVALIDATION_MARKER = "token-invalid — re-login needed"
+# A request's skip reason for an account whose refresh token is also Codex's own login (never refreshed here).
+CODEX_LOGIN = "codex-own-login"
 # A forced pin whose account has left the pool (upstream's out-of-range pin).
 MISSING = "missing"
 PERMANENT_REASONS = frozenset({"disabled", "workspace-disabled", AUTH_INVALIDATION_MARKER, MISSING})
@@ -363,20 +368,8 @@ def retry_after_body_ms(text: str, now: int) -> float | None:
     return None
 
 
-# Error bodies sent to Codex. Never 503 for these: Codex retries a 503 about 30 times.
-
-def token_invalidation_error(text: str) -> dict[str, Any]:
-    """buildTokenInvalidationBody: upstream's message under the token_invalidated code."""
-    message = "OAuth token has been invalidated. Please re-login."
-    parsed = _parse(js_trim(text)) if js_trim(text) else None
-    if isinstance(parsed, dict):
-        nested = parsed.get("error") if isinstance(parsed.get("error"), dict) else {}
-        for candidate in (parsed.get("message"), nested.get("message")):
-            if isinstance(candidate, str) and js_trim(candidate):
-                message = js_trim(candidate)
-                break
-    return {"error": {"message": message, "code": "token_invalidated"}}
-
+# Error bodies sent to Codex. Never 503 for these: Codex retries a 503 about 30 times. Never 401
+# either: Codex answers a 401 by refreshing its own login and retrying.
 
 def _iso(ms: float) -> str:
     """Date.prototype.toISOString."""
@@ -421,6 +414,48 @@ def pinned_unavailable(index: int | None, skips: Mapping[int, str], reset_at: fl
                       "reset_at": _iso(reset_at) if reset_at is not None else None,
                       "retry_after_ms": max(0, math.floor(reset_at - now)) if reset_at is not None else None,
                       "account_skip_reasons": _skips(skips)}}
+
+
+def _label(index: int, account: Mapping[str, Any]) -> str:
+    """"Account N (email)", the email cleaned of terminal controls; "Account N" without one."""
+    email = account.get("email")
+    return f"Account {index + 1}" + (f" ({clean(js_trim(email))})" if isinstance(email, str) and js_trim(email) else "")
+
+
+def _pinned_400(index: int, skips: Mapping[int, str], reason: str, message: str, forced: bool) -> dict[str, Any]:
+    """pinned_unavailable's fields, so a reader of either body finds the same ones."""
+    return {"error": {"message": message, "code": "codex_pinned_account_unavailable", "pinnedAccountIndex": index,
+                      "reason": reason, "pin_source": "forced" if forced else "manual", "reset_at": None,
+                      "retry_after_ms": None, "account_skip_reasons": _skips(skips)}}
+
+
+# The 400s below replace upstream's 401 (and its 503 for a pin already marked). Codex answers a 401 by
+# refreshing its own login and retrying, which spends the user's sign-in over a pool account's problem;
+# it shows a 400's message and does not retry it.
+
+def needs_sign_in(index: int, account: Mapping[str, Any], skips: Mapping[int, str], *,
+                  forced: bool = False) -> dict[str, Any]:
+    """A pin whose login needs sign-in."""
+    return _pinned_400(index, skips, AUTH_INVALIDATION_MARKER,
+                       f"{_label(index, account)} needs sign-in — run coswap add {index + 1}", forced)
+
+
+def signed_out(index: int, account: Mapping[str, Any], skips: Mapping[int, str], *, moves_on: bool) -> dict[str, Any]:
+    """Automatic mode, once a 401 invalidated the serving account's login: the request ends there, as
+    upstream's does. `moves_on` adds that the next request uses another account: say it only when the
+    mark is saved and another account is eligible."""
+    message = f"{_label(index, account)} needs sign-in — run coswap add {index + 1}"
+    return {"error": {"message": message + (". Your next request uses another account." if moves_on else ""),
+                      "code": "codex_account_needs_sign_in", "accountIndex": index, "reason": AUTH_INVALIDATION_MARKER,
+                      "account_skip_reasons": _skips(skips)}}
+
+
+def codex_own_login(index: int, account: Mapping[str, Any], skips: Mapping[int, str], *,
+                    forced: bool = False) -> dict[str, Any]:
+    """A pin whose refresh token is also Codex's own login, which the router never refreshes."""
+    return _pinned_400(index, skips, CODEX_LOGIN,
+                       f"{_label(index, account)} is also Codex's own sign-in, which Codex refreshes itself; sign it "
+                       f"in again with coswap add {index + 1} to give the pool its own login.", forced)
 
 
 def pool_exhausted(reason: str, retry_after_ms: int, skips: Mapping[int, str]) -> dict[str, Any]:

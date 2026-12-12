@@ -432,7 +432,7 @@ def import_accounts(source: str, force: bool = False) -> None:
     # Pass 2: one pool transaction. Each row is matched against the pool as the earlier rows left
     # it, and "dead" is decided on the row as it is now, never from a state file read earlier.
     from .autoswitch import quarantined_logins, release_quarantines
-    quarantine = quarantined_logins()
+    quarantine = quarantined_logins(dead_only=True)  # a login that is also Codex's own is no dead token
     results: list[_Written] = []
 
     active_number = envelope.get("activeAccountNumber")

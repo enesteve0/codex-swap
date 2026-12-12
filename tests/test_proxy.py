@@ -234,10 +234,11 @@ def upstream():
 
 @pytest.fixture
 def refreshes(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    calls: dict[str, Any] = {"fresh": [], "sync": 0, "fail": {}}
+    calls: dict[str, Any] = {"fresh": [], "sync": 0, "fail": {}, "codex_home": []}
 
-    def ensure_fresh(saved: dict, *, pool_path: str | None = None, **_: Any) -> dict:
+    def ensure_fresh(saved: dict, *, pool_path: str | None = None, codex_home: str | None = None, **_: Any) -> dict:
         calls["fresh"].append(saved["accessToken"])
+        calls["codex_home"].append(codex_home)
         if saved["accessToken"] in calls["fail"]:
             raise calls["fail"][saved["accessToken"]]
         return saved
@@ -406,19 +407,111 @@ def test_capacity_429s_server_errors_and_client_errors_pass_through_unmarked(pro
     assert Path(pool_path).read_text(encoding="utf-8") == saved
 
 
-def test_an_invalidated_token_marks_the_account_and_reaches_codex(proxy, upstream, pool_path, two):
-    upstream.behaviors[A] = reply(401, {"error": {"message": "Your authentication token has been invalidated.",
-                                                  "code": "token_invalidated"}})
+INVALIDATED_401 = reply(401, {"error": {"message": "Your authentication token has been invalidated.",
+                                        "code": "token_invalidated"}})
+
+
+def without_cooldown(path: str, slot: int) -> None:
+    """As if the invalidation's five-minute cooldown had run out: only `authInvalidatedAt` remains."""
+    def change(pool: dict) -> dict:
+        for name in ("coolingDownUntil", "cooldownReason"):
+            pool["accounts"][slot].pop(name, None)
+        return pool
+    store.transaction(change, path)
+
+
+def test_an_invalidated_token_ends_the_request_and_the_next_request_skips_the_login(proxy, upstream, pool_path, two):
+    """In automatic mode too, a 401 that invalidates the login ends the request, as upstream's does:
+    another account's token right after a revocation is how a cascade of invalidations starts. Never
+    upstream's 401 either (Codex would refresh its own login): a 400 Codex shows. The account is marked
+    as upstream marks it, and the next request skips it through that mark, the cooldown aside."""
+    upstream.behaviors[A] = INVALIDATED_401
     before = now_ms()
     rejected = turn(proxy, "turn")
-    assert (rejected.status, rejected.json()) == (401, {"error": {
-        "message": "Your authentication token has been invalidated.", "code": "token_invalidated"}})
-    assert upstream.tokens == [A]
+    assert (rejected.status, rejected.json()) == (400, {"error": {
+        "message": "Account 1 (fixture-a@example.test) needs sign-in — run coswap add 1. Your next request uses "
+                   "another account.",
+        "code": "codex_account_needs_sign_in", "accountIndex": 0, "reason": policy.AUTH_INVALIDATION_MARKER,
+        "account_skip_reasons": {"0": policy.AUTH_INVALIDATION_MARKER}}})
+    assert rejected.headers["content-type"].startswith("application/json")
+    assert upstream.tokens == [A], "no other account's token in the same request"
     saved = read_pool(pool_path)["accounts"][0]
     assert saved["authInvalidationErrorCode"] == "token_invalidated"
     assert before <= saved["authInvalidatedAt"] <= now_ms()
     assert (saved["cooldownReason"], saved["coolingDownUntil"] - saved["authInvalidatedAt"]) == ("auth-failure", 300_000)
     assert model.health(saved, now_ms()) == "Needs sign-in"
+    without_cooldown(pool_path, 0)
+    assert turn(proxy, "next").status == 200 and upstream.tokens == [A, B], "the authInvalidatedAt gate skips it"
+    assert read_pool(pool_path)["activeIndexByFamily"]["gpt-5.2"] == 1, "b served out of turn: the cursor follows"
+
+
+def test_an_invalidated_login_whose_mark_was_not_saved_promises_nothing(proxy, upstream, pool_path, two, monkeypatch):
+    """A busy pool can keep the mark from landing (the router's edits are best effort): the next request
+    may meet the same login again, so the answer does not promise another account."""
+    from codex_swap.proxy import server
+    monkeypatch.setattr(server.Router, "_edit_now", lambda self, target, edit: None)
+    upstream.behaviors[A] = INVALIDATED_401
+    rejected = turn(proxy, "turn")
+    assert (rejected.status, rejected.json()["error"]["message"]) == (
+        400, "Account 1 (fixture-a@example.test) needs sign-in — run coswap add 1")
+    assert upstream.tokens == [A] and "authInvalidatedAt" not in read_pool(pool_path)["accounts"][0]
+
+
+def test_a_login_invalidated_mid_request_that_left_the_pool_still_ends_the_request(proxy, upstream, pool_path):
+    """Removed while its attempt was in flight: there is no slot to name, and still no other account's
+    token in that request. The pool's 429 answers it."""
+    rows = three(pool_path)
+    arrived, release = hold(upstream, A, INVALIDATED_401)
+    rejected = during(lambda: turn(proxy, "turn"), arrived, release,
+                      lambda: store.transaction(lambda pool: model.mutate(pool, "remove", model.ref(rows[0]), now_ms()),
+                                                pool_path))
+    error = rejected.json()["error"]
+    assert (rejected.status, error["code"], error["reason"]) == (429, "codex_runtime_rotation_pool_exhausted", "auth-failure")
+    assert upstream.tokens == [A] and names(read_pool(pool_path)) == "bc"
+
+
+def test_an_invalidated_login_with_no_other_account_promises_none(proxy, upstream, pool_path):
+    write_pool(pool_path, [account("a"), account("b", enabled=False)])
+    upstream.behaviors[A] = INVALIDATED_401
+    rejected = turn(proxy, "turn")
+    assert (rejected.status, rejected.json()["error"]["message"]) == (
+        400, "Account 1 (fixture-a@example.test) needs sign-in — run coswap add 1")
+    assert upstream.tokens == [A]
+
+
+def test_an_invalidated_login_is_named_by_its_slot_after_a_reorder_during_the_attempt(proxy, upstream, pool_path):
+    rows = three(pool_path)
+    arrived, release = hold(upstream, A, INVALIDATED_401)
+    rejected = during(lambda: turn(proxy, "turn"), arrived, release,
+                      lambda: store.transaction(lambda pool: model.swap(pool, model.ref(rows[0]), model.ref(rows[2])), pool_path))
+    error = rejected.json()["error"]
+    assert (rejected.status, error["accountIndex"], error["account_skip_reasons"]) == (
+        400, 2, {"2": policy.AUTH_INVALIDATION_MARKER})
+    assert error["message"] == ("Account 3 (fixture-a@example.test) needs sign-in — run coswap add 3. Your next request "
+                                "uses another account.")
+    saved = read_pool(pool_path)
+    assert (names(saved), bool(saved["accounts"][2].get("authInvalidatedAt"))) == ("cba", True)
+    assert upstream.tokens == [A]
+
+
+def test_a_pinned_login_that_needs_sign_in_gets_a_400_naming_the_remedy(proxy, upstream, pool_path, two):
+    """Codex shows a 400's message and does not retry it. The same answer while the mark lasts, with
+    no request upstream."""
+    change(pool_path, "switch", two[0])
+    upstream.behaviors[A] = INVALIDATED_401
+    rejected = turn(proxy, "pinned")
+    error = rejected.json()["error"]
+    assert rejected.status == 400
+    assert error == {"message": "Account 1 (fixture-a@example.test) needs sign-in — run coswap add 1",
+                     "code": "codex_pinned_account_unavailable", "pinnedAccountIndex": 0,
+                     "reason": policy.AUTH_INVALIDATION_MARKER, "pin_source": "manual", "reset_at": None,
+                     "retry_after_ms": None, "account_skip_reasons": {"0": policy.AUTH_INVALIDATION_MARKER}}
+    assert rejected.headers["content-type"].startswith("application/json")
+    assert upstream.tokens == [A], "a pin never falls back"
+    assert read_pool(pool_path)["accounts"][0]["authInvalidationErrorCode"] == "token_invalidated"
+    again = turn(proxy, "still pinned")
+    assert (again.status, again.json()) == (400, rejected.json())
+    assert upstream.tokens == [A]
 
 
 def test_a_plain_401_cools_the_account_down_and_moves_on(proxy, upstream, pool_path, two):
@@ -442,25 +535,152 @@ def test_a_transport_error_before_headers_cools_down_and_moves_on(proxy, upstrea
     assert before + 6_000 <= saved["coolingDownUntil"] <= now_ms() + 6_000
 
 
-@pytest.mark.parametrize("invalidated", [True, False])
+# Every kind of route Codex Swap routes (route()), as Codex sends it, and whether it may move to
+# another account.
+ROUTES = {
+    "responses": (lambda handle: turn(handle, "turn"), True),
+    "models": (lambda handle: call(handle, "/models?client_version=0.172.0", method="GET"), False),
+    "images": (lambda handle: call(handle, "/v1/images/generations", payload={"prompt": "a fixture"}), False),
+    "transcribe": (lambda handle: call(handle, "/transcribe", payload={"audio": "fixture"}), False),
+    "thread goal": (lambda handle: call(handle, "/thread/goal/get?thread_id=t1", method="GET"), False),
+    "search": (lambda handle: call(handle, "/alpha/search", payload={"q": "fixture"}), False),
+    "realtime": (lambda handle: call(handle, "/v1/realtime/calls", payload={"sdp": "fixture"}), False),
+}
+PLAIN_401_REPLY = reply(401, {"error": {"message": "Unauthorized"}})
+
+
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize("kind", ["invalidated", "plain"])
+@pytest.mark.parametrize("mode", ["automatic", "pinned", "everyone fails"])
+def test_no_pool_login_problem_ever_reaches_codex_as_a_401(proxy, upstream, pool_path, two, route, kind, mode):
+    """Codex answers a 401 by refreshing its own login (auth.json) and retrying, about six times a
+    turn, which spends the user's sign-in over a pool account's problem. So an upstream 401 is the
+    account's, marked as upstream marks it. One that invalidates the login ends the request with a 400,
+    pinned or not, as upstream ends it (with a 401). Any other moves a Responses request in automatic
+    mode on to the next account, else ends in the pin's or the pool's 429. The only 401 the router
+    sends is its own, to a caller that is not Codex."""
+    send, rotating = ROUTES[route]
+    rejection = INVALIDATED_401 if kind == "invalidated" else PLAIN_401_REPLY
+    upstream.behaviors[A] = rejection
+    if mode == "pinned":
+        change(pool_path, "switch", two[0])
+    if mode == "everyone fails":
+        upstream.behaviors[B] = rejection
+    answer_ = send(proxy)
+    assert answer_.status != 401
+    if kind == "invalidated":
+        assert (answer_.status, answer_.json()["error"]["code"]) == (
+            400, "codex_pinned_account_unavailable" if mode == "pinned" else "codex_account_needs_sign_in")
+        assert [r["token"] for r in upstream.requests] == [A], "never another account's token after a revocation"
+    elif mode == "pinned":
+        assert (answer_.status, answer_.json()["error"]["code"]) == (429, "codex_pinned_account_unavailable")
+        assert [r["token"] for r in upstream.requests] == [A]
+    elif mode == "automatic" and rotating:
+        assert answer_.status == 200 and [r["token"] for r in upstream.requests] == [A, B]
+    else:  # a route that goes to its account once, or a pool where every account failed
+        assert (answer_.status, answer_.json()["error"]["code"]) == (429, "codex_runtime_rotation_pool_exhausted")
+        assert [r["token"] for r in upstream.requests] == ([A, B] if rotating else [A])
+    saved = read_pool(pool_path)["accounts"][0]
+    assert (saved.get("authInvalidationErrorCode"), saved["cooldownReason"]) == (
+        "token_invalidated" if kind == "invalidated" else None, "auth-failure")
+
+
+def test_the_router_refreshes_with_its_own_codex_home(proxy, two, refreshes, temp_home):
+    """The Codex home the router was started with, resolved once, is the one whose auth.json the refresh
+    compares against, so a login that is also Codex's own is never refreshed by the router."""
+    assert turn(proxy, "turn").status == 200
+    assert call(proxy, "/models", method="GET").status == 200
+    assert refreshes["codex_home"] == [str(temp_home / ".codex")] * 2
+
+
+def test_a_capacity_429_costs_the_account_nothing_and_the_next_request_stays_on_it(proxy, upstream, pool_path, two):
+    """Capacity is OpenAI's, not the account's: passed through for Codex's own backoff, with no rate-limit
+    marker, cooldown or cursor move, so the next request goes to the same account."""
+    capacity = reply(429, {"error": {"type": "server_error", "code": "server_is_overloaded",
+                                     "message": "Our servers are currently overloaded. Please try again later."}},
+                     {"retry-after": "3"})
+    upstream.behaviors[A] = capacity
+    saved = Path(pool_path).read_text(encoding="utf-8")
+    passed = turn(proxy, "busy")
+    assert (passed.status, passed.json()["error"]["code"], passed.headers["retry-after"]) == (
+        429, "server_is_overloaded", "3")
+    assert upstream.tokens == [A], "no switch"
+    assert Path(pool_path).read_text(encoding="utf-8") == saved, "no penalty"
+    del upstream.behaviors[A]
+    assert turn(proxy, "again").status == 200 and upstream.tokens == [A, A]
+
+
+OVERLOADED = event({"type": "response.failed", "response": {"id": "resp_fixture", "status": "failed", "error": {
+    "code": "server_is_overloaded", "message": "Our servers are currently overloaded. Please try again later."}}})
+
+
+def test_an_in_stream_overload_costs_the_account_nothing_and_the_next_request_stays_on_it(proxy, upstream, pool_path,
+                                                                                          two):
+    """An overload reported inside a started stream reaches Codex as sent (its own terminal event, so
+    nothing is appended), and is no verdict on the account: no marker, no cooldown, no switch."""
+    upstream.behaviors[A] = stream([CREATED, OVERLOADED])
+    saved = Path(pool_path).read_text(encoding="utf-8")
+    failed = turn(proxy, "turn", stream_reply=True)
+    assert (failed.status, failed.body) == (200, CREATED + OVERLOADED)
+    assert upstream.tokens == [A]
+    assert Path(pool_path).read_text(encoding="utf-8") == saved
+    del upstream.behaviors[A]
+    assert turn(proxy, "again").status == 200 and upstream.tokens == [A, A]
+
+
+@pytest.mark.parametrize("error", [
+    refresh.RefreshError("refused for good", invalidated=True),
+    refresh.RefreshError("refresh failed"),
+    refresh.RefreshError("a refresh was interrupted — sign in again", invalidated=True, reason="lease_orphaned"),
+    refresh.RefreshError("this login is also Codex's own sign-in", reason="codex_login"),
+], ids=["refused", "failed", "orphaned-lease", "codex-login"])
 def test_a_failed_refresh_moves_on_and_leaves_the_pool_to_ensure_fresh(proxy, upstream, pool_path, two, refreshes,
-                                                                      invalidated):
-    # ensure_fresh saves its own failure markers, and none when another router holds the lease.
-    refreshes["fail"][A] = refresh.RefreshError("refresh failed", invalidated=invalidated)
+                                                                      error):
+    # ensure_fresh saves its own failure markers, and none for a lease or Codex's own login.
+    refreshes["fail"][A] = error
     saved = Path(pool_path).read_text(encoding="utf-8")
     assert turn(proxy, "turn").status == 200
     assert upstream.tokens == [B]
     assert read_pool(pool_path)["accounts"][0] == json.loads(saved)["accounts"][0]
 
 
-@pytest.mark.parametrize("invalidated, reason", [(True, policy.AUTH_INVALIDATION_MARKER), (False, "auth-failure")])
+PINNED_REFRESH_FAILURES = {
+    "refused": (refresh.RefreshError("refused for good", invalidated=True), 400, policy.AUTH_INVALIDATION_MARKER,
+                "Account 1 (fixture-a@example.test) needs sign-in — run coswap add 1"),
+    "orphaned-lease": (refresh.RefreshError("interrupted", invalidated=True, reason="lease_orphaned"), 400,
+                       policy.AUTH_INVALIDATION_MARKER, "Account 1 (fixture-a@example.test) needs sign-in — run coswap add 1"),
+    "codex-login": (refresh.RefreshError("Codex's own", reason="codex_login"), 400, policy.CODEX_LOGIN,
+                    "Account 1 (fixture-a@example.test) is also Codex's own sign-in, which Codex refreshes itself; sign it "
+                    "in again with coswap add 1 to give the pool its own login."),
+    "failed": (refresh.RefreshError("refresh failed"), 429, "auth-failure", None),
+}
+
+
+@pytest.mark.parametrize("case", PINNED_REFRESH_FAILURES)
 def test_a_failed_refresh_of_the_pinned_account_is_reported_not_rotated(proxy, upstream, pool_path, two, refreshes,
-                                                                        invalidated, reason):
+                                                                        case):
+    """A refresh token that needs sign-in (refused for good, or locked by an interrupted refresh's lease)
+    gets the pin's sign-in 400, one that is also Codex's own login its own 400; any other failure the pin's 429."""
+    error, status, reason, message = PINNED_REFRESH_FAILURES[case]
     change(pool_path, "switch", two[0])
-    refreshes["fail"][A] = refresh.RefreshError("refresh failed", invalidated=invalidated)
+    refreshes["fail"][A] = error
+    saved = Path(pool_path).read_text(encoding="utf-8")
     rejected = turn(proxy, "turn")
     assert (rejected.status, rejected.json()["error"]["code"], rejected.json()["error"]["reason"]) == (
-        429, "codex_pinned_account_unavailable", reason)
+        status, "codex_pinned_account_unavailable", reason)
+    if message is not None:
+        assert rejected.json()["error"]["message"] == message
+    assert upstream.requests == [] and Path(pool_path).read_text(encoding="utf-8") == saved
+
+
+def test_codexs_own_login_on_every_account_is_the_pools_429_with_its_reason(proxy, upstream, pool_path, two, refreshes):
+    """Automatic mode never answers the pin's 400: with no other account left, the pool's 429 names why."""
+    for token in (A, B):
+        refreshes["fail"][token] = refresh.RefreshError("Codex's own", reason="codex_login")
+    rejected = turn(proxy, "turn")
+    error = rejected.json()["error"]
+    assert (rejected.status, error["code"], error["account_skip_reasons"]) == (
+        429, "codex_runtime_rotation_pool_exhausted", {"0": policy.CODEX_LOGIN, "1": policy.CODEX_LOGIN})
     assert upstream.requests == []
 
 
@@ -883,11 +1103,28 @@ def test_a_session_account_that_left_or_cannot_serve_fails_closed(session, upstr
     error = rejected.json()["error"]
     expected = {"removed": (None, "missing"), "disabled": (1, "disabled"), "rate-limited": (1, "rate-limited"),
                 "workspace-disabled": (1, "workspace-disabled"), "needs sign-in": (1, policy.AUTH_INVALIDATION_MARKER)}
-    assert (rejected.status, error["code"], error["pin_source"]) == (429, "codex_pinned_account_unavailable", "forced")
+    # A login that needs sign-in is a 400 no wait cures, naming the remedy; the rest are the pin's 429.
+    assert (rejected.status, error["code"], error["pin_source"]) == (
+        400 if state == "needs sign-in" else 429, "codex_pinned_account_unavailable", "forced")
     assert (error["pinnedAccountIndex"], error["reason"]) == expected[state]
     if state == "removed":
         assert error["message"] == ("The pinned account is currently unavailable (missing); the pin was set by this "
                                     "session's launcher, so relaunch to select a different account.")
+    if state == "needs sign-in":
+        assert error["message"] == "Account 2 (fixture-b@example.test) needs sign-in — run coswap add 2"
+    assert upstream.requests == [], "never another account"
+
+
+def test_a_session_account_that_is_also_codexs_own_login_fails_closed_with_its_remedy(session, upstream, pool_path,
+                                                                                    refreshes):
+    rows = three(pool_path)
+    refreshes["fail"][B] = refresh.RefreshError("Codex's own", reason="codex_login")
+    rejected = turn(session(rows[1]), "turn")
+    error = rejected.json()["error"]
+    assert (rejected.status, error["code"], error["pin_source"], error["pinnedAccountIndex"], error["reason"]) == (
+        400, "codex_pinned_account_unavailable", "forced", 1, policy.CODEX_LOGIN)
+    assert error["message"] == ("Account 2 (fixture-b@example.test) is also Codex's own sign-in, which Codex refreshes "
+                                "itself; sign it in again with coswap add 2 to give the pool its own login.")
     assert upstream.requests == [], "never another account"
 
 

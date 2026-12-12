@@ -400,7 +400,8 @@ def test_failure_kind_passes_every_kind_this_code_writes_and_nothing_else() -> N
     written |= {classify_auth(status, json.dumps(body).encode())[0] for status in (401, 402, 403) for body in (
         {}, {"code": "token_revoked"}, {"detail": {"code": "deactivated_workspace"}}, {"code": "account_deleted"})}
     assert written >= {"http-429", "timeout", "tls-cert", "network", "bad-response", "identity-mismatch",
-                       "invalid_grant", "lease-busy", "refresh-failed", "http-402", "http-403", *AUTH_KINDS}
+                       "invalid_grant", "lease-orphaned", "codex-login", "lease-busy", "refresh-failed",
+                       "http-402", "http-403", *AUTH_KINDS}
     assert set(ERROR_NOTES) >= AUTH_KINDS | {"http-401", "http-403"}, "plain words for each refusal"
     for kind in written | set(ERROR_NOTES):
         assert failure_kind(kind) == kind, kind

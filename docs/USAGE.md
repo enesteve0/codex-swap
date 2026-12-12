@@ -74,6 +74,24 @@ moves to the next eligible account before any reply reaches Codex. Once a
 reply has started, an interruption is shown as a failure and never replayed
 on another account. In pinned mode the selected account is the only one used.
 
+When the server rejects a request because the account's login was revoked,
+that request ends there, in automatic mode too: Codex shows `Account 2
+(you@example.com) needs sign-in — run coswap add 2. Your next request uses
+another account.` and does not retry. Codex Swap never presents another account's login in the same request
+right after a revocation, as codex-multi-auth does not, since that is how
+several accounts get deactivated in a row. The next request skips the account
+until you sign in again. A pinned account says only `Account 2
+(you@example.com) needs sign-in — run coswap add 2`, since the pin has no
+other account. Codex never mistakes a saved account's sign-in problem for its
+own, so it never renews its own login because of one.
+
+Codex Swap also never refreshes a saved account that holds the very login
+Codex itself is signed in with (Codex refreshes that one). A pinned account
+like that makes Codex show `Account 2 (you@example.com) is also Codex's own
+sign-in, which Codex refreshes itself; sign it in again with coswap add 2 to
+give the pool its own login.`; in automatic mode the request uses another
+account. Give the account a login of its own with `coswap add <slot>`.
+
 ### Auto-switch
 
 `coswap auto` is Claude Swap's auto-switch loop. Every minute (`--interval`,
@@ -99,8 +117,9 @@ pinned, the other accounts' saved tokens expire after some days. Before it
 reads such an account's usage, a live run refreshes its token through the
 same refresh lease codex-multi-auth uses, so the account stays a candidate
 (`--dry-run` never does, and `--once` leaves it to a running live loop). A
-login whose refresh token was revoked is quarantined until you sign in again
-with `coswap add`. The selected account is left to the router, which refreshes
+login whose refresh token was revoked, whose refresh was interrupted and left
+its lease behind, or that is also Codex's own sign-in, is quarantined until
+you sign in again with `coswap add`. The selected account is left to the router, which refreshes
 it on its next request. `list`, `status` and the dashboard never refresh a
 token.
 
@@ -267,11 +286,14 @@ account's removal, a token refresh or signing in again to it keeps the session
 on the same account. (An entry saved by an old codex-multi-auth without a
 stored record id is the exception: signing in again gives it a new identity,
 so its session and mappings then treat it as gone.) If the account cannot serve a request (its limit is
-reached, it is disabled, it needs sign-in, or it has been removed), the request
+reached, it is disabled, or it has been removed), the request
 fails with `Pinned account 2 is currently unavailable (rate-limited); … the pin
 was set by this session's launcher, so relaunch to select a different
 account.` (or `The pinned account is currently unavailable (missing); …` once
-the account is gone). It never falls back to another account. A disabled
+the account is gone). If its login needs sign-in, it fails with `Account 2
+(you@example.com) needs sign-in — run coswap add 2` (or, for a login that is
+also Codex's own, the message above), and the session picks the account up
+again once you have signed in. It never falls back to another account. A disabled
 account is refused at launch, since every request would fail; enable it with
 `coswap enable` first. An email shared by two workspaces is an error rather
 than a question: use the slot or an alias.
@@ -690,6 +712,8 @@ output is not a terminal.
 | A pin stays after `coswap auto --once` | A single check keeps its pin; run `coswap auto on`. The loop returns to automatic selection when it stops. |
 | The auto theme picks the wrong colors | The background is detected once at startup. Detection is skipped under tmux, GNU screen, Windows, and the Linux console, which use dark. Choose dark or light with Ctrl+T or `coswap theme dark`. |
 | Codex reports that no saved account is available | Every eligible account is disabled, needs sign-in, or is at its usage limit. Check Watch and Auto-switch view, or switch to an account that is ready. |
+| Codex says `Account 2 (…) needs sign-in — run coswap add 2` (with `Your next request uses another account.` when the pool is automatic) | The server revoked that account's login, its refresh token was refused (revoked, expired, or already used on another machine), or a refresh of it was interrupted. Run `coswap add 2`; the pin, a session and its mappings stay with the account. Codex's own login is not affected. |
+| Codex says `Account 2 (…) is also Codex's own sign-in`, an account's usage note says so, or `codex-swap.log` says `Not refreshing account #2: its login is also Codex's own sign-in` | That saved account holds the same login as Codex itself (codex-multi-auth can copy Codex's login into the pool). Codex Swap leaves it for Codex to refresh, since refreshing it here would sign Codex out, and a live auto-switch loop quarantines it. Run `coswap add 2` to give the saved account a login of its own. |
 | A command says the shell is inside a coswap run session | It was started from a Codex session with its own account, where account changes are refused. Run it from a normal shell, or `unset CODEX_SWAP_SESSION`. |
 | `remove` says an account has a live session-mode Codex instance | A `coswap run` session uses that account. Exit it, then remove the account. |
 | Codex says the pin was set by this session's launcher | The session's account cannot serve requests now. Wait for its reset, sign in again, or exit and run another account (`coswap run <account>`). |

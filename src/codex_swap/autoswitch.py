@@ -90,6 +90,12 @@ _SYSTEMIC_MESSAGES = {
 }
 _SYSTEMIC_STATUSES = tuple(_SYSTEMIC_MESSAGES)
 
+# Freshen statuses that quarantine the login until its credential changes (a new sign-in): a refresh
+# token the token endpoint refused for good, one an interrupted refresh's lease locks for good, and
+# one that is also Codex's own login, which only Codex refreshes. The last is no dead token.
+_QUARANTINE_STATUSES = ("invalid_grant", "lease-orphaned", "codex-login")
+CODEX_LOGIN_STATUS = "codex-login"
+
 # USAGE_TOKEN_EXPIRED is the usage store's sentinel for an expired saved access token. On the
 # active account it means no router has used the account lately (routers refresh a token when they
 # use it): Claude Swap's idle-hold. A live tick refreshes any other account's expired token before
@@ -1075,8 +1081,8 @@ class AutoSwitchEngine:
                 # Dry-run stops at the decision: no token refresh, no quarantine writes.
                 return self._perform(num, email, trigger, left_snapshot)
             status = self.source.freshen(num)
-            if status == "invalid_grant":
-                self._quarantine(num, email, "invalid_grant")
+            if status in _QUARANTINE_STATUSES:
+                self._quarantine(num, email, status)
                 continue
             if status == "transient":
                 transient_failure = True
@@ -1400,15 +1406,16 @@ class AutoSwitchEngine:
         expired and out of the running. Never the active account: as Claude Swap defers its refresh
         to the CLI that owns it, the router refreshes it when it uses it (the idle-hold).
 
-        A dead refresh token quarantines the account, as at a switch, and it leaves this tick's
-        candidates. A held lease or any other failure leaves it token-expired, and the usage
-        store's backoff spaces out the retries (``PoolSource.refresh_expired``).
+        A dead refresh token, one an interrupted refresh's lease locks for good, or one that is also
+        Codex's own login quarantines the account, as at a switch, and it leaves this tick's candidates. A held lease or any other
+        failure leaves it token-expired, and the usage store's backoff spaces out the retries
+        (``PoolSource.refresh_expired``).
         """
         statuses = self.source.refresh_expired([num for num in fetch if num != current and num not in quarantined],
                                                scheduled=scheduled, cancel=self._stop)
         for num, status in statuses.items():
-            if status == "invalid_grant":
-                self._quarantine(num, self.source.account_email(num), "invalid_grant")
+            if status in _QUARANTINE_STATUSES:
+                self._quarantine(num, self.source.account_email(num), status)
                 quarantined.add(num)
             elif status in ("lease-busy", "transient"):
                 # Claude Swap's levels: a held lock is routine, any other failure is worth a warning.
@@ -1722,15 +1729,18 @@ def engine_status(*, state_path: Path | None = None, pool: Mapping[str, Any] | N
 # `_slot_token_dead` and `clear_dead_token`).
 
 
-def quarantined_logins(*, state_path: Path | None = None) -> dict[str, str]:
+def quarantined_logins(*, state_path: Path | None = None, dead_only: bool = False) -> dict[str, str]:
     """Account identity -> the fingerprint (``PoolSource.refresh_fingerprint``) of the refresh token
-    the engine quarantined as dead. Read without a lock or a write; an entry is only a verdict on
-    that token, so a caller compares the fingerprint with the account's current token."""
+    the engine quarantined. Read without a lock or a write; an entry is only a verdict on that token,
+    so a caller compares the fingerprint with the account's current token. With ``dead_only``, only
+    the verdicts that the token is dead: a login quarantined because it is also Codex's own still
+    works (Codex refreshes it)."""
     quarantine = _read_state_file(_state_path(state_path)).get("quarantine")
     if not isinstance(quarantine, dict):
         return {}
     return {account_key: entry["refreshTokenFingerprint"] for account_key, entry in quarantine.items()
-            if isinstance(entry, dict) and isinstance(entry.get("refreshTokenFingerprint"), str)}
+            if isinstance(entry, dict) and isinstance(entry.get("refreshTokenFingerprint"), str)
+            and not (dead_only and entry.get("reason") == CODEX_LOGIN_STATUS)}
 
 
 def release_quarantines(keys: Collection[str], *, state_path: Path | None = None) -> None:

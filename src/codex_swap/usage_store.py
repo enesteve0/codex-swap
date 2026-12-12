@@ -277,7 +277,8 @@ def with_sentinel(entry: UsageEntry, sentinel: str | None) -> UsageEntry:
 # "http-<code>"), usage.classify_auth's refusals of a saved login, and the auto-switch engine's refresh
 # failures (autoswitch_pool._REFRESH_OUTCOMES).
 FAILURE_KINDS = frozenset({"timeout", "tls-cert", "network", "bad-response", "identity-mismatch",
-                           "invalid_grant", "lease-busy", "refresh-failed"}) | AUTH_KINDS
+                           "invalid_grant", "lease-orphaned", "codex-login", "lease-busy",
+                           "refresh-failed"}) | AUTH_KINDS
 _HTTP_KIND = re.compile(r"http-[0-9]{3}")
 
 
