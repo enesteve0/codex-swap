@@ -511,6 +511,45 @@ def test_many_accounts_show_aliases_disabled_sign_in_and_sessions(temp_home: Pat
         ("4  work  (d@example.test)", False)]
 
 
+def test_a_login_the_usage_endpoint_refused_shows_its_state_and_fix(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The usage endpoint refused b, c, d and e when the menu read them: each row names the state in
+    place of its old figures, and the tooltip gives the fix and the server's code."""
+    from codex_swap.usage import classify_auth
+    bodies = {"ws-b": (401, {"error": {"message": "Encountered invalidated oauth token for user, failing request",
+                                       "type": None, "code": "token_revoked", "param": None}, "status": 401}),
+              "ws-c": (402, {"detail": {"code": "deactivated_workspace"}}),
+              "ws-d": (401, {"code": "account_suspended"}), "ws-e": (401, {})}
+
+    def refusing(accounts: list[dict], *_: Any, **__: Any) -> dict[str, FetchOutcome]:
+        found = {}
+        for row in accounts:
+            status, body = bodies[row["accountId"]]
+            kind, code = classify_auth(status, json.dumps(body).encode())
+            found[key(ref(row))] = FetchOutcome(error=kind, code=code)
+        return found
+
+    monkeypatch.setattr(usage_store, "fetch_outcomes", refusing)
+    write_pool([account(name) for name in "abcde"])
+    old = Reading(0, 0, age=3000, next_poll=-60)
+    seed_now({"a": (20, 5), "b": old, "c": old, "d": old, "e": old})
+    bar, _ = make_bar()
+    bar.refresh_async()
+    menu = bar.build()
+    assert_lines(lines(menu.items)[2:7], [
+        rf"\[x\] 1  a@example\.test  5h 20% \({COUNTDOWN}\) \u00b7 7d 5% \({COUNTDOWN}\)",
+        r"2  b@example\.test  Needs sign-in",
+        r"3  c@example\.test  Workspace disabled",
+        r"4  d@example\.test  Account deactivated",
+        r"5  e@example\.test  Login refused"])
+    assert find(menu.items, "~2  b@.*").tooltip == "Needs sign-in \u2014 coswap add 2 (token_revoked)"
+    assert find(menu.items, "~3  c@.*").tooltip == ("Workspace disabled \u2014 the server reports this workspace "
+                                                     "deactivated (deactivated_workspace)")
+    assert find(menu.items, "~4  d@.*").tooltip == ("Account deactivated \u2014 sign in again with coswap add 4 "
+                                                     "(account_suspended)")
+    assert find(menu.items, "~5  e@.*").tooltip == ("Login refused \u2014 retried less often; if it lasts, sign in "
+                                                     "again: coswap add 5")
+
+
 def test_an_expired_token_dates_its_last_reading(monkeypatch: pytest.MonkeyPatch) -> None:
     """The health row dates the active account's last real reading, also while its token is expired
     (the router refreshes it on its next request)."""

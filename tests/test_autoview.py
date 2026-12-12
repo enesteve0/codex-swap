@@ -8,6 +8,7 @@ signal paths run the real `coswap tui` in a pseudo-terminal (POSIX only).
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import queue
 import re
@@ -27,8 +28,8 @@ from rich.text import Text
 from textual.pilot import Pilot
 from textual.widgets import ListView, RichLog
 
-from autoswitch_fixtures import (FAR_MS, STARTED, Clock, account, keyof, pinned_name, pool, pool_bytes, seed, state,
-                                 stop_all_engines, write_pool)
+from autoswitch_fixtures import (FAR_MS, STARTED, Clock, Reading, account, keyof, pinned_name, pool, pool_bytes, seed,
+                                 state, stop_all_engines, write_pool)
 from codex_swap import data_paths, settings
 from codex_swap.autoswitch import (AllExhaustedEvent, AutoSwitchEvent, ErrorEvent, NoSwitchEvent, PollEvent,
                                    QuarantineEvent, RestoreEvent, SleepEvent, SwitchEvent, UnquarantineEvent)
@@ -267,6 +268,37 @@ async def test_next_best_judges_each_account_on_its_own_line_and_leaves_out_what
         assert candidates == ["3  c@example.test  5h  60% used (line 70%)",
                               "2  b@example.test  7d  95% used (line 97%)"]
         assert [row.routable for row in app.accounts] == [True, True, True, False]  # d: the router's marker
+
+
+async def test_the_dashboard_shows_a_login_the_usage_endpoint_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """b's last good reading says 0% used, but its next read answers 401 token_revoked: Watch's card says
+    why with the fix, the main menu's row names the state, and Next best (the engine's own order) puts
+    it last instead of first."""
+    from codex_swap import usage_store
+    from codex_swap.usage import classify_auth
+    revoked = json.dumps({"error": {"message": "Encountered invalidated oauth token for user, failing request",
+                                    "type": None, "code": "token_revoked", "param": None}, "status": 401}).encode()
+    kind, code = classify_auth(401, revoked)
+    asked: list[str] = []
+
+    def refusing(accounts: list[dict], *_: Any, **__: Any) -> dict[str, FetchOutcome]:
+        asked.extend(row["email"] for row in accounts)
+        return {key(ref(row)): FetchOutcome(error=kind, code=code) for row in accounts}
+
+    monkeypatch.setattr(usage_store, "fetch_outcomes", refusing)
+    write_pool([account(name) for name in "abc"])
+    seed(Clock(time.time()), {"a": (50, 10), "b": Reading(0, 0, age=3000, next_poll=-60), "c": (60, 10)})
+    async with auto_view(EngineBackend(), "watch") as (app, pilot):
+        await eventually(pilot, lambda: has_line(app, r"⚠ Needs sign-in — coswap add 2 \(token_revoked\)"))
+        assert has_line(app, r"└ last seen 0% used · 50m ago")
+    async with auto_view(EngineBackend(), "home") as (app, pilot):
+        await settle(pilot)
+        assert has_line(app, r"2  b@example\.test\s+needs sign-in")
+    async with auto_view(EngineBackend()) as (app, pilot):
+        await settle(pilot)
+        candidates = [line.strip() for line in lines(app) if re.search(r"[bc]@example\.test", line)]
+        assert candidates == ["3  c@example.test  5h  60% used", "2  b@example.test  needs sign-in"]
+    assert asked == ["b@example.test"], "asked once, then never again"
 
 
 # Going live

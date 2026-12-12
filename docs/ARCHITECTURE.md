@@ -17,7 +17,7 @@ files in their exact format, so both can run at the same time.
 | [`backend.py`](../src/codex_swap/backend.py), [`local.py`](../src/codex_swap/local.py) | The interface the dashboard and CLI share, and its real implementation. |
 | [`pool/`](../src/codex_swap/pool) | The shared pool: path resolution, normalization, serialization, the cross-process lock, and transactions. |
 | [`runtime_state.py`](../src/codex_swap/runtime_state.py) | Read-only cached quota and routing state from codex-multi-auth's runtime files. |
-| [`usage.py`](../src/codex_swap/usage.py) | Read-only usage requests, each ending in a reading or a classified failure (429, other HTTP status, network). |
+| [`usage.py`](../src/codex_swap/usage.py) | Read-only usage requests, each ending in a reading or a classified failure (429, a refusal of the saved login, other HTTP status, network). |
 | [`usage_store.py`](../src/codex_swap/usage_store.py), [`poll_policy.py`](../src/codex_swap/poll_policy.py) | The shared usage cache every surface reads, and the cadence that decides when an account is due. |
 | [`pace.py`](../src/codex_swap/pace.py) | Weekly pace: expected use, the ahead-of-pace test, and straight-line projections. |
 | [`autoswitch.py`](../src/codex_swap/autoswitch.py), [`autoswitch_pool.py`](../src/codex_swap/autoswitch_pool.py), [`lines.py`](../src/codex_swap/lines.py) | The auto-switch engine and its events, its view of the pool and the usage store, and the per-window switch lines. |
@@ -245,7 +245,9 @@ or a token refresh keeps an account's history. Each row holds:
 - when the endpoint last answered 429;
 - the next-due plan and its interval;
 - a bounded claim while a request is in flight;
-- a hold (`heldUntil`) while another machine's readings are adopted.
+- a hold (`heldUntil`) while another machine's readings are adopted;
+- for a refusal of the saved login, the server's code and a fingerprint of the
+  credential it refused (see [Refused logins](#refused-logins)).
 
 It never holds a token, a header or a response body. Writes are atomic,
 0600, and made under `cache/.usage.lock`; network requests never run while the
@@ -262,10 +264,11 @@ recorded on that row as a failed read with backoff.) A request is a read-only
 GET of `/wham/usage` with the entry's saved access token, at most three at a
 time, each launched 0.25 seconds after the previous one, with bounded
 timeouts. The response's user and workspace must match before its quota is
-accepted. A failed request is classified as a 429, another HTTP status, a
-timeout, a network or certificate failure, an unreadable body or an identity
-mismatch. A failure updates the error and backoff fields and keeps the last
-good reading.
+accepted. A failed request is classified as a 429, a refusal of the saved
+login (a 401, 402 or 403, see [Refused logins](#refused-logins)), another HTTP
+status, a timeout, a network or certificate failure, an unreadable body or an
+identity mismatch. A failure updates the error and backoff fields and keeps the
+last good reading.
 
 Readings are placed by the window length the workspace reports: up to six
 hours is the five-hour window and six days or more is the weekly window.
@@ -286,10 +289,13 @@ When an account is due (`poll_policy.py`, Claude Swap's numbers):
 | After a 429 | floor 360 s, growing ×1.5 up to 1800 s, for 3600 s after the hold ends |
 | Never later than | the next window reset plus 60 s |
 | Failure backoff | 30 s × 2^(n-1), capped at 600 s; `Retry-After: 0` on a 429 waits 300 s; a longer 429 `Retry-After` gets 900 s on top, up to 4500 s |
+| A refused login (`auth-revoked`, `workspace-deactivated`, `account-deactivated`) | no request until the pool row's credential changes |
+| An unexplained 401 (`auth-unknown`) | 30 min, then 2 h, then 6 h; the next one counts as `auth-revoked` |
 
 A reading is trusted for switch decisions for 300 s, for up to 3600 s while
 its account is failing or waiting on its plan, and a reading kept through a
-429 until its earliest window reset, at most 7200 s. The switch line comes
+429 until its earliest window reset, at most 7200 s; never while the usage
+endpoint refuses the account's login. The switch line comes
 from `autoswitch.threshold` and `autoswitch.weeklyThreshold` in settings; the
 urgent rule applies to the selected account (the pin, else the router's
 cursor).
@@ -309,6 +315,61 @@ own router never does. A reading whose latest request failed is marked stale.
 time: the expected share of the window, "ahead" at 15 points over it, hidden
 for 24 hours after a reset, plus a straight-line exhaustion time and whether
 the window lasts to its reset.
+
+### Refused logins
+
+A 401, 402 or 403 from `/wham/usage` is told apart by the code its error body
+names (`usage.classify_auth`): `error.code` when `error` is an object, `error`
+when it is a string, `detail.code`, or a top-level `code`. Only an identifier
+is taken as a code. The body is read up to 64 KiB, parsed and dropped: only the
+kind and the code are kept or logged.
+
+| Kind | Response | Shown as |
+| --- | --- | --- |
+| `auth-revoked` | `token_revoked` or `token_invalidated`, or a body that says the token was invalidated (the phrases `auth/refresh.py` judges a refused refresh by) | Needs sign-in — coswap add N |
+| `workspace-deactivated` | `deactivated_workspace`, on a 402 or 403 | Workspace disabled |
+| `account-deactivated` | `account_deactivated`, `account_suspended` or `account_deleted` | Account deactivated — sign in again with coswap add N |
+| `auth-unknown` | any other 401 | Login refused |
+
+A 402 or 403 without a known code stays `http-<status>`, an ordinary failure
+with the usual backoff, since a 403 can be an edge proxy's challenge page.
+
+The store keeps a refusal with the credential it refused: the first 16 hex
+digits of a SHA-256 of the row's access and refresh tokens
+(`credentialFingerprint`, never the tokens), the server's code
+(`lastErrorCode`) and, for an unexplained 401, how many came in a row
+(`authFailures`). The fields are optional, so a `usage.json` written before
+them still loads, and the schema version stays 1. Every pass compares the
+stored fingerprint with the current pool row's:
+
+- While they match, the refusal stands. The first three kinds stop every
+  request: `_row_eligible` refuses the claim, for each surface's pass, the
+  engine's reads and its refresh of an expired account alike. An unexplained
+  401 waits 30 minutes, then 2 hours, then 6 hours, and the next one counts as
+  `auth-revoked`. A timeout or a 5xx in between keeps the refusal and backs
+  off as usual.
+- Once they differ, a new sign-in or a router's refresh has replaced the
+  credential. The refusal, its count and its wait are dropped as the row is
+  read, and the next pass reads the account.
+
+A standing refusal is never trusted for a decision, however recent the
+reading: the decision value is the kind (`UsageEntry.auth_failure`), a
+sentinel. The three definitive kinds are also the account's sentinel. They
+take the place of an expired token, but not of a disabled account or the
+pool's own sign-in mark. As a result:
+
+- The engine never picks such a login, because its headroom is unknown.
+- An active account with one fails over after `autoswitch.unhealthyTicks`
+  ticks, instead of the expired-token idle-hold.
+- `switch` (rotation, `next-available` and `best`) skips the definitive kinds.
+- The Auto-switch view's Next best lists every refused login last.
+
+`list`, `status`, the dashboard's cards and rows and the menu bar show the
+state, its fix and the server's code. `--json` gives the `usageStatus`
+(`relogin_required`, `workspace_deactivated`, `account_deactivated`, or
+`unavailable` for an unexplained 401), `usageError`, `usageErrorCode`, and
+`usageRetryAt` while a retry is planned. A refusal lives only in Codex Swap's
+`cache/usage.json`: polling never writes the pool.
 
 ### Readings from another machine
 

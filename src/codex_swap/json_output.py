@@ -25,8 +25,13 @@ PLAN_LABELS = {"free": "Free", "go": "Go", "plus": "Plus", "pro": "Pro", "team":
                "enterprise": "Enterprise", "edu": "Edu"}
 
 # The usage store's sentinels (usage.request_blocker) as Claude Swap's usageStatus values. Codex
-# Swap never reads a disabled entry, so "disabled" is its own status.
-_SENTINEL_STATUS = {"token-expired": "token_expired", "needs-sign-in": "relogin_required", "disabled": "disabled"}
+# Swap never reads a disabled entry, so "disabled" is its own status. The usage endpoint's
+# refusals of the saved login (usage.AUTH_KINDS) are decision sentinels too; a deactivated
+# workspace or account has a status of its own, and an unexplained 401 reads as "unavailable".
+_AUTH_STATUS = {"auth-revoked": "relogin_required", "account-deactivated": "account_deactivated",
+                "workspace-deactivated": "workspace_deactivated", "auth-unknown": "unavailable"}
+_SENTINEL_STATUS = {"token-expired": "token_expired", "needs-sign-in": "relogin_required", "disabled": "disabled",
+                    **_AUTH_STATUS}
 
 
 def versioned(payload: dict[str, Any]) -> dict[str, Any]:
@@ -105,11 +110,16 @@ def usage_freshness_fields(fetched_at: float | None, age_s: float | None) -> dic
     return fields
 
 
-def usage_failure_fields(status: str, last_error: str | None, backoff_until: float | None) -> dict[str, Any]:
-    """``usageError`` (the failure kind) and ``usageRetryAt`` for an ``unavailable`` row only."""
-    if status != "unavailable" or not last_error:
+def usage_failure_fields(status: str, last_error: str | None, backoff_until: float | None,
+                         error_code: str | None = None) -> dict[str, Any]:
+    """``usageError`` (the failure kind), ``usageErrorCode`` (the code the server named, when it named
+    one) and ``usageRetryAt`` (absent when no time lifts the failure), for an ``unavailable`` row and
+    for one whose status the usage endpoint's refusal of its login decided."""
+    if not last_error or (status != "unavailable" and _AUTH_STATUS.get(last_error) != status):
         return {}
     out: dict[str, Any] = {"usageError": last_error}
+    if error_code:
+        out["usageErrorCode"] = error_code
     if backoff_until is not None:
         out["usageRetryAt"] = timestamp(backoff_until)
     return out

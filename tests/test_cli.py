@@ -469,6 +469,92 @@ def test_a_failing_account_reports_its_error_and_retry_time(capsys) -> None:
     assert row["usageRetryAt"].endswith("Z") and row["usage"] is None
 
 
+# The usage endpoint's refusals of a saved login, as it sends them, by account email.
+REFUSALS = {
+    "b@example.test": (401, {"error": {"message": "Encountered invalidated oauth token for user, failing request",
+                                       "type": None, "code": "token_revoked", "param": None}, "status": 401}),
+    "c@example.test": (402, {"detail": {"code": "deactivated_workspace"}}),
+    "d@example.test": (403, {"error": {"code": "account_deactivated"}}),
+    "e@example.test": (401, {}),
+}
+
+
+class Refusing(Fetches):
+    """Answers each account in REFUSALS with its refusal, through the real classifier, and every other
+    account with a reading."""
+
+    def __call__(self, accounts: list[dict], cancel: object, *, stagger: float = 0.0) -> dict[str, FetchOutcome]:
+        from codex_swap.usage import classify_auth
+        found = super().__call__(accounts, cancel, stagger=stagger)
+        for account in accounts:
+            if account["email"] in REFUSALS:
+                status, body = REFUSALS[account["email"]]
+                kind, code = classify_auth(status, json.dumps(body).encode())
+                found[key(ref(account))] = FetchOutcome(error=kind, code=code)
+        return found
+
+
+def test_list_and_status_show_a_refused_login_with_its_fix_and_code(capsys, monkeypatch) -> None:
+    fetches = Refusing()
+    monkeypatch.setattr(usage_store, "fetch_outcomes", fetches)
+    emails = ["a@example.test", "b@example.test", "c@example.test", "d@example.test", "e@example.test"]
+    accounts = [entry(i, email, claims=True) for i, email in enumerate(emails)]
+    pool_file = write_pool(accounts, pinnedAccountIndex=1)
+    for account in accounts[1:]:
+        seed_usage(account, 0, 0, age=3000, next_poll=-60)  # Old 0% readings, due for a read.
+    before = pool_file.read_bytes()
+    out = cli(capsys, "list")[1]
+    assert sorted(fetches.asked) == emails
+    assert has_line(out, r"  1: a@example\.test · Plus")
+    assert has_line(out, r"  2: b@example\.test \(active\)")
+    assert has_line(out, r"     Needs sign-in — coswap add 2 \(token_revoked\)")
+    assert has_line(out, r"     Workspace disabled — the server reports this workspace deactivated "
+                         r"\(deactivated_workspace\)")
+    assert has_line(out, r"     Account deactivated — sign in again with coswap add 4 \(account_deactivated\)")
+    assert has_line(out, r"     Login refused — retried less often; if it lasts, sign in again: coswap add 5")
+    assert len([line for line in lines(out) if line == "     └ last seen 0% used · 50m ago"]) == 4
+    payload = json.loads(cli(capsys, "list", "--json")[1])
+    found = {row["email"]: row for row in payload["accounts"]}
+    assert {email: (found[email]["usageStatus"], found[email]["usageError"], found[email].get("usageErrorCode"))
+            for email in emails[1:]} == {
+        "b@example.test": ("relogin_required", "auth-revoked", "token_revoked"),
+        "c@example.test": ("workspace_deactivated", "workspace-deactivated", "deactivated_workspace"),
+        "d@example.test": ("account_deactivated", "account-deactivated", "account_deactivated"),
+        "e@example.test": ("unavailable", "auth-unknown", None)}
+    assert found["e@example.test"]["usageRetryAt"].endswith("Z"), "an unexplained 401 is retried"
+    assert not any("usageRetryAt" in found[email] for email in emails[1:4]), "only a new login lifts these"
+    assert found["b@example.test"]["usage"] is None and found["b@example.test"]["lastGoodUsage"]["fiveHour"]["pct"] == 0
+    assert found["b@example.test"]["health"] == "Ready", "the pool's own health is unchanged"
+    status = json.loads(cli(capsys, "status", "--json")[1])["active"]
+    assert (status["number"], status["usageStatus"], status["usageError"], status["usageErrorCode"]) == (
+        2, "relogin_required", "auth-revoked", "token_revoked")
+    assert has_line(cli(capsys, "status")[1], r"  Needs sign-in — coswap add 2 \(token_revoked\)")
+    cli(capsys, "list")
+    assert sorted(fetches.asked) == emails, "no refused login was asked again"
+    assert pool_file.read_bytes() == before, "polling never writes the pool"
+    assert "Encountered" not in data_paths.usage_cache_path().read_text()
+
+
+def test_switch_strategies_skip_a_login_the_server_refused(capsys, monkeypatch) -> None:
+    """The auto-switch engine never picks a login the usage endpoint refused, and neither does `switch`:
+    rotation and next-available skip it with its fix, and best leaves it out of the comparison."""
+    monkeypatch.setattr(usage_store, "fetch_outcomes", Refusing())
+    accounts = [entry(0, "a@example.test", claims=True), entry(1, "b@example.test", claims=True),
+                entry(2, "f@example.test", claims=True)]
+    write_pool(accounts, activeIndexByFamily={"codex": 0})
+    seed_usage(accounts[0], 50, 10)
+    seed_usage(accounts[1], 0, 0, age=3000, next_poll=-60)
+    seed_usage(accounts[2], 70, 10)
+    cli(capsys, "list")  # Reads b: 401 token_revoked.
+    best = json.loads(cli(capsys, "switch", "--strategy", "best", "--json")[1])
+    assert (best["switched"], best["reason"]) == (False, "already-best")
+    assert lines(cli(capsys, "switch")[1])[:2] == ["Skipping Account-2 (needs sign-in, sign in again with coswap add 2)",
+                                                  "Switched to Account-3 (f@example.test)"]
+    write_pool(accounts, activeIndexByFamily={"codex": 0})
+    payload = json.loads(cli(capsys, "switch", "--strategy", "next-available", "--json")[1])
+    assert payload["warnings"] == ["Skipped Account-2 (needs sign-in)"] and payload["to"]["number"] == 3
+
+
 def test_list_fetches_only_what_is_due_and_status_only_the_selected_account(capsys, monkeypatch) -> None:
     fetches = Fetches()
     monkeypatch.setattr(usage_store, "fetch_outcomes", fetches)

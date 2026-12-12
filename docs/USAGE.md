@@ -85,7 +85,9 @@ with the most room. A target must be under every one of its lines and beat the
 current account by `autoswitch.hysteresisPct` points, and proactive switches
 are at least `--cooldown` seconds apart (300 by default). An account the
 router has marked rate-limited, is cooling down or needs sign-in is never a
-target, and such a marker on the pinned account is an immediate switch (a
+target, nor is one whose login the usage endpoint refused
+([When the server refuses a login](#when-the-server-refuses-a-login)), and
+such a marker on the pinned account is an immediate switch (a
 brief network-error cooldown, which the router retries through, is not). If the
 selected account's usage stays unreadable for `autoswitch.unhealthyTicks`
 polls, it fails over. `--strategy` picks the target: `best` (default),
@@ -167,7 +169,9 @@ and its 5h and 7d use: `⇄ work · 42% · 13%`. The menu, top to bottom:
 - **One row per account**: the slot, the alias and email, `(disabled)`, then
   the 5h and 7d use with the time to each reset, and `(ahead)` when the week is
   being used faster than it passes. An account that cannot be read says why
-  (`token expired`, `re-login needed`, `disabled`); hover it for the remedy.
+  (`token expired`, `re-login needed`, `disabled`, or a refused login's
+  `Needs sign-in`, `Workspace disabled`, `Account deactivated` or `Login
+  refused`); hover it for the remedy.
   The selected account is checked. Click another to pin it, as `coswap switch
   N` does.
 - **Rotate to next**, **Switch to best** and **Next available** are `coswap
@@ -338,7 +342,10 @@ whole.
 - A dimmed bar is stale: older than five minutes or kept after a failed
   refresh. The card header shows the reading's age, such as `· 12m ago`.
 - An account that needs sign-in, has a disabled workspace or is cooling down
-  shows that instead of bars, followed by its last reading.
+  shows that instead of bars, followed by its last reading. So does a login
+  the usage endpoint refused, in `list`'s words, for example
+  `⚠ Needs sign-in — coswap add 2 (token_revoked)`; its one-line row says
+  `needs sign-in`.
 
 `coswap list` prints each account as `2: dev (you@example.com) [Business]
 (active) · Plus`: the alias, the workspace tag (by default only where two
@@ -352,13 +359,37 @@ it come the windows the workspace reported, such as
 `├ 5h:  42%   resets 21:50         in 2h 13m`, with `(ahead)` on a weekly
 window used well ahead of the week and `· 12m ago` on a reading older than
 three minutes. An account Codex Swap cannot read says why instead (for example
-`re-login needed — sign in again: coswap add 3`) with its last reading, and
-`usage unavailable (http-429)` names the last failure. `list` and `status`
+`re-login needed — sign in again: coswap add 3`, or for a login the server
+refused `Needs sign-in — coswap add 3 (token_revoked)`) with its last reading,
+and `usage unavailable (http-429)` names the last failure. `list` and `status`
 read usage the way the dashboard does: from the shared usage cache, fetching
 only the readings that are due. `list` also warns when two entries hold the
 same login or report identical usage, and names running `coswap run`
 sessions with their accounts. A reset time should be interpreted as reported by
 the workspace.
+
+### When the server refuses a login
+
+The usage endpoint can refuse an account's saved login. Codex Swap then shows
+the state and its fix in `list`, `status`, the dashboard and the menu bar, with
+the code the server gave in parentheses (`usageErrorCode` in `--json`):
+
+| State | What it means | What to do |
+| --- | --- | --- |
+| Needs sign-in | The server revoked the saved login (`token_revoked`, `token_invalidated`), for example after a sign-out everywhere or a password change. | Sign in again: `coswap add N`, or Add account › Sign in again. |
+| Workspace disabled | The server reports the account's workspace deactivated (`deactivated_workspace`). | Ask the workspace's owner to reactivate it, or remove the account with `coswap remove N`. |
+| Account deactivated | The server reports the ChatGPT account deactivated, suspended or deleted. | If the account is restored, sign in again with `coswap add N`; otherwise remove it. |
+| Login refused | A 401 without a known reason. It may pass. | Wait, or sign in again with `coswap add N`. |
+
+The last reading of such an account is never used to decide a switch: the
+auto-switch engine never moves to it, and if it is the selected account, the
+engine fails over as for an unreadable one. `switch` skips the first three
+(and `--strategy best` all four). Codex Swap stops asking about the first
+three until the login changes. A `Login refused`
+account is asked again after 30 minutes, 2 hours and 6 hours; after that it
+reads as Needs sign-in. Signing in again, or a router refreshing the login,
+makes the next check read the account again. Nothing about it is written to
+the account pool: the state lives in Codex Swap's usage cache.
 
 ### Dashboard keys
 
@@ -564,10 +595,14 @@ is absent rather than null. `list --json` keeps its earlier fields (`mode`,
 `enabled` and `quota`) and adds Claude Swap's: `activeAccountNumber`, and per
 account `number`, `active`, `alias`, `disabled`, `threshold`, `plan`,
 `usageStatus` (`ok`, `unavailable`, `token_expired`, `relogin_required`,
-`disabled` or `no_credentials`), `usage` (`fiveHour` and `sevenDay` with
+`disabled`, `no_credentials`, `workspace_deactivated` or
+`account_deactivated`), `usage` (`fiveHour` and `sevenDay` with
 `pct`, `resetsAt`, `countdown` and `clock`, and weekly pace fields), its age,
 and beside a null `usage` the last reading (`lastGoodUsage`) and the failure
-(`usageError`, `usageRetryAt`), plus `duplicateAccountWarnings` and
+(`usageError`, the server's `usageErrorCode` when it gave one, and
+`usageRetryAt`; a login the server refused has `usageError` `auth-revoked`,
+`workspace-deactivated`, `account-deactivated` or `auth-unknown`), plus
+`duplicateAccountWarnings` and
 `lockstepUsageWarnings` when there are any. Each account in `list --json` also
 carries the ids the server gave it, `accountId` and `workspaceId` (added with
 `import-usage`, which matches on them, in place of Claude Swap's
@@ -643,6 +678,7 @@ output is not a terminal.
 | `run` says it needs a file-backed ChatGPT login | Make sure the official CLI completed ChatGPT sign-in using file credential storage in the same Codex home. |
 | Codex shows its "Sign in with ChatGPT" screen under `run` | Codex's own login has expired and could not be renewed. Sign in on that screen, or run `codex login`; your saved accounts are not affected. |
 | A saved account shows Needs sign-in | Sign in again from Add account, using the existing entry and its selected workspace. |
+| An account shows Workspace disabled, Account deactivated or Login refused | The usage endpoint refused its login; see [When the server refuses a login](#when-the-server-refuses-a-login). |
 | An account needs sign-in soon after an export or import | The same login was in use on two machines, and a refresh on one killed the other's copy. Sign in again (`coswap add <slot>`) on the machine that lost it, or import a newer export there. Use exports to move accounts, not to share them. |
 | `import` says the input is not UTF-8 text | It is probably an encrypted backup: decrypt it first, for example `gpg -d accounts.json.gpg \| coswap import -`. |
 | A switch says the workspace changed | Reopen the picker or rerun `list` and select the current entry. |

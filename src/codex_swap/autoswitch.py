@@ -189,8 +189,8 @@ class PollEvent(AutoSwitchEvent):
     active: dict | None  # {"number": slot, "email": ...}, or None
     headroom: dict[str, float | None]  # slot number -> headroom pct (None = unknown)
     threshold: float
-    # slot number -> last fetch-error cause ("http-429", "timeout", ...) for accounts whose usage is
-    # unknown this tick.
+    # slot number -> last fetch-error cause ("http-429", "timeout", "auth-revoked", ...) for accounts
+    # whose usage is unknown this tick or whose login the usage endpoint refused.
     fetch_errors: dict[str, str] = field(default_factory=dict)
     # slot number -> window label ("5h", "7d") -> utilization pct.
     windows: dict[str, dict[str, float]] = field(default_factory=dict)
@@ -867,8 +867,9 @@ class AutoSwitchEngine:
             # the one the departure gate below used.
             threshold=thresholds[current],
             weekly_threshold=settings.weekly_threshold,
+            # Usage unknown this tick, or a login the usage endpoint refused (its sentinel is the error).
             fetch_errors={slot(num): entry.last_error for num, entry in entries.items()
-                          if usage.get(num) is None and entry.last_error},
+                          if entry.last_error and usage.get(num) in (None, entry.last_error)},
             windows={slot(num): pcts for num, value in usage.items() if (pcts := _window_pcts(value))},
         ))
 
@@ -921,6 +922,8 @@ class AutoSwitchEngine:
                 _logger.warning("Active token expired for over %.0f minutes; resuming unhealthy counting "
                                 "(dead refresh token?)", IDLE_HOLD_MAX_S / 60)
             else:
+                # Unreadable, or refused by the usage endpoint (its sentinel, never a trusted reading,
+                # and ahead of an expired token): count toward failover.
                 self._idle_hold_since = None
             self._unhealthy_ticks += 1
             if self._unhealthy_ticks < settings.unhealthy_ticks:
