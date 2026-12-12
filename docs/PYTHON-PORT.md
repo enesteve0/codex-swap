@@ -661,7 +661,8 @@ Deliberate differences from Claude Swap:
   and browser sign-in for Add.
 - The card's failure note shows only a failure kind Codex Swap writes
   (`usage_store.failure_kind`: `classify_error`'s kinds with `http-<code>`,
-  and the auto-switch engine's refresh failures). Anything else in
+  `classify_auth`'s refusals of a login, and the auto-switch engine's refresh
+  failures). Anything else in
   `cache/usage.json`, including `classify_error`'s last resort (an
   exception's class name, which Claude Swap's card shows), is left out, so
   no message, URL or token from the file reaches the screen. `coswap list`
@@ -1213,6 +1214,36 @@ appends), `Timer` (including its interval setter, a no-op while running),
 `alert`'s return values, the callback registry and the two events behave as
 `tests/rumps_fake.py` models them.
 
+### Refused logins (2026-12-12)
+
+The usage endpoint's 401, 402 and 403 are told apart by the code in the error
+body: a revoked login, a deactivated workspace or account, or an unexplained
+401. The usage store keeps the refusal with a fingerprint of the credential it
+refused (docs/ARCHITECTURE.md, "Refused logins").
+
+Deliberate differences from Claude Swap:
+- Claude Swap trusts the last good reading through any failure (for up to an
+  hour, `TRUST_MAX_AGE_S`). Codex Swap still does for every other failure, but
+  never for a refusal of the login: the decision value is then the refusal, a
+  sentinel, however recent the reading. On Dec 5 the auto-switch engine
+  trusted an old "0% used" reading of a login whose every check answered 401
+  `token_revoked`, and switched onto it again and again.
+- Claude Swap's failure backoff tops out at 600 s, so a revoked login is asked
+  every ten minutes indefinitely. Codex Swap asks a definitively refused login
+  nothing until the pool row's credential changes (a new sign-in or a
+  router's refresh). An unexplained 401 is asked again after 30 minutes, 2
+  hours and 6 hours, and then counts as revoked.
+- `list`, `status`, the dashboard and the menu bar show the refusal with its
+  fix and the server's code instead of the last reading. `--json` adds the
+  `usageStatus` values `workspace_deactivated` and `account_deactivated`
+  (a revoked login is `relogin_required`) and the field `usageErrorCode`.
+- Like the engine, `switch` (rotation, `next-available` and `best`) never
+  picks a definitively refused login. Bare rotation reads the usage store for
+  it, without a request.
+- A live engine does not refresh an expired token whose credential the usage
+  endpoint refused for good. Only a new sign-in, or a router's refresh, brings
+  the login back.
+
 ### Not applicable to Codex
 
 These Claude Swap features depend on Claude-only internals and are left out:
@@ -1233,10 +1264,11 @@ These Claude Swap features depend on Claude-only internals and are left out:
   session account always routes through its own forced pin, so there is no
   plain launch on the default login to refuse), and `run`'s API-key account
   refusal (`_ensure_not_api_key`; Codex Swap has no API-key accounts);
-- the usage store's dead refresh-token quarantine and refused-credential
-  stamps (the store never refreshes a token: only a live auto-switch engine
-  does, before asking it, and it quarantines a dead login itself), and the
-  organization-policy 403 classification;
+- the usage store's dead refresh-token quarantine (the store never refreshes
+  a token: only a live auto-switch engine does, before asking it, and it
+  quarantines a dead login itself) and its refused-credential stamps, whose
+  Codex counterpart is the usage endpoint's own refusal ("Refused logins"
+  below), and the organization-policy 403 classification;
 - `add-token` and its `--email`, `unclaimed`, `list --token-status`, the
   `--model` filter of `switch --strategy`, and the login-expiry row under
   each account in `list` and `status`;

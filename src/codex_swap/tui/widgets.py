@@ -31,7 +31,8 @@ from ..format import STALE_MS, age_text, duration_text, reset_parts, reset_passe
 from ..json_output import plan_label
 from ..model import Quota, Row, Window, key, workspace_tag
 from ..pace import compute_pace
-from ..switcher import ERROR_NOTES, PLAN_AGE_NOTE_S
+from ..switcher import ERROR_NOTES, PLAN_AGE_NOTE_S, auth_note
+from ..usage import AUTH_KINDS
 from ..usage_store import merge_quota
 
 if TYPE_CHECKING:
@@ -146,6 +147,18 @@ HEALTH_NOTES: dict[str, tuple[str, str, Literal["warn", "muted"]]] = {
     "Workspace disabled": ("⚠ workspace disabled", "workspace disabled", "warn"),
     "Cooling down": ("cooling down", "cooling down", "muted"),
 }
+
+
+def state_note(row: Row, last_error: str | None = None,
+               error_code: str | None = None) -> tuple[str, str, Literal["warn", "muted"]] | None:
+    """What replaces an account's usage: its health problem, else the usage endpoint's refusal of its
+    login (``last_error`` one of usage.AUTH_KINDS) in `coswap list`'s words with the server's code
+    ("⚠ Needs sign-in — coswap add 2 (token_revoked)"), and the state alone for a one-line row."""
+    note = HEALTH_NOTES.get(row.health)
+    if note is not None or last_error not in AUTH_KINDS:
+        return note
+    line = auth_note(last_error, error_code, row.slot)
+    return f"⚠ {line}", line.split(" — ", 1)[0].lower(), "warn"
 LOADING_TEXT = "Reading saved accounts…"
 EMPTY_HINT = "No saved accounts. Choose Add account."
 # Claude Swap's dashboard.FLASH_S: how long a list row stays highlighted after its reading updates.
@@ -256,8 +269,9 @@ def _pace_marker(window: Window | None, quota: Quota) -> bool:
 def account_card_text(row: Row, quota: Quota | None, width: int, *, now_ms: float | None = None,
                       palette: Palette = DARK, active: bool = False, routed: bool = False,
                       threshold: float | None = None, weekly_threshold: float | None = None,
-                      show_tag: bool = True, plan: Plan | None = None, last_error: str | None = None) -> Text:
-    """The full card: a header line, then the 5h and 7d bars, or a health line in their place.
+                      show_tag: bool = True, plan: Plan | None = None, last_error: str | None = None,
+                      error_code: str | None = None) -> Text:
+    """The full card: a header line, then the 5h and 7d bars, or a state line in their place.
 
     The header carries Claude Swap's badges (the alias, the workspace tag when ``show_tag``,
     ``th N%``, the plan with its age). A header too wide for `width` drops the routing note, then
@@ -265,10 +279,13 @@ def account_card_text(row: Row, quota: Quota | None, width: int, *, now_ms: floa
     is the switch line that window is judged against, as in Claude Swap: `threshold` on the 5h bar,
     and on the 7d bar too unless `weekly_threshold` is set. A weekly window well ahead of the week's
     pace ends its line with "(ahead of pace)". Without a reading, the line says "usage unavailable"
-    and, with `last_error` (the usage store's last failure kind), why, in `coswap list`'s words.
+    and, with `last_error` (the usage store's last failure kind), why, in `coswap list`'s words. A
+    health problem, or the usage endpoint's refusal of the login (`last_error` one of
+    usage.AUTH_KINDS, with the server's `error_code`), replaces the bars, whatever the last reading
+    said (``state_note``).
     """
     now_ms = time.time() * 1000 if now_ms is None else now_ms
-    note = HEALTH_NOTES.get(row.health)
+    note = state_note(row, last_error, error_code)
     usable = quota is not None and bool(_windows(quota))
     stale = quota is not None and is_stale(quota, now_ms)
     age = None
@@ -320,10 +337,11 @@ def account_card_text(row: Row, quota: Quota | None, width: int, *, now_ms: floa
     return text
 
 
-def _usage_summary(row: Row, quota: Quota | None, now_ms: float, palette: Palette) -> Text:
-    """"5h 92% · 7d 63%", "?" for a window without a reading, or the health label."""
+def _usage_summary(row: Row, quota: Quota | None, now_ms: float, palette: Palette,
+                   last_error: str | None = None) -> Text:
+    """"5h 92% · 7d 63%", "?" for a window without a reading, or the state's label (``state_note``)."""
     text = Text()
-    note = HEALTH_NOTES.get(row.health)
+    note = state_note(row, last_error)
     if note is not None:
         _, label, role = note
         text.append(label, style=palette.sev_warn if role == "warn" else palette.muted)
@@ -353,12 +371,13 @@ def _usage_summary(row: Row, quota: Quota | None, now_ms: float, palette: Palett
 
 def compact_row_text(row: Row, quota: Quota | None, *, now_ms: float | None = None, palette: Palette = DARK,
                      routed: bool = False, width: int | None = None, show_tag: bool = True,
-                     plan: Plan | None = None) -> Text:
+                     plan: Plan | None = None, last_error: str | None = None) -> Text:
     """One line that never wraps: " 2  dev (me@example.test)  [Business]  th 85%  · Plus   5h 92% · 7d 63%".
 
     Claude Swap's mini row: the alias, the workspace tag when ``show_tag``, "(disabled)", the badges,
-    then the usage, with "(ahead)" on a weekly figure well ahead of the week's pace. With `width`, a
-    row too wide drops the routing note, then shortens the name, so the usage stays whole.
+    then the usage, with "(ahead)" on a weekly figure well ahead of the week's pace, or the state
+    that replaces it ("needs sign-in" for a login the usage endpoint refused, `last_error`). With
+    `width`, a row too wide drops the routing note, then shortens the name, so the usage stays whole.
     """
     now_ms = time.time() * 1000 if now_ms is None else now_ms
     slot = Text(f"{row.slot:>2}  ", style=f"bold {palette.muted}")
@@ -368,7 +387,7 @@ def compact_row_text(row: Row, quota: Quota | None, *, now_ms: float | None = No
         tail.append("  (disabled)", style=palette.muted)
     tail.append(_badges(row, plan, "  ", palette, now_ms))
     tail.append("   ")
-    tail.append(_usage_summary(row, quota, now_ms, palette))
+    tail.append(_usage_summary(row, quota, now_ms, palette, last_error))
     routing = Text("   ↳ last routed", style=palette.muted) if routed else Text()
     if width is not None and slot.cell_len + name.cell_len + tail.cell_len + routing.cell_len > width:
         routing = Text()
@@ -401,10 +420,11 @@ def panel_text(snapshot: Snapshot | None, quota_of: Callable[[Row], Quota | None
                compact: bool = True, max_lines: int | None = None, threshold: float | None = None,
                weekly_threshold: float | None = None, show_tag: Callable[[Row], bool] = lambda row: True,
                plan_of: Callable[[Row], Plan | None] = lambda row: None,
-               last_error_of: Callable[[Row], str | None] = lambda row: None) -> Text:
+               last_error_of: Callable[[Row], str | None] = lambda row: None,
+               error_code_of: Callable[[Row], str | None] = lambda row: None) -> Text:
     """The accounts panel: the selected account as a card (its bars ticked at the switch lines), the
-    others (when `compact`) as one-line rows. `show_tag` is ``ui.orgTag``'s rule for each row, and
-    `last_error_of` the card's last failure kind.
+    others (when `compact`) as one-line rows. `show_tag` is ``ui.orgTag``'s rule for each row,
+    `last_error_of` each row's last failure kind and `error_code_of` the code the server named.
 
     With `max_lines`, rows that do not fit are left out (never the card) and a last line counts them.
     """
@@ -420,10 +440,12 @@ def panel_text(snapshot: Snapshot | None, quota_of: Callable[[Row], Quota | None
             blocks.append(account_card_text(row, quota_of(row), width - 2, now_ms=now_ms, palette=palette,
                                             active=True, routed=routed, threshold=threshold,
                                             weekly_threshold=weekly_threshold, show_tag=show_tag(row),
-                                            plan=plan_of(row), last_error=last_error_of(row)))
+                                            plan=plan_of(row), last_error=last_error_of(row),
+                                            error_code=error_code_of(row)))
         elif compact:
             blocks.append(compact_row_text(row, quota_of(row), now_ms=now_ms, palette=palette, routed=routed,
-                                           width=width, show_tag=show_tag(row), plan=plan_of(row)))
+                                           width=width, show_tag=show_tag(row), plan=plan_of(row),
+                                           last_error=last_error_of(row)))
     if not blocks:
         return Text("no account selected", style=palette.muted)
     text = _join(blocks)
@@ -489,7 +511,8 @@ class AccountsPanel(Static):
         return panel_text(app.snapshot, app.quota, width, loading=app.loading, max_lines=max_lines,
                           palette=Palette.from_theme(app.current_theme), compact=self._compact,
                           threshold=app.threshold_pct, weekly_threshold=app.weekly_threshold_pct,
-                          show_tag=app.tag_shown, plan_of=app.plan, last_error_of=app.last_error)
+                          show_tag=app.tag_shown, plan_of=app.plan, last_error_of=app.last_error,
+                          error_code_of=app.error_code)
 
     def get_content_height(self, container: Size, viewport: Size, width: int) -> int:
         # Ask for the whole panel; the CSS max-height caps it and render() fits what is left.
@@ -514,7 +537,7 @@ class AccountCard(Static):
                                  active=snapshot is not None and _is(snapshot.selected, self.row),
                                  routed=snapshot is not None and _is(snapshot.last_routed, self.row),
                                  show_tag=app.tag_shown(self.row), plan=app.plan(self.row),
-                                 last_error=app.last_error(self.row))
+                                 last_error=app.last_error(self.row), error_code=app.error_code(self.row))
 
 
 class AccountItem(ListItem):

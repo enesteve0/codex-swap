@@ -37,7 +37,7 @@ from .logging_config import log_switch
 from .pool import paths, store
 from .proxy import policy
 from .usage import FetchOutcome, request_blocker
-from .usage_store import UsageEntry, UsageStore, collect_usage, replan_new_active
+from .usage_store import UsageEntry, UsageStore, collect_usage, credential_fingerprint, replan_new_active
 
 # Freshen targets whose access token expires within this window (Claude Swap's number): the
 # routers refresh a token one minute before it expires, so a target switched to is never one a
@@ -294,9 +294,13 @@ class PoolSource:
             account = self._account(account_key)
             if account is None or request_blocker(account, self.store.clock() * 1000) != USAGE_TOKEN_EXPIRED:
                 continue
-            claims = self.store.reserve([account_key], respect_plans=False, repair_overslept=scheduled)
+            fingerprints = {account_key: credential_fingerprint(account)}
+            claims = self.store.reserve([account_key], respect_plans=False, repair_overslept=scheduled,
+                                        fingerprints=fingerprints)
             if not claims:
-                continue  # Backing off from a failed attempt, or another collector is reading it.
+                # Backing off from a failed attempt, another collector is reading it, or the usage
+                # endpoint refused this credential for good (only a new one is asked again).
+                continue
             status = "transient"
             try:
                 status = self.freshen(account_key)
@@ -304,7 +308,7 @@ class PoolSource:
                 if status == "ok" and (fresh is None or request_blocker(fresh, self.store.clock() * 1000) is not None):
                     status = "transient"  # Nothing readable came back: a failed attempt.
             finally:
-                self.store.record({account_key: _REFRESH_OUTCOMES[status]}, claims)
+                self.store.record({account_key: _REFRESH_OUTCOMES[status]}, claims, fingerprints=fingerprints)
             statuses[account_key] = status
         return statuses
 

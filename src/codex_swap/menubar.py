@@ -565,12 +565,13 @@ def active_usage_age(snapshot: MenuSnapshot, now: float | None = None) -> float 
 
 def _account_display_usage(row: Any, account_usage: Any, now: float) -> Usage:
     """What a row shows (Claude Swap's _account_display_usage): the note for a sentinel state (an
-    expired token, a disabled account, a login to sign in again), else the reading ``coswap list``
-    shows (the stored one or codex-multi-auth's newer cached quota), else None."""
-    from .switcher import SENTINEL_NOTES
-    entry = account_usage.entry
-    if entry.sentinel is not None:
-        return SENTINEL_NOTES.get(entry.sentinel, entry.sentinel).format(slot=row.slot)
+    expired token, a disabled account, a login to sign in again, or one the usage endpoint refused),
+    else the reading ``coswap list`` shows (the stored one or codex-multi-auth's newer cached quota),
+    else None. The row shows the state; the note with its fix is the row's tooltip."""
+    from .switcher import account_note
+    note = account_note(account_usage.entry, row.slot)
+    if note is not None:
+        return note
     shown = account_usage.display(now)
     if shown is None or (shown.five_hour is None and shown.weekly is None):
         return None

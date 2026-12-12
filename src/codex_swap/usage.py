@@ -7,8 +7,10 @@ No request is made with a credential that is disabled, invalidated, expired or m
 
 Each request ends in a `FetchOutcome`, so the usage store (`usage_store.py`) can tell a
 reading from a 429, another HTTP failure or a network failure, the way Claude Swap's
-oauth._classify_usage_error does (realiti4/claude-swap, MIT). `fetch_quotas` keeps the
-original all-in-one shape: every failure reads as unavailable.
+oauth._classify_usage_error does (realiti4/claude-swap, MIT). A 401, 402 or 403 is told apart
+further by the code its error body names (`classify_auth`): a revoked login, a deactivated
+workspace or account, or an unexplained 401. Only the kind and the code are kept, never the body.
+`fetch_quotas` keeps the original all-in-one shape: every failure reads as unavailable.
 """
 from __future__ import annotations
 
@@ -32,6 +34,25 @@ from .pool._js import js_trim
 CHATGPT_BASE = "https://chatgpt.com/backend-api"
 _AUTH_CLAIM = "https://api.openai.com/auth"
 _ORG = re.compile(r"^org-", re.IGNORECASE)
+
+# The usage endpoint's answers about the saved login (classify_auth). The definitive ones stop every
+# request until the saved credential changes; an unexplained 401 is retried less often first, then
+# stops too (usage_store.AUTH_UNKNOWN_BACKOFF_S).
+AUTH_REVOKED = "auth-revoked"
+WORKSPACE_DEACTIVATED = "workspace-deactivated"
+ACCOUNT_DEACTIVATED = "account-deactivated"
+AUTH_UNKNOWN = "auth-unknown"
+AUTH_STOP_KINDS = frozenset({AUTH_REVOKED, WORKSPACE_DEACTIVATED, ACCOUNT_DEACTIVATED})
+AUTH_KINDS = AUTH_STOP_KINDS | {AUTH_UNKNOWN}
+AUTH_STATUSES = frozenset({401, 402, 403})
+# The server codes behind each definitive kind.
+_REVOKED_CODES = frozenset({"token_revoked", "token_invalidated"})
+_WORKSPACE_CODES = frozenset({"deactivated_workspace"})
+_ACCOUNT_CODES = frozenset({"account_deactivated", "account_suspended", "account_deleted"})
+# What may be kept of a server's code: an identifier, never a sentence or markup from the body.
+ERROR_CODE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}")
+# An error body is read only this far: enough for any JSON error, never an unbounded download.
+ERROR_BODY_MAX_BYTES = 64 * 1024
 
 
 def _claims(token: object) -> dict[str, Any]:
@@ -113,13 +134,15 @@ class FetchOutcome:
 
     - a reading: ``quota`` set;
     - a failed request: ``error`` set ("http-429", "http-<status>", "timeout", "tls-cert", "network",
-      "bad-response" or "identity-mismatch"), with the server's ``Retry-After`` when it sent one;
+      "bad-response", "identity-mismatch", or for a 401, 402 or 403 one of AUTH_KINDS), with the
+      server's ``Retry-After`` when it sent one and the ``code`` its error body named;
     - no request: ``skipped`` names why (an unusable credential, or the pass was cancelled).
     """
     quota: Quota | None = None
     error: str | None = None
     retry_after_s: float | None = None
     skipped: str | None = None
+    code: str | None = None
 
 
 class _UnexpectedIdentity(Exception):
@@ -177,6 +200,60 @@ def classify_error(error: BaseException) -> tuple[str, float | None]:
     return type(error).__name__, None
 
 
+def _error_code(body: object) -> str | None:
+    """The code an error body names: ``error.code`` (``error`` an object), ``error`` (a string),
+    ``detail.code``, or a top-level ``code``. Only an identifier (ERROR_CODE) is taken."""
+    if not isinstance(body, dict):
+        return None
+    error, detail = body.get("error"), body.get("detail")
+    for value in (error.get("code") if isinstance(error, dict) else error,
+                  detail.get("code") if isinstance(detail, dict) else None, body.get("code")):
+        if isinstance(value, str) and ERROR_CODE.fullmatch(value.strip()):
+            return value.strip()
+    return None
+
+
+def classify_auth(status: int, body: bytes) -> tuple[str, str | None]:
+    """``(kind, code)`` for a 401, 402 or 403 from the usage endpoint, by the code its error body
+    names (``code`` is None when it names none):
+
+    - AUTH_REVOKED: ``token_revoked`` or ``token_invalidated``, or a body that says the token was
+      invalidated (auth.refresh's phrases, which judge a refused refresh the same way);
+    - WORKSPACE_DEACTIVATED: ``deactivated_workspace`` on a 402 or 403;
+    - ACCOUNT_DEACTIVATED: ``account_deactivated``, ``account_suspended`` or ``account_deleted``;
+    - AUTH_UNKNOWN: any other 401;
+    - otherwise ``http-<status>``: a 402 or 403 without a known code stays an ordinary failure (a
+      403 can be an edge proxy's challenge page).
+
+    The body is only parsed here: never kept, logged or shown."""
+    from .auth.refresh import is_invalidation  # Late: importing auth loads the sign-in code.
+    text = body.decode("utf-8", "replace")
+    try:
+        parsed = json.loads(text)
+    except (ValueError, RecursionError):
+        parsed = None
+    code = _error_code(parsed)
+    known = code.lower() if code else None
+    if known in _REVOKED_CODES or is_invalidation(text):
+        return AUTH_REVOKED, code
+    if known in _WORKSPACE_CODES and status in (402, 403):
+        return WORKSPACE_DEACTIVATED, code
+    if known in _ACCOUNT_CODES:
+        return ACCOUNT_DEACTIVATED, code
+    if status == 401:
+        return AUTH_UNKNOWN, code
+    return f"http-{status}", code
+
+
+def _error_body(error: urllib.error.HTTPError) -> bytes:
+    """At most ERROR_BODY_MAX_BYTES of an error response's body; nothing when it cannot be read."""
+    try:
+        body = error.read(ERROR_BODY_MAX_BYTES)
+    except Exception:  # noqa: BLE001 - an unreadable body names no code
+        return b""
+    return body if isinstance(body, bytes) else b""
+
+
 def _plan_type(body: Mapping[str, Any]) -> str | None:
     plan = body.get("plan_type")
     return js_trim(clean(plan))[:40] or None if isinstance(plan, str) else None
@@ -203,9 +280,13 @@ def fetch_usage(account: Mapping[str, Any], *, base: str = CHATGPT_BASE, timeout
             raise _UnexpectedIdentity()
     except Exception as error:  # noqa: BLE001 - every failure becomes a classified outcome
         kind, retry_after = classify_error(error)
-        if isinstance(error, urllib.error.HTTPError) and error.fp is not None:
-            error.close()
-        return FetchOutcome(error=kind, retry_after_s=retry_after)
+        code = None
+        if isinstance(error, urllib.error.HTTPError):
+            if error.code in AUTH_STATUSES:
+                kind, code = classify_auth(error.code, _error_body(error))
+            if error.fp is not None:
+                error.close()
+        return FetchOutcome(error=kind, retry_after_s=retry_after, code=code)
     limits = body.get("rate_limit") if isinstance(body.get("rate_limit"), dict) else {}
     windows = place_windows([_reading(limits.get("primary_window")), _reading(limits.get("secondary_window"))])
     return FetchOutcome(quota=Quota(observed_at=time.time() * 1000, five_hour=windows.get("five_hour"),

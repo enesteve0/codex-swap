@@ -64,6 +64,12 @@ SENTINEL_NOTES = {
     "no-workspace": "workspace disabled or missing — sign in again: coswap add {slot}",
     "no-token": "no saved access token — sign in again: coswap add {slot}",
     "no-user": "the saved token names no user — sign in again: coswap add {slot}",
+    # The usage endpoint refused the saved login (usage.AUTH_KINDS): the state, then its fix. The
+    # first three stop every request until the login changes; the last is retried less often.
+    "auth-revoked": "Needs sign-in — coswap add {slot}",
+    "workspace-deactivated": "Workspace disabled — the server reports this workspace deactivated",
+    "account-deactivated": "Account deactivated — sign in again with coswap add {slot}",
+    "auth-unknown": "Login refused — retried less often; if it lasts, sign in again: coswap add {slot}",
 }
 
 ERROR_NOTES = {
@@ -75,10 +81,40 @@ ERROR_NOTES = {
     "invalid_grant": "the refresh token was refused — sign in again with 'coswap add'",
     "lease-busy": "another process was refreshing this login; retried after a backoff",
     "refresh-failed": "the token refresh failed; retried after a backoff",
+    # The usage endpoint's refusals of the saved login (usage.classify_auth).
+    "auth-revoked": "the server revoked the saved login — sign in again with 'coswap add'",
+    "workspace-deactivated": "the server reports the workspace deactivated",
+    "account-deactivated": "the server reports the account deactivated — sign in again with 'coswap add'",
+    "auth-unknown": ("the server refused the saved login — asked again after 30 minutes, 2 hours and "
+                     "6 hours, then not until the login changes"),
+    "http-401": "the server refused the saved login (HTTP 401)",
+    "http-403": "the server refused the request (HTTP 403), possibly a network filter; retried after a backoff",
 }
 
 _HEALTH_SKIP = {"Workspace disabled": "workspace disabled", "Needs sign-in": "needs sign-in",
                 "Cooling down": "cooling down"}
+# A saved login the usage endpoint refused for good (usage.AUTH_STOP_KINDS) is skipped by every
+# strategy, as the auto-switch engine never picks it; the reason, and whether signing in fixes it.
+_REFUSAL_SKIP = {"auth-revoked": ("needs sign-in", True), "workspace-deactivated": ("workspace disabled", False),
+                 "account-deactivated": ("account deactivated", True)}
+
+
+def auth_note(kind: str, code: str | None, slot: int) -> str:
+    """The note for a refusal of the saved login (usage.AUTH_KINDS), with the server's code when it
+    named one: "Needs sign-in — coswap add 2 (token_revoked)". ``coswap list``, ``status``, the
+    dashboard and the menu bar show the same words."""
+    note = SENTINEL_NOTES[kind].format(slot=slot)
+    return f"{note} ({code})" if code else note
+
+
+def account_note(entry: Any, slot: int) -> str | None:
+    """Why an account shows no usage of its own: a sentinel's note (a credential that allows no
+    request, or a refusal that stops them), or a standing refusal of the login that is still being
+    retried; None when its readings speak for themselves. ``entry`` is a usage_store.UsageEntry."""
+    refusal = entry.auth_failure
+    if entry.sentinel is not None and entry.sentinel != refusal:
+        return SENTINEL_NOTES.get(entry.sentinel, entry.sentinel).format(slot=slot)
+    return auth_note(refusal, entry.error_code, slot) if refusal is not None else None
 
 
 def _confirmable() -> bool:
@@ -176,14 +212,17 @@ def last_seen_note(quota: Quota | None, now_ms: float) -> str | None:
 
 
 def usage_lines(account_usage: AccountUsage, row: Row, now_s: float) -> list[str]:
-    """The styled lines under one account: a state note, the windows with their resets, or "usage
-    unavailable" with the last failure. A reading older than three minutes carries its age."""
+    """The styled lines under one account: a state note (``account_note``: a credential that allows
+    no request, or the usage endpoint's refusal of the login) with the last reading, the windows
+    with their resets, or "usage unavailable" with the last failure. A reading older than three
+    minutes carries its age."""
     now_ms = now_s * 1000
     entry = account_usage.entry
     shown = account_usage.display(now_s)
     readable = shown is not None and (shown.five_hour is not None or shown.weekly is not None)
-    if entry.sentinel is not None:
-        out = [dimmed(SENTINEL_NOTES.get(entry.sentinel, entry.sentinel).format(slot=row.slot))]
+    note = account_note(entry, row.slot)
+    if note is not None:
+        out = [dimmed(note)]
         seen = last_seen_note(shown, now_ms) if readable else None
         if seen is not None:
             out.append(f"{dimmed('└')} {muted(seen)}")
@@ -296,7 +335,8 @@ def _usage_json(account_usage: AccountUsage, now_s: float) -> dict[str, Any]:
     else:
         out.update(json_output.last_good_usage_fields(entry.last_good, entry.fetched_at, entry.age_s, now_ms))
         out.update(json_output.usage_failure_fields(status, entry.last_error,
-                                                    entry.backoff_until if entry.in_backoff(now_s) else None))
+                                                    entry.backoff_until if entry.in_backoff(now_s) else None,
+                                                    entry.error_code))
     return out
 
 
@@ -519,6 +559,12 @@ def _after_switch(backend: LocalBackend, target: Row, verb: str = "Switched to")
     print()
 
 
+def _refusal(decisions: dict[str, Quota | str | None], row: Row) -> str | None:
+    """The row's decision value when it is a definitive refusal of its saved login, else None."""
+    value = decisions.get(key(row.ref))
+    return value if isinstance(value, str) and value in _REFUSAL_SKIP else None
+
+
 def select_best(items: list[Row], current: Row | None,
                 decisions: dict[str, Quota | str | None]) -> tuple[Row | None, str]:
     """The ``best`` strategy's target relative to the current account (Claude Swap's
@@ -526,10 +572,10 @@ def select_best(items: list[Row], current: Row | None,
 
     Returns (row, "") to switch, or (None, note) with note one of "none", "current-unavailable",
     "no-comparison", "incomplete-comparison", "stay" and "exhausted". Ties stay put; among equal
-    candidates the earliest slot wins.
+    candidates the earliest slot wins. A login the usage endpoint refused for good is no candidate.
     """
     others = [row for row in items if (current is None or row.ref != current.ref)
-              and row.enabled and row.health == "Ready"]
+              and row.enabled and row.health == "Ready" and _refusal(decisions, row) is None]
     if not others:
         return None, "none"
 
@@ -605,7 +651,8 @@ def switch(backend: LocalBackend, *, strategy: str | None = None, as_json: bool 
         print(dimmed(message))
         return None
     n = current.slot if current else "?"
-    decisions = backend.switch_decisions(items) if strategy is not None else {}
+    # Bare rotation asks for no usage, but reads the store (no request) for logins it must skip.
+    decisions = backend.switch_decisions(items, store_only=strategy is None)
 
     if strategy == "best":
         target, note = select_best(items, current, decisions)
@@ -631,8 +678,12 @@ def switch(backend: LocalBackend, *, strategy: str | None = None, as_json: bool 
     exhausted: list[Row] = []
     for candidate in order:
         reason = "disabled" if not candidate.enabled else _HEALTH_SKIP.get(candidate.health)
+        sign_in = candidate.health == "Needs sign-in"
+        refusal = _refusal(decisions, candidate) if reason is None else None
+        if refusal is not None:
+            reason, sign_in = _REFUSAL_SKIP[refusal]
         if reason is not None:
-            hint = f", sign in again with coswap add {candidate.slot}" if candidate.health == "Needs sign-in" else ""
+            hint = f", sign in again with coswap add {candidate.slot}" if sign_in else ""
             if as_json:
                 warnings.append(f"Skipped Account-{candidate.slot} ({reason})")
             else:
