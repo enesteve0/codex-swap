@@ -234,10 +234,11 @@ def upstream():
 
 @pytest.fixture
 def refreshes(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    calls: dict[str, Any] = {"fresh": [], "sync": 0, "fail": {}}
+    calls: dict[str, Any] = {"fresh": [], "sync": 0, "fail": {}, "codex_home": []}
 
-    def ensure_fresh(saved: dict, *, pool_path: str | None = None, **_: Any) -> dict:
+    def ensure_fresh(saved: dict, *, pool_path: str | None = None, codex_home: str | None = None, **_: Any) -> dict:
         calls["fresh"].append(saved["accessToken"])
+        calls["codex_home"].append(codex_home)
         if saved["accessToken"] in calls["fail"]:
             raise calls["fail"][saved["accessToken"]]
         return saved
@@ -467,13 +468,16 @@ def test_a_transport_error_before_headers_cools_down_and_moves_on(proxy, upstrea
     assert before + 6_000 <= saved["coolingDownUntil"] <= now_ms() + 6_000
 
 
-# Every route Codex Swap routes, as Codex sends it, and whether it may move to another account.
+# Every kind of route Codex Swap routes (route()), as Codex sends it, and whether it may move to
+# another account.
 ROUTES = {
     "responses": (lambda handle: turn(handle, "turn"), True),
     "models": (lambda handle: call(handle, "/models?client_version=0.172.0", method="GET"), False),
     "images": (lambda handle: call(handle, "/v1/images/generations", payload={"prompt": "a fixture"}), False),
-    "search": (lambda handle: call(handle, "/alpha/search", payload={"q": "fixture"}), False),
+    "transcribe": (lambda handle: call(handle, "/transcribe", payload={"audio": "fixture"}), False),
     "thread goal": (lambda handle: call(handle, "/thread/goal/get?thread_id=t1", method="GET"), False),
+    "search": (lambda handle: call(handle, "/alpha/search", payload={"q": "fixture"}), False),
+    "realtime": (lambda handle: call(handle, "/v1/realtime/calls", payload={"sdp": "fixture"}), False),
 }
 PLAIN_401_REPLY = reply(401, {"error": {"message": "Unauthorized"}})
 
@@ -509,6 +513,14 @@ def test_no_pool_login_problem_ever_reaches_codex_as_a_401(proxy, upstream, pool
     saved = read_pool(pool_path)["accounts"][0]
     assert (saved.get("authInvalidationErrorCode"), saved["cooldownReason"]) == (
         "token_invalidated" if kind == "invalidated" else None, "auth-failure")
+
+
+def test_the_router_refreshes_with_its_own_codex_home(proxy, two, refreshes, temp_home):
+    """The Codex home the router was started with, resolved once, is the one whose auth.json the refresh
+    compares against, so a login that is also Codex's own is never refreshed by the router."""
+    assert turn(proxy, "turn").status == 200
+    assert call(proxy, "/models", method="GET").status == 200
+    assert refreshes["codex_home"] == [str(temp_home / ".codex")] * 2
 
 
 def test_a_capacity_429_costs_the_account_nothing_and_the_next_request_stays_on_it(proxy, upstream, pool_path, two):

@@ -274,7 +274,8 @@ Deliberate differences, following PRODUCT.md:
 - Managed launches use Codex's native mode, so conversations stay under the `openai` provider
   and Codex's own ChatGPT login must be valid. Codex refuses overrides of its built-in provider,
   and API-key mode forces an onboarding that writes auth.json, so there is no login-free native
-  launch. Nothing else in Codex Swap uses Codex's own login.
+  launch. Nothing else in Codex Swap uses Codex's own login; the token refresh only reads
+  `auth.json` to leave that login for Codex to refresh (see "Dead logins" below).
 - The launcher refuses `-c` overrides of the router settings, forwards SIGTERM/SIGHUP to Codex,
   and resolves Codex from CODEX_SWAP_REAL_CODEX_BIN or PATH only.
 
