@@ -224,7 +224,8 @@ def test_an_error_body_is_read_only_so_far_and_never_raises() -> None:
     from codex_swap.usage import ERROR_BODY_MAX_BYTES, classify_auth
     padded = json.dumps({"code": "token_revoked", "padding": "x" * ERROR_BODY_MAX_BYTES}).encode()
     assert classify_auth(401, padded[:ERROR_BODY_MAX_BYTES]) == ("auth-unknown", None)  # Cut short: no JSON.
-    assert classify_auth(401, b"[" * 100_000 + b"]" * 100_000) == ("auth-unknown", None)  # Too deep to parse.
+    # Too deep to parse: json raises RecursionError (at this depth on every supported Python).
+    assert classify_auth(401, b"[" * 1_000_000 + b"]" * 1_000_000) == ("auth-unknown", None)
     assert classify_auth(401, json.dumps({"code": "x" * 65}).encode()) == ("auth-unknown", None)
     assert classify_auth(401, json.dumps({"code": "token_revoked\x1b[2J"}).encode()) == ("auth-unknown", None)
 
