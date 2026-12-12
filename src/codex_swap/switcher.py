@@ -64,6 +64,12 @@ SENTINEL_NOTES = {
     "no-workspace": "workspace disabled or missing — sign in again: coswap add {slot}",
     "no-token": "no saved access token — sign in again: coswap add {slot}",
     "no-user": "the saved token names no user — sign in again: coswap add {slot}",
+    # The usage endpoint refused the saved login (usage.AUTH_KINDS): the state, then its fix. The
+    # first three stop every request until the login changes; the last is retried less often.
+    "auth-revoked": "Needs sign-in — coswap add {slot}",
+    "workspace-deactivated": "Workspace disabled — the server reports this workspace deactivated",
+    "account-deactivated": "Account deactivated — sign in again with coswap add {slot}",
+    "auth-unknown": "Login refused — retried less often; if it lasts, sign in again: coswap add {slot}",
 }
 
 ERROR_NOTES = {
@@ -73,12 +79,63 @@ ERROR_NOTES = {
     "identity-mismatch": "the usage response named another user or workspace",
     # A live auto-switch loop's refresh of an expired account before reading its usage failed.
     "invalid_grant": "the refresh token was refused — sign in again with 'coswap add'",
+    "lease-orphaned": "a refresh was interrupted — sign in again with 'coswap add'",
+    "codex-login": ("this login is also Codex's own sign-in, which Codex refreshes itself; sign it in again "
+                    "with 'coswap add' to give the pool its own login"),
     "lease-busy": "another process was refreshing this login; retried after a backoff",
     "refresh-failed": "the token refresh failed; retried after a backoff",
+    # The usage endpoint's refusals of the saved login (usage.classify_auth).
+    "auth-revoked": "the server revoked the saved login — sign in again with 'coswap add'",
+    "workspace-deactivated": "the server reports the workspace deactivated",
+    "account-deactivated": "the server reports the account deactivated — sign in again with 'coswap add'",
+    "auth-unknown": ("the server refused the saved login — asked again after 30 minutes, 2 hours and "
+                     "6 hours, then not until the login changes"),
+    "http-401": "the server refused the saved login (HTTP 401)",
+    "http-403": "the server refused the request (HTTP 403), possibly a network filter; retried after a backoff",
 }
 
 _HEALTH_SKIP = {"Workspace disabled": "workspace disabled", "Needs sign-in": "needs sign-in",
                 "Cooling down": "cooling down"}
+# A saved login the usage endpoint refused for good (usage.AUTH_STOP_KINDS) is skipped by every
+# strategy, as the auto-switch engine never picks it; the reason, and whether signing in fixes it.
+_REFUSAL_SKIP = {"auth-revoked": ("needs sign-in", True), "workspace-deactivated": ("workspace disabled", False),
+                 "account-deactivated": ("account deactivated", True)}
+
+
+def auth_note(kind: str, code: str | None, slot: int) -> str:
+    """The note for a refusal of the saved login (usage.AUTH_KINDS), with the server's code when it
+    named one: "Needs sign-in — coswap add 2 (token_revoked)". ``coswap list``, ``status``, the
+    dashboard and the menu bar show the same words."""
+    note = SENTINEL_NOTES[kind].format(slot=slot)
+    return f"{note} ({code})" if code else note
+
+
+# The auto-switch engine's refresh failures that leave an expired token expired until a new sign-in:
+# their note says why, where the expired token's "retries automatically" would mislead.
+STUCK_REFRESH_KINDS = frozenset({"invalid_grant", "lease-orphaned", "codex-login"})
+
+
+def stuck_refresh(entry: Any) -> str | None:
+    """The engine's refresh failure that keeps this account's expired token expired, if that is why it
+    allows no request; else None. ``entry`` is a usage_store.UsageEntry."""
+    if entry.sentinel == "token-expired" and entry.last_error in STUCK_REFRESH_KINDS:
+        return entry.last_error
+    return None
+
+
+def account_note(entry: Any, slot: int) -> str | None:
+    """Why an account shows no usage of its own: a sentinel's note (a credential that allows no
+    request, or a refusal that stops them), or a standing refusal of the login that is still being
+    retried; None when its readings speak for themselves. An expired token the engine could not
+    refresh for good (STUCK_REFRESH_KINDS) shows that failure's note instead of the expired token's.
+    ``entry`` is a usage_store.UsageEntry."""
+    refusal = entry.auth_failure
+    stuck = stuck_refresh(entry)
+    if stuck is not None:
+        return ERROR_NOTES[stuck]
+    if entry.sentinel is not None and entry.sentinel != refusal:
+        return SENTINEL_NOTES.get(entry.sentinel, entry.sentinel).format(slot=slot)
+    return auth_note(refusal, entry.error_code, slot) if refusal is not None else None
 
 
 def _confirmable() -> bool:
@@ -94,6 +151,22 @@ def _ask(prompt: str) -> str | None:
         return input(prompt)
     except EOFError:
         return None
+
+
+# codex-multi-auth asks this after each sign-in (lib/cli.js promptAddAnotherAccount); worded here like
+# the other questions of the command line.
+ADD_ANOTHER = "Add another account? [y/N] "
+
+
+def add_another() -> bool:
+    """Whether to sign in one more account, asked after a sign-in that saved a login when stdin and
+    stdout are a terminal (never otherwise). Only y or yes is yes, and the end of input is no; Ctrl-C
+    is not caught, so it ends the command (exit 130)."""
+    try:
+        interactive = sys.stdin.isatty() and sys.stdout.isatty()
+    except (AttributeError, ValueError):
+        interactive = False
+    return interactive and (_ask(ADD_ANOTHER) or "").strip().lower() in ("y", "yes")
 
 
 def describe(row: Row) -> str:
@@ -176,14 +249,17 @@ def last_seen_note(quota: Quota | None, now_ms: float) -> str | None:
 
 
 def usage_lines(account_usage: AccountUsage, row: Row, now_s: float) -> list[str]:
-    """The styled lines under one account: a state note, the windows with their resets, or "usage
-    unavailable" with the last failure. A reading older than three minutes carries its age."""
+    """The styled lines under one account: a state note (``account_note``: a credential that allows
+    no request, or the usage endpoint's refusal of the login) with the last reading, the windows
+    with their resets, or "usage unavailable" with the last failure. A reading older than three
+    minutes carries its age."""
     now_ms = now_s * 1000
     entry = account_usage.entry
     shown = account_usage.display(now_s)
     readable = shown is not None and (shown.five_hour is not None or shown.weekly is not None)
-    if entry.sentinel is not None:
-        out = [dimmed(SENTINEL_NOTES.get(entry.sentinel, entry.sentinel).format(slot=row.slot))]
+    note = account_note(entry, row.slot)
+    if note is not None:
+        out = [dimmed(note)]
         seen = last_seen_note(shown, now_ms) if readable else None
         if seen is not None:
             out.append(f"{dimmed('└')} {muted(seen)}")
@@ -296,7 +372,8 @@ def _usage_json(account_usage: AccountUsage, now_s: float) -> dict[str, Any]:
     else:
         out.update(json_output.last_good_usage_fields(entry.last_good, entry.fetched_at, entry.age_s, now_ms))
         out.update(json_output.usage_failure_fields(status, entry.last_error,
-                                                    entry.backoff_until if entry.in_backoff(now_s) else None))
+                                                    entry.backoff_until if entry.in_backoff(now_s) else None,
+                                                    entry.error_code))
     return out
 
 
@@ -519,6 +596,12 @@ def _after_switch(backend: LocalBackend, target: Row, verb: str = "Switched to")
     print()
 
 
+def _refusal(decisions: dict[str, Quota | str | None], row: Row) -> str | None:
+    """The row's decision value when it is a definitive refusal of its saved login, else None."""
+    value = decisions.get(key(row.ref))
+    return value if isinstance(value, str) and value in _REFUSAL_SKIP else None
+
+
 def select_best(items: list[Row], current: Row | None,
                 decisions: dict[str, Quota | str | None]) -> tuple[Row | None, str]:
     """The ``best`` strategy's target relative to the current account (Claude Swap's
@@ -526,10 +609,10 @@ def select_best(items: list[Row], current: Row | None,
 
     Returns (row, "") to switch, or (None, note) with note one of "none", "current-unavailable",
     "no-comparison", "incomplete-comparison", "stay" and "exhausted". Ties stay put; among equal
-    candidates the earliest slot wins.
+    candidates the earliest slot wins. A login the usage endpoint refused for good is no candidate.
     """
     others = [row for row in items if (current is None or row.ref != current.ref)
-              and row.enabled and row.health == "Ready"]
+              and row.enabled and row.health == "Ready" and _refusal(decisions, row) is None]
     if not others:
         return None, "none"
 
@@ -605,7 +688,8 @@ def switch(backend: LocalBackend, *, strategy: str | None = None, as_json: bool 
         print(dimmed(message))
         return None
     n = current.slot if current else "?"
-    decisions = backend.switch_decisions(items) if strategy is not None else {}
+    # Bare rotation asks for no usage, but reads the store (no request) for logins it must skip.
+    decisions = backend.switch_decisions(items, store_only=strategy is None)
 
     if strategy == "best":
         target, note = select_best(items, current, decisions)
@@ -631,8 +715,12 @@ def switch(backend: LocalBackend, *, strategy: str | None = None, as_json: bool 
     exhausted: list[Row] = []
     for candidate in order:
         reason = "disabled" if not candidate.enabled else _HEALTH_SKIP.get(candidate.health)
+        sign_in = candidate.health == "Needs sign-in"
+        refusal = _refusal(decisions, candidate) if reason is None else None
+        if refusal is not None:
+            reason, sign_in = _REFUSAL_SKIP[refusal]
         if reason is not None:
-            hint = f", sign in again with coswap add {candidate.slot}" if candidate.health == "Needs sign-in" else ""
+            hint = f", sign in again with coswap add {candidate.slot}" if sign_in else ""
             if as_json:
                 warnings.append(f"Skipped Account-{candidate.slot} ({reason})")
             else:
@@ -731,8 +819,9 @@ def switch_to(backend: LocalBackend, identifier: str, *, force: bool = False, as
 
 
 def add_account(backend: LocalBackend, identifier: str | None, *, slot: int | None = None,
-                alias: str | None = None, assume_yes: bool = False) -> None:
-    """Browser sign-in for a new account, or again for a saved one, then the slot and alias.
+                alias: str | None = None, assume_yes: bool = False) -> bool:
+    """Browser sign-in for a new account, or again for a saved one, then the slot and alias. Returns
+    whether the sign-in saved a login (False when it was cancelled).
 
     Claude Swap's add_account with Codex's browser sign-in: the target slot and the alias are checked
     before the browser opens, and the alias again inside the login's pool transaction (so a conflict
@@ -777,7 +866,7 @@ def add_account(backend: LocalBackend, identifier: str | None, *, slot: int | No
     result = backend.sign_in(target, check=check)
     if result.ref is None:
         print(result.message)
-        return
+        return False
     moved_from = None
     if slot is not None:
         moved_from = _place(backend, result.ref, slot, assume_yes)
@@ -790,7 +879,7 @@ def add_account(backend: LocalBackend, identifier: str | None, *, slot: int | No
     row = next((r for r in after.accounts if r.ref == result.ref), None)
     if row is None:
         print(result.message)
-        return
+        return True
     if moved_from is not None and moved_from != row.slot:
         print(dimmed(f"Moved from slot {moved_from} → {row.slot}"))
     tag = muted(workspace_tag(row.workspace))
@@ -798,6 +887,7 @@ def add_account(backend: LocalBackend, identifier: str | None, *, slot: int | No
         print(f"{accent('Added')} Account {row.slot}: {row.email} {tag}")
     else:
         print(f"{accent('Updated credentials')} for Account {row.slot} ({row.email} {tag}).")
+    return True
 
 
 def _place(backend: LocalBackend, written: Any, slot: int, assume_yes: bool) -> int | None:

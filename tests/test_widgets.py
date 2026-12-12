@@ -205,6 +205,36 @@ def test_health_problems_replace_the_bars_with_a_warning_and_the_last_reading(he
     assert card(None, row=row).plain.splitlines() == [" 2  me@example.test  [Business]", f"    {line}"]
 
 
+@pytest.mark.parametrize(("kind", "code", "line", "label"), [
+    ("auth-revoked", "token_revoked", "⚠ Needs sign-in — coswap add 2 (token_revoked)", "needs sign-in"),
+    ("workspace-deactivated", "deactivated_workspace",
+     "⚠ Workspace disabled — the server reports this workspace deactivated (deactivated_workspace)",
+     "workspace disabled"),
+    ("account-deactivated", None, "⚠ Account deactivated — sign in again with coswap add 2", "account deactivated"),
+    ("auth-unknown", None, "⚠ Login refused — retried less often; if it lasts, sign in again: coswap add 2",
+     "login refused"),
+])
+def test_a_login_the_usage_endpoint_refused_replaces_the_bars_whatever_its_last_reading_said(
+        kind: str, code: str | None, line: str, label: str) -> None:
+    """A dead login never looks alive: its card says why, with the fix and the server's code, in
+    `coswap list`'s words, and its one-line row names the state instead of the old figures."""
+    old = fresh(0, 0, observed=NOW - 50 * MINUTE, unavailable=True)
+    text = card(old, width=140, last_error=kind, error_code=code)
+    assert text.plain.splitlines() == [" 2  me@example.test  [Business]", f"    {line}",
+                                       "    └ last seen 0% used · 50m ago"]
+    assert color_of(text, line).color == Style.parse(DARK.sev_warn).color
+    assert compact(old, last_error=kind).plain == f" 2  me@example.test  [Business]   {label}"
+    other = Row(ref=AccountRef("record-9", "ws-9"), slot=1, email="sel@example.test", workspace="Personal",
+                health="Ready", enabled=True)
+    panel = panel_text(Snapshot(accounts=[other, ROW], selected=other, last_routed=None, mode="pinned"),
+                       lambda row: old, 140, now_ms=NOW, show_tag=lambda row: False,
+                       last_error_of=lambda row: kind if row is ROW else None)
+    assert panel.plain.splitlines()[-1] == f" 2  me@example.test   {label}"
+    sign_in = replace(ROW, health="Needs sign-in")  # What the pool says comes first.
+    assert card(old, row=sign_in, last_error=kind).plain.splitlines()[1] == \
+        "    ⚠ re-login needed — choose Add account › Sign in again"
+
+
 def test_a_narrow_card_header_drops_notes_then_shortens_the_name_but_keeps_its_markers() -> None:
     long = Row(ref=ROW.ref, slot=2, email="firstname.lastname@company-domain.example", workspace="Personal workspace",
                health="Ready", enabled=True)

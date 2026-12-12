@@ -132,8 +132,8 @@ class Harness:
     freshen: Callable[..., Any] | None = None
     alive: Callable[[int], bool] | None = None
     events: list[AutoSwitchEvent] = field(default_factory=list)
-    # Account name -> the reading the fake usage endpoint answers with.
-    replies: dict[str, Reading] = field(default_factory=dict)
+    # Account name -> the reading the fake usage endpoint answers with, or a failed request's outcome.
+    replies: dict[str, Reading | FetchOutcome] = field(default_factory=dict)
     fetched: list[str] = field(default_factory=list)
     # (account name, access token) per usage request, so a test sees which credential a read used.
     tokens: list[tuple[str, str]] = field(default_factory=list)
@@ -168,6 +168,8 @@ class Harness:
         reading = self.replies.get(name)
         if reading is None:
             return FetchOutcome(error="http-500")
+        if isinstance(reading, FetchOutcome):
+            return reading
         now = self.clock()
         five = None if reading.five is None else Window(reading.five, (now + reading.five_reset) * 1000, 18000)
         weekly = None if reading.weekly is None else Window(reading.weekly, (now + reading.weekly_reset) * 1000, 604800)

@@ -17,6 +17,15 @@ select the workspace you want. To refresh an existing saved login, choose
 **Sign in again** with its account and workspace, or run `coswap add <slot>`.
 To cancel, choose **Back**; the dashboard returns without a change.
 
+To add several logins in a row, answer `y` when a saved sign-in asks
+`Add another account? [y/N]` in the terminal, after `coswap add` or the
+dashboard's **Add account**. The next sign-in starts at once and asks the
+browser for a fresh login instead of reusing its session; a login that is
+already saved is updated in place. Any other answer stops, and the dashboard
+comes back with the result. A cancelled or failed sign-in stops too. Ctrl-C at
+the question quits Codex Swap, from the dashboard too; the logins already
+saved stay. `coswap add` asks only when both stdin and stdout are a terminal.
+
 Managed sessions (`coswap run`) also need the official Codex CLI's own ChatGPT
 login, which is separate from your saved accounts. Codex keeps conversations
 under its built-in provider only while that login is valid. The supported
@@ -65,6 +74,24 @@ moves to the next eligible account before any reply reaches Codex. Once a
 reply has started, an interruption is shown as a failure and never replayed
 on another account. In pinned mode the selected account is the only one used.
 
+When the server rejects a request because the account's login was revoked,
+that request ends there, in automatic mode too: Codex shows `Account 2
+(you@example.com) needs sign-in — run coswap add 2. Your next request uses
+another account.` and does not retry. Codex Swap never presents another account's login in the same request
+right after a revocation, as codex-multi-auth does not, since that is how
+several accounts get deactivated in a row. The next request skips the account
+until you sign in again. A pinned account says only `Account 2
+(you@example.com) needs sign-in — run coswap add 2`, since the pin has no
+other account. Codex never mistakes a saved account's sign-in problem for its
+own, so it never renews its own login because of one.
+
+Codex Swap also never refreshes a saved account that holds the very login
+Codex itself is signed in with (Codex refreshes that one). A pinned account
+like that makes Codex show `Account 2 (you@example.com) is also Codex's own
+sign-in, which Codex refreshes itself; sign it in again with coswap add 2 to
+give the pool its own login.`; in automatic mode the request uses another
+account. Give the account a login of its own with `coswap add <slot>`.
+
 ### Auto-switch
 
 `coswap auto` is Claude Swap's auto-switch loop. Every minute (`--interval`,
@@ -76,7 +103,9 @@ with the most room. A target must be under every one of its lines and beat the
 current account by `autoswitch.hysteresisPct` points, and proactive switches
 are at least `--cooldown` seconds apart (300 by default). An account the
 router has marked rate-limited, is cooling down or needs sign-in is never a
-target, and such a marker on the pinned account is an immediate switch (a
+target, nor is one whose login the usage endpoint refused
+([When the server refuses a login](#when-the-server-refuses-a-login)), and
+such a marker on the pinned account is an immediate switch (a
 brief network-error cooldown, which the router retries through, is not). If the
 selected account's usage stays unreadable for `autoswitch.unhealthyTicks`
 polls, it fails over. `--strategy` picks the target: `best` (default),
@@ -88,8 +117,9 @@ pinned, the other accounts' saved tokens expire after some days. Before it
 reads such an account's usage, a live run refreshes its token through the
 same refresh lease codex-multi-auth uses, so the account stays a candidate
 (`--dry-run` never does, and `--once` leaves it to a running live loop). A
-login whose refresh token was revoked is quarantined until you sign in again
-with `coswap add`. The selected account is left to the router, which refreshes
+login whose refresh token was revoked, whose refresh was interrupted and left
+its lease behind, or that is also Codex's own sign-in, is quarantined until
+you sign in again with `coswap add`. The selected account is left to the router, which refreshes
 it on its next request. `list`, `status` and the dashboard never refresh a
 token.
 
@@ -158,14 +188,16 @@ and its 5h and 7d use: `⇄ work · 42% · 13%`. The menu, top to bottom:
 - **One row per account**: the slot, the alias and email, `(disabled)`, then
   the 5h and 7d use with the time to each reset, and `(ahead)` when the week is
   being used faster than it passes. An account that cannot be read says why
-  (`token expired`, `re-login needed`, `disabled`); hover it for the remedy.
+  (`token expired`, `re-login needed`, `disabled`, or a refused login's
+  `Needs sign-in`, `Workspace disabled`, `Account deactivated` or `Login
+  refused`); hover it for the remedy.
   The selected account is checked. Click another to pin it, as `coswap switch
   N` does.
 - **Rotate to next**, **Switch to best** and **Next available** are `coswap
   switch`, `coswap switch --strategy best` and `--strategy next-available`.
 - **Add account…** opens a Terminal window running `coswap add` (browser
   sign-in) in the menu bar's profile. The new account appears in the menu once
-  it is saved.
+  it is saved; answer `y` to `Add another account?` there to sign in more.
 - **Disable / enable account** and **Remove account** (after a confirmation)
   act on the account you pick. In the first, a check mark means disabled.
 - **Switch history** lists the last ten switches, manual and automatic, from
@@ -254,11 +286,14 @@ account's removal, a token refresh or signing in again to it keeps the session
 on the same account. (An entry saved by an old codex-multi-auth without a
 stored record id is the exception: signing in again gives it a new identity,
 so its session and mappings then treat it as gone.) If the account cannot serve a request (its limit is
-reached, it is disabled, it needs sign-in, or it has been removed), the request
+reached, it is disabled, or it has been removed), the request
 fails with `Pinned account 2 is currently unavailable (rate-limited); … the pin
 was set by this session's launcher, so relaunch to select a different
 account.` (or `The pinned account is currently unavailable (missing); …` once
-the account is gone). It never falls back to another account. A disabled
+the account is gone). If its login needs sign-in, it fails with `Account 2
+(you@example.com) needs sign-in — run coswap add 2` (or, for a login that is
+also Codex's own, the message above), and the session picks the account up
+again once you have signed in. It never falls back to another account. A disabled
 account is refused at launch, since every request would fail; enable it with
 `coswap enable` first. An email shared by two workspaces is an error rather
 than a question: use the slot or an alias.
@@ -329,7 +364,10 @@ whole.
 - A dimmed bar is stale: older than five minutes or kept after a failed
   refresh. The card header shows the reading's age, such as `· 12m ago`.
 - An account that needs sign-in, has a disabled workspace or is cooling down
-  shows that instead of bars, followed by its last reading.
+  shows that instead of bars, followed by its last reading. So does a login
+  the usage endpoint refused, in `list`'s words, for example
+  `⚠ Needs sign-in — coswap add 2 (token_revoked)`; its one-line row says
+  `needs sign-in`.
 
 `coswap list` prints each account as `2: dev (you@example.com) [Business]
 (active) · Plus`: the alias, the workspace tag (by default only where two
@@ -343,13 +381,37 @@ it come the windows the workspace reported, such as
 `├ 5h:  42%   resets 21:50         in 2h 13m`, with `(ahead)` on a weekly
 window used well ahead of the week and `· 12m ago` on a reading older than
 three minutes. An account Codex Swap cannot read says why instead (for example
-`re-login needed — sign in again: coswap add 3`) with its last reading, and
-`usage unavailable (http-429)` names the last failure. `list` and `status`
+`re-login needed — sign in again: coswap add 3`, or for a login the server
+refused `Needs sign-in — coswap add 3 (token_revoked)`) with its last reading,
+and `usage unavailable (http-429)` names the last failure. `list` and `status`
 read usage the way the dashboard does: from the shared usage cache, fetching
 only the readings that are due. `list` also warns when two entries hold the
 same login or report identical usage, and names running `coswap run`
 sessions with their accounts. A reset time should be interpreted as reported by
 the workspace.
+
+### When the server refuses a login
+
+The usage endpoint can refuse an account's saved login. Codex Swap then shows
+the state and its fix in `list`, `status`, the dashboard and the menu bar, with
+the code the server gave in parentheses (`usageErrorCode` in `--json`):
+
+| State | What it means | What to do |
+| --- | --- | --- |
+| Needs sign-in | The server revoked the saved login (`token_revoked`, `token_invalidated`), for example after a sign-out everywhere or a password change. | Sign in again: `coswap add N`, or Add account › Sign in again. |
+| Workspace disabled | The server reports the account's workspace deactivated (`deactivated_workspace`). | Ask the workspace's owner to reactivate it, or remove the account with `coswap remove N`. |
+| Account deactivated | The server reports the ChatGPT account deactivated, suspended or deleted. | If the account is restored, sign in again with `coswap add N`; otherwise remove it. |
+| Login refused | A 401 without a known reason. It may pass. | Wait, or sign in again with `coswap add N`. |
+
+The last reading of such an account is never used to decide a switch: the
+auto-switch engine never moves to it, and if it is the selected account, the
+engine fails over as for an unreadable one. `switch` skips the first three
+(and `--strategy best` all four). Codex Swap stops asking about the first
+three until the login changes. A `Login refused`
+account is asked again after 30 minutes, 2 hours and 6 hours; after that it
+reads as Needs sign-in. Signing in again, or a router refreshing the login,
+makes the next check read the account again. Nothing about it is written to
+the account pool: the state lives in Codex Swap's usage cache.
 
 ### Dashboard keys
 
@@ -517,7 +579,7 @@ when it lapses, the machine fetches for itself again.
 | `watch` | Open Watch accounts over the main menu; Escape returns to the menu. |
 | `auto [--once] [--dry-run] [--json] [--interval S] [--threshold PCT] [--weekly-threshold PCT] [--cooldown S] [--strategy NAME]` | Run the auto-switch loop, or one check with `--once`; see [Auto-switch](#auto-switch). Settings come from `settings.json`; flags override them for this run. |
 | `auto status`, `auto on` | Print the mode, the selection and whether an auto-switch loop is running and owns the pin; or clear the pin (return to automatic selection). |
-| `add [num\|email] [--slot N] [--alias NAME] [--yes]` | Add an account with browser sign-in, or sign in again to a saved entry. `--slot N` then moves it to slot N; if another account is there, it asks `Overwrite slot N? [y/N]` and removes that account on yes (`--yes` skips the question). `--alias` names it. Requires a terminal. |
+| `add [num\|email] [--slot N] [--alias NAME] [--yes]` | Add an account with browser sign-in, or sign in again to a saved entry. `--slot N` then moves it to slot N; if another account is there, it asks `Overwrite slot N? [y/N]` and removes that account on yes (`--yes` skips the question). `--alias` names it. Requires a terminal. When stdout is a terminal too, each saved sign-in then asks `Add another account? [y/N]`, and yes signs in the next account; the target, `--slot` and `--alias` apply to the first only. |
 | `remove <num\|email\|alias> [--yes]`, `rm` | Remove the saved entry after `Are you sure …? [y/N]`. Without a terminal, `--yes` is required. Its alias, settings and directory mappings go with it. Refused while a `coswap run` session uses the account. |
 | `enable <num\|email\|alias>`, `disable …` | Return a saved entry to routing, or hold it out (releasing its pin). |
 | `alias [<num\|email> <name> \| <num\|email> --unset]` | Set, clear or list short aliases. An alias works anywhere a slot or email does. |
@@ -555,10 +617,14 @@ is absent rather than null. `list --json` keeps its earlier fields (`mode`,
 `enabled` and `quota`) and adds Claude Swap's: `activeAccountNumber`, and per
 account `number`, `active`, `alias`, `disabled`, `threshold`, `plan`,
 `usageStatus` (`ok`, `unavailable`, `token_expired`, `relogin_required`,
-`disabled` or `no_credentials`), `usage` (`fiveHour` and `sevenDay` with
+`disabled`, `no_credentials`, `workspace_deactivated` or
+`account_deactivated`), `usage` (`fiveHour` and `sevenDay` with
 `pct`, `resetsAt`, `countdown` and `clock`, and weekly pace fields), its age,
 and beside a null `usage` the last reading (`lastGoodUsage`) and the failure
-(`usageError`, `usageRetryAt`), plus `duplicateAccountWarnings` and
+(`usageError`, the server's `usageErrorCode` when it gave one, and
+`usageRetryAt`; a login the server refused has `usageError` `auth-revoked`,
+`workspace-deactivated`, `account-deactivated` or `auth-unknown`), plus
+`duplicateAccountWarnings` and
 `lockstepUsageWarnings` when there are any. Each account in `list --json` also
 carries the ids the server gave it, `accountId` and `workspaceId` (added with
 `import-usage`, which matches on them, in place of Claude Swap's
@@ -634,6 +700,7 @@ output is not a terminal.
 | `run` says it needs a file-backed ChatGPT login | Make sure the official CLI completed ChatGPT sign-in using file credential storage in the same Codex home. |
 | Codex shows its "Sign in with ChatGPT" screen under `run` | Codex's own login has expired and could not be renewed. Sign in on that screen, or run `codex login`; your saved accounts are not affected. |
 | A saved account shows Needs sign-in | Sign in again from Add account, using the existing entry and its selected workspace. |
+| An account shows Workspace disabled, Account deactivated or Login refused | The usage endpoint refused its login; see [When the server refuses a login](#when-the-server-refuses-a-login). |
 | An account needs sign-in soon after an export or import | The same login was in use on two machines, and a refresh on one killed the other's copy. Sign in again (`coswap add <slot>`) on the machine that lost it, or import a newer export there. Use exports to move accounts, not to share them. |
 | `import` says the input is not UTF-8 text | It is probably an encrypted backup: decrypt it first, for example `gpg -d accounts.json.gpg \| coswap import -`. |
 | A switch says the workspace changed | Reopen the picker or rerun `list` and select the current entry. |
@@ -645,6 +712,8 @@ output is not a terminal.
 | A pin stays after `coswap auto --once` | A single check keeps its pin; run `coswap auto on`. The loop returns to automatic selection when it stops. |
 | The auto theme picks the wrong colors | The background is detected once at startup. Detection is skipped under tmux, GNU screen, Windows, and the Linux console, which use dark. Choose dark or light with Ctrl+T or `coswap theme dark`. |
 | Codex reports that no saved account is available | Every eligible account is disabled, needs sign-in, or is at its usage limit. Check Watch and Auto-switch view, or switch to an account that is ready. |
+| Codex says `Account 2 (…) needs sign-in — run coswap add 2` (with `Your next request uses another account.` when the pool is automatic) | The server revoked that account's login, its refresh token was refused (revoked, expired, or already used on another machine), or a refresh of it was interrupted. Run `coswap add 2`; the pin, a session and its mappings stay with the account. Codex's own login is not affected. |
+| Codex says `Account 2 (…) is also Codex's own sign-in`, an account's usage note says so, or `codex-swap.log` says `Not refreshing account #2: its login is also Codex's own sign-in` | That saved account holds the same login as Codex itself (codex-multi-auth can copy Codex's login into the pool). Codex Swap leaves it for Codex to refresh, since refreshing it here would sign Codex out, and a live auto-switch loop quarantines it. Run `coswap add 2` to give the saved account a login of its own. |
 | A command says the shell is inside a coswap run session | It was started from a Codex session with its own account, where account changes are refused. Run it from a normal shell, or `unset CODEX_SWAP_SESSION`. |
 | `remove` says an account has a live session-mode Codex instance | A `coswap run` session uses that account. Exit it, then remove the account. |
 | Codex says the pin was set by this session's launcher | The session's account cannot serve requests now. Wait for its reset, sign in again, or exit and run another account (`coswap run <account>`). |

@@ -100,9 +100,13 @@ class Quota:
     # only, so not part of equality.
     plan_at: float | None = field(default=None, compare=False)
     # Why the usage store's last request for this account failed, as a known failure kind
-    # (usage_store.failure_kind), for the card's "usage unavailable · …" note. Display only, so not
+    # (usage_store.failure_kind), for the card's "usage unavailable · …" note or, for the usage
+    # endpoint's refusal of the login (usage.AUTH_KINDS), the card's state line. Display only, so not
     # part of equality.
     last_error: str | None = field(default=None, compare=False)
+    # The code the server named with that failure ("token_revoked", ...), when it named one. Display
+    # only, so not part of equality.
+    error_code: str | None = field(default=None, compare=False)
 
 
 _CONTROLS = re.compile("[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")

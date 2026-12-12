@@ -17,7 +17,7 @@ files in their exact format, so both can run at the same time.
 | [`backend.py`](../src/codex_swap/backend.py), [`local.py`](../src/codex_swap/local.py) | The interface the dashboard and CLI share, and its real implementation. |
 | [`pool/`](../src/codex_swap/pool) | The shared pool: path resolution, normalization, serialization, the cross-process lock, and transactions. |
 | [`runtime_state.py`](../src/codex_swap/runtime_state.py) | Read-only cached quota and routing state from codex-multi-auth's runtime files. |
-| [`usage.py`](../src/codex_swap/usage.py) | Read-only usage requests, each ending in a reading or a classified failure (429, other HTTP status, network). |
+| [`usage.py`](../src/codex_swap/usage.py) | Read-only usage requests, each ending in a reading or a classified failure (429, a refusal of the saved login, other HTTP status, network). |
 | [`usage_store.py`](../src/codex_swap/usage_store.py), [`poll_policy.py`](../src/codex_swap/poll_policy.py) | The shared usage cache every surface reads, and the cadence that decides when an account is due. |
 | [`pace.py`](../src/codex_swap/pace.py) | Weekly pace: expected use, the ahead-of-pace test, and straight-line projections. |
 | [`autoswitch.py`](../src/codex_swap/autoswitch.py), [`autoswitch_pool.py`](../src/codex_swap/autoswitch_pool.py), [`lines.py`](../src/codex_swap/lines.py) | The auto-switch engine and its events, its view of the pool and the usage store, and the per-window switch lines. |
@@ -68,8 +68,9 @@ running routers apply it. Edits that only move rows leave the generation alone
 its own (`autoswitch` and `restore-auto`, see
 [The auto-switch engine](#the-auto-switch-engine)).
 
-Sign-in runs in the plain terminal after the dashboard exits, then the
-dashboard comes back with the result as a notification. A new entry gets the record identity the
+Sign-in runs in the plain terminal after the dashboard exits. Each sign-in that
+saved a login asks `Add another account?` there, as `coswap add` does, then the
+dashboard comes back with the last result as a notification. A new entry gets the record identity the
 router would derive; selection, pin, and generation are left unchanged. Display
 and script output contain only account labels, health, selection, quota
 projections and, in `list --json`, the server-side account and workspace ids;
@@ -197,7 +198,8 @@ file order:
 current refresh token is known dead, decided inside the transaction on the row
 as it is then: `authInvalidatedAt` (a refused refresh, or the router's
 invalidation), or an auto-switch quarantine entry whose fingerprint (the
-SHA-256 of the refresh token) is that row's current token. A quarantine read
+SHA-256 of the refresh token) is that row's current token. A quarantine for
+being Codex's own login does not count: that token still works. A quarantine read
 before the transaction can therefore never condemn a token that a refresh
 rotated meanwhile. After the transaction, the written accounts' quarantine
 entries are released (under the state lock, never inside the pool's) and their
@@ -210,7 +212,8 @@ A refresh in flight on an overwritten login, holding its lease, finds when it
 lands that the row's refresh token is no longer the one it spent. The refresh
 write then skips the row, as it does after a new sign-in
 (`refresh._persist_success`, `_persist_failure`), so neither its rotated token
-nor its failure lands on the imported login.
+nor its failure lands on the imported login, and the refresh hands back the
+imported login instead.
 
 `tests/test_transfer_oracle.py` loads the pool after new rows, a `--force`
 overwrite and an auto-heal in codex-multi-auth, compares each row's identity
@@ -244,7 +247,9 @@ or a token refresh keeps an account's history. Each row holds:
 - when the endpoint last answered 429;
 - the next-due plan and its interval;
 - a bounded claim while a request is in flight;
-- a hold (`heldUntil`) while another machine's readings are adopted.
+- a hold (`heldUntil`) while another machine's readings are adopted;
+- for a refusal of the saved login, the server's code and a fingerprint of the
+  credential it refused (see [Refused logins](#refused-logins)).
 
 It never holds a token, a header or a response body. Writes are atomic,
 0600, and made under `cache/.usage.lock`; network requests never run while the
@@ -261,10 +266,11 @@ recorded on that row as a failed read with backoff.) A request is a read-only
 GET of `/wham/usage` with the entry's saved access token, at most three at a
 time, each launched 0.25 seconds after the previous one, with bounded
 timeouts. The response's user and workspace must match before its quota is
-accepted. A failed request is classified as a 429, another HTTP status, a
-timeout, a network or certificate failure, an unreadable body or an identity
-mismatch. A failure updates the error and backoff fields and keeps the last
-good reading.
+accepted. A failed request is classified as a 429, a refusal of the saved
+login (a 401, 402 or 403, see [Refused logins](#refused-logins)), another HTTP
+status, a timeout, a network or certificate failure, an unreadable body or an
+identity mismatch. A failure updates the error and backoff fields and keeps the
+last good reading.
 
 Readings are placed by the window length the workspace reports: up to six
 hours is the five-hour window and six days or more is the weekly window.
@@ -285,10 +291,13 @@ When an account is due (`poll_policy.py`, Claude Swap's numbers):
 | After a 429 | floor 360 s, growing ×1.5 up to 1800 s, for 3600 s after the hold ends |
 | Never later than | the next window reset plus 60 s |
 | Failure backoff | 30 s × 2^(n-1), capped at 600 s; `Retry-After: 0` on a 429 waits 300 s; a longer 429 `Retry-After` gets 900 s on top, up to 4500 s |
+| A refused login (`auth-revoked`, `workspace-deactivated`, `account-deactivated`) | no request until the pool row's credential changes |
+| An unexplained 401 (`auth-unknown`) | 30 min, then 2 h, then 6 h; the next one counts as `auth-revoked` |
 
 A reading is trusted for switch decisions for 300 s, for up to 3600 s while
 its account is failing or waiting on its plan, and a reading kept through a
-429 until its earliest window reset, at most 7200 s. The switch line comes
+429 until its earliest window reset, at most 7200 s; never while the usage
+endpoint refuses the account's login. The switch line comes
 from `autoswitch.threshold` and `autoswitch.weeklyThreshold` in settings; the
 urgent rule applies to the selected account (the pin, else the router's
 cursor).
@@ -308,6 +317,61 @@ own router never does. A reading whose latest request failed is marked stale.
 time: the expected share of the window, "ahead" at 15 points over it, hidden
 for 24 hours after a reset, plus a straight-line exhaustion time and whether
 the window lasts to its reset.
+
+### Refused logins
+
+A 401, 402 or 403 from `/wham/usage` is told apart by the code its error body
+names (`usage.classify_auth`): `error.code` when `error` is an object, `error`
+when it is a string, `detail.code`, or a top-level `code`. Only an identifier
+is taken as a code. The body is read up to 64 KiB, parsed and dropped: only the
+kind and the code are kept or logged.
+
+| Kind | Response | Shown as |
+| --- | --- | --- |
+| `auth-revoked` | `token_revoked` or `token_invalidated`, or a body that says the token was invalidated (the phrases `auth/refresh.py` judges a refused refresh by) | Needs sign-in — coswap add N |
+| `workspace-deactivated` | `deactivated_workspace`, on a 402 or 403 | Workspace disabled |
+| `account-deactivated` | `account_deactivated`, `account_suspended` or `account_deleted` | Account deactivated — sign in again with coswap add N |
+| `auth-unknown` | any other 401 | Login refused |
+
+A 402 or 403 without a known code stays `http-<status>`, an ordinary failure
+with the usual backoff, since a 403 can be an edge proxy's challenge page.
+
+The store keeps a refusal with the credential it refused: the first 16 hex
+digits of a SHA-256 of the row's access and refresh tokens
+(`credentialFingerprint`, never the tokens), the server's code
+(`lastErrorCode`) and, for an unexplained 401, how many came in a row
+(`authFailures`). The fields are optional, so a `usage.json` written before
+them still loads, and the schema version stays 1. Every pass compares the
+stored fingerprint with the current pool row's:
+
+- While they match, the refusal stands. The first three kinds stop every
+  request: `_row_eligible` refuses the claim, for each surface's pass, the
+  engine's reads and its refresh of an expired account alike. An unexplained
+  401 waits 30 minutes, then 2 hours, then 6 hours, and the next one counts as
+  `auth-revoked`. A timeout or a 5xx in between keeps the refusal and backs
+  off as usual.
+- Once they differ, a new sign-in or a router's refresh has replaced the
+  credential. The refusal, its count and its wait are dropped as the row is
+  read, and the next pass reads the account.
+
+A standing refusal is never trusted for a decision, however recent the
+reading: the decision value is the kind (`UsageEntry.auth_failure`), a
+sentinel. The three definitive kinds are also the account's sentinel. They
+take the place of an expired token, but not of a disabled account or the
+pool's own sign-in mark. As a result:
+
+- The engine never picks such a login, because its headroom is unknown.
+- An active account with one fails over after `autoswitch.unhealthyTicks`
+  ticks, instead of the expired-token idle-hold.
+- `switch` (rotation, `next-available` and `best`) skips the definitive kinds.
+- The Auto-switch view's Next best lists every refused login last.
+
+`list`, `status`, the dashboard's cards and rows and the menu bar show the
+state, its fix and the server's code. `--json` gives the `usageStatus`
+(`relogin_required`, `workspace_deactivated`, `account_deactivated`, or
+`unavailable` for an unexplained 401), `usageError`, `usageErrorCode`, and
+`usageRetryAt` while a retry is planned. A refusal lives only in Codex Swap's
+`cache/usage.json`: polling never writes the pool.
 
 ### Readings from another machine
 
@@ -378,9 +442,11 @@ for a pin (`policy.pin_skip_reason`: its short network-error cooldown still
 lets a pin through, so a network blip does not move the pin). In automatic
 mode the router handles its own markers. Before a live switch, a target whose token expires
 within ten minutes is refreshed through `auth.refresh.ensure_fresh` (the
-shared lease); only an invalidated refresh token quarantines it, and the
-quarantine is released when a new sign-in changes the token. A dry run never
-refreshes, because a refresh writes the pool.
+shared lease); only a refresh token that cannot be refreshed here quarantines
+it (refused for good, locked for good by an interrupted refresh's lease, or
+also Codex's own login; see [Token refresh](#token-refresh)), and the
+quarantine is released when a new sign-in changes the token. A dry run never refreshes, because a refresh writes
+the pool.
 
 **Expired candidates are refreshed before they are read.** Neither router
 refreshes an account it is not using, and a live loop's pin keeps both on one
@@ -399,9 +465,12 @@ a time:
 - It freshens the account through `ensure_fresh` under the shared lease, and
   puts the new credential in the tick's snapshot, so the read uses it.
 - It settles the claim. After a refresh the claim is released for the read.
-  An invalidated refresh token is recorded as a failed read, and the engine
-  quarantines the account with its event, as at a switch. A held lease or any
-  other failure is recorded as a failed read (`lease-busy`, `refresh-failed`):
+  A refresh token that cannot be refreshed here is recorded as a failed read
+  (`invalid_grant`; `lease-orphaned` for a lease an interrupted refresh left
+  behind; `codex-login` for Codex's own login), and the engine quarantines the
+  account with its event, as at a switch. A held lease
+  or any other failure is recorded as a failed read (`lease-busy`,
+  `refresh-failed`):
   the account stays `token-expired` this tick, and the usage store's backoff
   spaces out the retries. A `coswap run` session's account is released
   untouched.
@@ -571,9 +640,11 @@ pseudo-terminal against the real `coswap tui`.
 `switcher.select_best`, with the command's own messages. A target is pinned
 through the app's ordinary `switch` edit, with its notice.
 
-Add account exits the app with a `LoginRequest`; the CLI runs browser sign-in in
-the plain terminal and relaunches the dashboard (refused, like Claude Swap's
-add actions, while another action runs). The themes are Claude Swap's `dark`,
+Add account exits the app with a `LoginRequest` (refused, like Claude Swap's
+add actions, while another action runs). The CLI runs browser sign-in
+(`Backend.sign_in`) in the plain terminal, asks `switcher.add_another` after
+each sign-in that saved a login (yes signs in a new account), and relaunches
+the dashboard with the last result. The themes are Claude Swap's `dark`,
 `light` and `auto` (`Backend.theme` returns `ui.theme`; a saved `system`
 reads as auto), and Ctrl+T cycles them in that order. For the auto theme, the
 dashboard asks the terminal for its background (OSC 11, then DA1 as an ordered
@@ -605,14 +676,112 @@ screen, for `TERM=dumb` or `linux`, and without a terminal; those cases use dark
    buffering.
 5. Only before any response byte reaches Codex, and only in automatic mode, a
    request moves to the next eligible account after a usage-limit 429, a 401
-   without a token-invalidation message, a transport error, or a failed token
-   refresh. Rate-limit markers, cooldowns, invalidation, and the cursor are
-   written as codex-multi-auth writes them. Capacity 429s and server errors pass
-   through for Codex's own retries. No usable account is reported as a 429.
+   that does not invalidate the login, a transport error, or a failed token
+   refresh. A 401 that invalidates the login ends the request instead, as in
+   codex-multi-auth. Rate-limit markers, cooldowns, invalidation, and the
+   cursor are written as codex-multi-auth writes them. Capacity 429s and
+   server errors (also an overload reported inside a started stream) pass
+   through for Codex's own retries and cost the account nothing. No usable
+   account is reported as a 429; a request a revoked login ended, and a pin
+   that needs sign-in or is also Codex's own login, as a 400. A pool
+   account's problem is never a 401 (see [What Codex is told](#what-codex-is-told)).
 6. Token refresh takes codex-multi-auth's cross-process refresh lease, so the
    two routers never spend the same single-use refresh token. The router never
-   copies Codex's own login into the pool, and Codex Swap never writes
-   `auth.json`, so that login stays independent of the saved accounts.
+   copies Codex's own login into the pool, never refreshes a saved login that
+   is also Codex's own, and Codex Swap never writes `auth.json`, so that login
+   stays independent of the saved accounts (see [Token refresh](#token-refresh)).
+
+### What Codex is told
+
+Codex answers any 401 by re-reading and refreshing its own `auth.json` login
+and retrying, about six times a turn. A 401 passed through would spend the
+user's own login over a pool account's problem, so an upstream 401 on any
+route is the serving account's, and the router never forwards it:
+
+- The account is marked as codex-multi-auth marks it: a token invalidation
+  sets `authInvalidatedAt` with its code and the five-minute cooldown; any
+  other 401 the 30-second auth cooldown.
+- A 401 that invalidates the login ends the request on every route, pinned
+  or automatic. This matches codex-multi-auth on no rotation, and differs
+  only in the status code. Presenting another account's token right after a
+  revocation is how a cascade of invalidations starts, so no other account is
+  tried for that request. The answer is a 400, which Codex shows and does not
+  retry, where codex-multi-auth answers 401:
+  - in automatic mode, `Account N (<email>) needs sign-in — run coswap add N.
+    Your next request uses another account.` (code
+    `codex_account_needs_sign_in`), the last sentence only when the mark was
+    saved and another account is eligible;
+  - for a pin, `Account N (<email>) needs sign-in — run coswap add N`, with the
+    pinned-unavailable body's fields (`reason` is the needs-sign-in marker,
+    `pin_source` manual or forced).
+
+  N is the account's slot in a read of the pool made after the mark
+  (`server._signed_out`). The next request skips the account through
+  `authInvalidatedAt`, as every selection does.
+- A refresh the token endpoint refused for good (`RefreshError.invalidated`
+  with no `reason`) ends the request the same way, in automatic mode too. A
+  failed refresh that revoked nothing moves the request on: a transient
+  failure, an interrupted refresh's lease, or Codex's own login.
+- Any other 401 moves an automatic-mode Responses request on to the next
+  eligible account, at most four per request. A route that goes to its
+  account once answers the pool's 429, and so does a pool where every account
+  failed.
+- A pin that cannot be refreshed gets a 400 too (`server._unavailable`):
+  - the needs-sign-in one when its login was marked before or refused at its
+    refresh (`RefreshError.invalidated`);
+  - `Account N (<email>) is also Codex's own sign-in, which Codex refreshes
+    itself; sign it in again with coswap add N to give the pool its own
+    login.` when its refresh token is Codex's own login
+    (`policy.codex_own_login`).
+
+  In automatic mode both move the request on to the next account, as since
+  Phase 2 (codex-multi-auth also stops after its refresh endpoint revokes a
+  login). A pool with no account left answers its 429, listing
+  `codex-own-login` for the latter. Every other unavailable pin keeps its 429.
+
+The router's only 401 is its own, to a caller that presents neither its key
+nor a token it knows.
+
+### Token refresh
+
+`auth.refresh.ensure_fresh` serves the router and the live auto-switch engine.
+Beyond the lease, it follows the official Codex CLI's rules for a refresh
+token that no longer works (codex-rs `login/src/auth/manager.rs`):
+
+- **Classification** (`classify_failure`). A refused refresh is permanent,
+  and the login needs sign-in, on `refresh_token_expired`,
+  `refresh_token_reused` or `refresh_token_invalidated` at any status (read
+  from the `error` string, `error.code` or a top-level `code`), on any 401, and
+  on `invalid_grant` with a 400 or a 403. A 403 without one of those codes can
+  be an edge proxy's challenge, so its status alone decides nothing. A 429 or
+  5xx is transient. Anything else falls back to codex-multi-auth's
+  invalidation phrases. A permanent failure marks the row `authInvalidatedAt`,
+  with `authInvalidationErrorCode` set to its code (one of those, else
+  `token_invalidated`) and the five-minute cooldown; any other failure gets
+  the 30-second auth cooldown. The log line names the slot, the status and the
+  code, never the body.
+- **Re-read before marking.** The failure's write re-reads the row inside the
+  pool transaction and marks it only while it still holds the refused
+  credential. If another holder rotated it, or a new sign-in replaced it,
+  nothing is written, and the saved credential is handed back when it is
+  usable (else a retryable error), as after a successful refresh.
+- **One refresher per token.** Before any lease or request, the row's refresh
+  token is compared by SHA-256 with the one in Codex's own `auth.json`
+  (`CODEX_HOME`, else `~/.codex`; the router passes its own Codex home), which
+  is read and never written. A match is refused (`RefreshError.reason`
+  `codex_login`: "this login is also Codex's own sign-in; Codex refreshes it,
+  so Codex Swap won't"), nothing is written, and the refusal is logged once
+  per credential (per process). The router answers a pin with its own 400
+  (see [What Codex is told](#what-codex-is-told)) and skips the account in
+  automatic mode. The live engine quarantines the login until its credential
+  changes (`codex-login`, with its own usage note).
+- **Orphaned lease.** The lease is waited out as codex-multi-auth waits it, and
+  never stolen. When the wait ends on a lock past its `expiresAt` whose owner
+  pid is gone (`sessions.pid_alive`), the refresh fails as `lease_orphaned`
+  ("a refresh was interrupted — sign in again", invalidated) and writes
+  nothing: nobody will ever release that lock, so only a new sign-in, with a
+  new token and lock, recovers. A live owner, an unreadable payload or a pid
+  out of range is still a busy lease (`coordination_error`).
 
 ### A session's account (the forced pin)
 
@@ -651,7 +820,8 @@ closed. `tests/test_session_pin.py` proves the forced pin over a stored pin, on
 an automatic pool, an unavailable account's body and the untouched selection
 against codex-multi-auth's real router started with `forcedAccountIndex`.
 Upstream answers an unavailable pin with 503; Codex Swap keeps its 429, since
-Codex retries a 503 about 30 times.
+Codex retries a 503 about 30 times, and answers a pin whose login needs sign-in
+with the 400 in [What Codex is told](#what-codex-is-told).
 
 The launcher resolves a named account deterministically (an ambiguous email is
 an error, never a prompt), refuses a disabled one (Codex-specific: the router

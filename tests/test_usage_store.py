@@ -15,8 +15,8 @@ from codex_swap.locking import FileLock, LockError
 from codex_swap.model import Quota, Window, key, ref
 from codex_swap.usage import FetchOutcome
 from codex_swap.usage_store import (BACKOFF_CAP_S, CLAIM_TTL_S, FETCH_STAGGER_S, UsageEntry, UsageStore,
-                                    collect_usage, due_candidate, failure_backoff_s, failure_kind, merge_quota,
-                                    reading_to_json)
+                                    collect_usage, credential_fingerprint, due_candidate, failure_backoff_s,
+                                    failure_kind, merge_quota, reading_to_json)
 
 FAR = 4102444800000
 START = 1_800_000_000.0
@@ -385,7 +385,7 @@ def test_failure_kind_passes_every_kind_this_code_writes_and_nothing_else() -> N
 
     from codex_swap.autoswitch_pool import _REFRESH_OUTCOMES
     from codex_swap.switcher import ERROR_NOTES
-    from codex_swap.usage import _InvalidBody, _UnexpectedIdentity, classify_error
+    from codex_swap.usage import AUTH_KINDS, _InvalidBody, _UnexpectedIdentity, classify_auth, classify_error
 
     def status(code: int) -> urllib.error.HTTPError:
         return urllib.error.HTTPError("https://example.test/usage", code, "fixture", None, None)  # type: ignore[arg-type]
@@ -397,8 +397,12 @@ def test_failure_kind_passes_every_kind_this_code_writes_and_nothing_else() -> N
                                    _UnexpectedIdentity(), OSError("fixture"), http.client.IncompleteRead(b"")]
     written = {classify_error(error)[0] for error in errors}
     written |= {outcome.error for outcome in _REFRESH_OUTCOMES.values() if outcome.error}
+    written |= {classify_auth(status, json.dumps(body).encode())[0] for status in (401, 402, 403) for body in (
+        {}, {"code": "token_revoked"}, {"detail": {"code": "deactivated_workspace"}}, {"code": "account_deleted"})}
     assert written >= {"http-429", "timeout", "tls-cert", "network", "bad-response", "identity-mismatch",
-                       "invalid_grant", "lease-busy", "refresh-failed"}
+                       "invalid_grant", "lease-orphaned", "codex-login", "lease-busy", "refresh-failed",
+                       "http-402", "http-403", *AUTH_KINDS}
+    assert set(ERROR_NOTES) >= AUTH_KINDS | {"http-401", "http-403"}, "plain words for each refusal"
     for kind in written | set(ERROR_NOTES):
         assert failure_kind(kind) == kind, kind
     assert classify_error(KeyError("fixture"))[0] == "KeyError"  # classify_error's last resort
@@ -415,3 +419,117 @@ def test_a_readings_last_failure_is_display_only() -> None:
     failed = replace(plain, last_error="http-429")
     assert failed == plain and failed.last_error == "http-429"
     assert reading_to_json(failed) == reading_to_json(plain) == {"fiveHour": {"usedPercent": 5}}
+
+
+# The usage endpoint's refusals of a saved login
+
+
+def test_a_revoked_login_reads_as_its_refusal_and_is_never_asked_again(store, fetch, clock) -> None:
+    collect(store, fetch)
+    clock.now = START + 300
+    fetch.outcomes["ws-a"] = FetchOutcome(error="auth-revoked", code="token_revoked")
+    entry = collect(store, fetch)[KEYS[0]]
+    assert (entry.sentinel, entry.decision_value(), entry.error_code) == ("auth-revoked", "auth-revoked", "token_revoked")
+    assert entry.backoff_until is None, "no time lifts it"
+    row = rows()[KEYS[0]]
+    assert (row["lastError"], row["lastErrorCode"]) == ("auth-revoked", "token_revoked")
+    assert row["credentialFingerprint"] == credential_fingerprint(ACCOUNTS[0]) and len(row["credentialFingerprint"]) == 16
+    asked = len(fetch.calls)
+    for later in (600, 3600, 30 * 86400):
+        clock.now = START + 300 + later
+        collect(store, fetch)
+        collect(store, fetch, force=True)
+        collect(store, fetch, only={KEYS[0]}, scheduled=False)  # The engine's escalation read.
+        assert store.reserve([KEYS[0]], respect_plans=False, fingerprints={KEYS[0]: row["credentialFingerprint"]}) == {}
+    assert all("ws-a" not in call for call in fetch.calls[asked:])
+
+
+def test_a_new_credential_resumes_polling_at_once(store, fetch, clock) -> None:
+    collect(store, fetch)
+    clock.now = START + 300
+    fetch.outcomes["ws-a"] = FetchOutcome(error="account-deactivated", code="account_deactivated")
+    collect(store, fetch)
+    clock.now = START + 400
+    signed_in = [account("ws-a", refreshToken="fixture-refresh-ws-a-again"), *ACCOUNTS[1:]]
+    assert key(ref(signed_in[0])) == KEYS[0], "the same account, a new login"
+    fresh_key = {KEYS[0]: credential_fingerprint(signed_in[0])}
+    waiting = store.entries([KEYS[0]], fresh_key)[KEYS[0]]
+    assert (waiting.last_error, waiting.consecutive_failures, waiting.decision_value()) == (None, 0, None)
+    fetch.outcomes.pop("ws-a")
+    entry = collect(store, fetch, signed_in)[KEYS[0]]
+    assert fetch.last == ["ws-a"] and entry.sentinel is None and isinstance(entry.decision_value(), Quota)
+    assert not {"lastErrorCode", "credentialFingerprint", "authFailures"} & set(rows()[KEYS[0]])
+
+
+def test_an_unexplained_401_waits_30_minutes_then_2_then_6_hours_then_stops(store, fetch, clock) -> None:
+    fetch.outcomes["ws-a"] = FetchOutcome(error="auth-unknown")
+    entry = collect(store, fetch, force=True)[KEYS[0]]
+    assert (entry.last_error, entry.sentinel, entry.decision_value()) == ("auth-unknown", None, "auth-unknown")
+    at = START
+    for wait in (1800, 7200, 21600):
+        assert entry.backoff_until == at + wait
+        clock.now = at + wait - 1
+        collect(store, fetch, force=True)
+        assert fetch.last != ["ws-a"]
+        clock.now = at = at + wait
+        entry = collect(store, fetch, force=True)[KEYS[0]]
+        assert fetch.last[0] == "ws-a"
+    assert (entry.last_error, entry.sentinel, entry.backoff_until) == ("auth-revoked", "auth-revoked", None)
+    asked = len(fetch.calls)
+    clock.now = at + 30 * 86400
+    collect(store, fetch, force=True)
+    assert all("ws-a" not in call for call in fetch.calls[asked:])
+
+
+def test_a_refusal_outlives_a_transient_failure_and_restarts_for_a_new_credential(store, fetch, clock) -> None:
+    fetch.outcomes["ws-a"] = FetchOutcome(error="auth-unknown")
+    collect(store, fetch, force=True)
+    clock.now = START + 1800
+    fetch.outcomes["ws-a"] = FetchOutcome(error="timeout")
+    entry = collect(store, fetch, force=True)[KEYS[0]]
+    assert entry.last_error == "auth-unknown" and entry.backoff_until == START + 1800 + 60
+    clock.now = START + 1860
+    fetch.outcomes["ws-a"] = FetchOutcome(error="auth-unknown")
+    assert collect(store, fetch, force=True)[KEYS[0]].backoff_until == START + 1860 + 7200, "the second step"
+    refreshed = [account("ws-a", accessToken=token() + "2"), *ACCOUNTS[1:]]  # A router refreshed the login.
+    clock.now = START + 1900
+    entry = collect(store, fetch, refreshed, force=True)[KEYS[0]]
+    assert entry.backoff_until == START + 1900 + 1800 and rows()[KEYS[0]]["authFailures"] == 1, "a new count"
+
+
+def test_a_refused_login_is_never_trusted(store, fetch, clock) -> None:
+    """Neither a recent reading nor a deliberate wait (a failure, a future plan) makes the reading of a
+    login the server refused count for a decision."""
+    collect(store, fetch)
+    clock.now = START + 200
+    fetch.outcomes["ws-a"] = FetchOutcome(error="auth-unknown")
+    entry = collect(store, fetch, force=True)[KEYS[0]]
+    assert entry.age_s == 200 and entry.decision_value() == "auth-unknown", "younger than STALE_OK_S"
+    clock.now = START + 400
+    assert store.entries([KEYS[0]])[KEYS[0]].trust_extended is False
+    fetch.outcomes["ws-b"] = FetchOutcome(error="http-500")
+    collect(store, fetch, force=True)
+    assert store.entries([KEYS[1]])[KEYS[1]].trust_extended is True, "any other failure keeps it"
+
+
+def test_a_usage_cache_from_before_refusals_still_loads(store, fetch, clock) -> None:
+    """The refusal fields are optional additions: a file without them reads as before, its stored
+    "http-401" is an ordinary failure, and the schema version is unchanged."""
+    data_paths.usage_cache_path().parent.mkdir(parents=True)
+    data_paths.usage_cache_path().write_text(json.dumps({"schemaVersion": 1, "accounts": {
+        KEYS[0]: {"lastGood": reading_to_json(reading(48.0)), "fetchedAt": START - 600, "lastAttemptAt": START - 10,
+                  "consecutiveFailures": 2, "lastError": "http-401", "backoffUntil": START + 50,
+                  "nextPollAt": START - 300, "pollIntervalS": 600.0, "last429At": START - 7200,
+                  "claimId": None, "claimUntil": 0.0},
+        KEYS[1]: {"lastGood": reading_to_json(reading(5.0)), "fetchedAt": START - 60, "nextPollAt": START + 240,
+                  "pollIntervalS": 300.0}}}))
+    entries = store.entries(KEYS[:2])
+    assert entries[KEYS[0]].last_error == "http-401" and entries[KEYS[0]].error_code is None
+    assert entries[KEYS[0]].decision_value() == replace_observed(reading(48.0), START - 600)
+    assert entries[KEYS[1]].decision_value() == replace_observed(reading(5.0), START - 60)
+    collect(store, fetch)
+    assert fetch.calls == [], "the backoff and the plans hold"
+    clock.now = START + 50
+    entry = collect(store, fetch, force=True)[KEYS[0]]
+    assert fetch.last == ["ws-a"] and entry.last_error is None
+    assert json.loads(data_paths.usage_cache_path().read_text())["schemaVersion"] == 1

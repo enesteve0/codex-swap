@@ -119,13 +119,14 @@ DECISION_CASES = [
 
 @oracle.requires_oracle
 def test_rejection_parsing_matches_upstream(tmp_path: Path) -> None:
+    """Upstream's token-invalidation body (buildTokenInvalidationBody) is not compared: Codex Swap never
+    sends Codex that 401 (docs/PYTHON-PORT.md)."""
     expected = oracle.call("proxy_decisions", tmp_path, cases=DECISION_CASES, now=NOW)["results"]
     for case, upstream in zip(DECISION_CASES, expected):
         ours = {"headerMs": policy.retry_after_header_ms(case["headers"], NOW),
                 "bodyMs": policy.retry_after_body_ms(case["body"], NOW),
-                "code": policy.error_code(case["body"]), "invalidation": policy.is_token_invalidation(case["body"]),
-                "invalidationBody": policy.token_invalidation_error(case["body"])}
-        assert ours == {**upstream, "invalidationBody": json.loads(upstream["invalidationBody"])}, case
+                "code": policy.error_code(case["body"]), "invalidation": policy.is_token_invalidation(case["body"])}
+        assert ours == {key: upstream[key] for key in ours}, case
 
 
 @pytest.mark.parametrize("body, quota", [
@@ -284,6 +285,40 @@ def test_cooldowns_follow_upstream() -> None:
     policy.mark_invalidated(account, "token_invalidated", NOW)
     assert (account["authInvalidatedAt"], account["coolingDownUntil"], account["cooldownReason"]) == (
         NOW, NOW + 300_000, "auth-failure")
+
+
+def test_a_pin_that_needs_sign_in_names_the_account_and_the_remedy() -> None:
+    body = policy.needs_sign_in(2, saved(email=" a@example.test "), {2: policy.AUTH_INVALIDATION_MARKER, 0: "disabled"})
+    assert body == {"error": {
+        "message": "Account 3 (a@example.test) needs sign-in — run coswap add 3", "code": "codex_pinned_account_unavailable",
+        "pinnedAccountIndex": 2, "reason": policy.AUTH_INVALIDATION_MARKER, "pin_source": "manual", "reset_at": None,
+        "retry_after_ms": None, "account_skip_reasons": {"0": "disabled", "2": policy.AUTH_INVALIDATION_MARKER}}}
+    forced = policy.needs_sign_in(0, saved(email="evil\x1b[2J@example.test"), {}, forced=True)["error"]
+    assert (forced["message"], forced["pin_source"]) == (
+        "Account 1 (evil [2J@example.test) needs sign-in — run coswap add 1", "forced"), "terminal controls stripped"
+    for email in (None, "  "):
+        assert policy.needs_sign_in(0, saved(email=email), {})["error"]["message"] == (
+            "Account 1 needs sign-in — run coswap add 1")
+
+
+def test_a_login_a_401_invalidated_in_automatic_mode_says_what_the_next_request_does() -> None:
+    skips = {1: policy.AUTH_INVALIDATION_MARKER}
+    assert policy.signed_out(1, saved(), skips, moves_on=True) == {"error": {
+        "message": "Account 2 (a@example.test) needs sign-in — run coswap add 2. Your next request uses another account.",
+        "code": "codex_account_needs_sign_in", "accountIndex": 1, "reason": policy.AUTH_INVALIDATION_MARKER,
+        "account_skip_reasons": {"1": policy.AUTH_INVALIDATION_MARKER}}}
+    assert policy.signed_out(1, saved(email=None), skips, moves_on=False)["error"]["message"] == (
+        "Account 2 needs sign-in — run coswap add 2")
+
+
+def test_a_pin_that_is_also_codexs_own_login_names_the_remedy() -> None:
+    body = policy.codex_own_login(0, saved(email="evil\x1b[2J@example.test"), {0: policy.CODEX_LOGIN}, forced=True)
+    assert body == {"error": {
+        "message": "Account 1 (evil [2J@example.test) is also Codex's own sign-in, which Codex refreshes itself; sign it "
+                   "in again with coswap add 1 to give the pool its own login.",
+        "code": "codex_pinned_account_unavailable", "pinnedAccountIndex": 0, "reason": policy.CODEX_LOGIN,
+        "pin_source": "forced", "reset_at": None, "retry_after_ms": None,
+        "account_skip_reasons": {"0": policy.CODEX_LOGIN}}}
 
 
 def test_error_bodies_say_what_to_do() -> None:

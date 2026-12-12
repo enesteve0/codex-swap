@@ -19,8 +19,9 @@ import oracle
 from codex_swap.auth import refresh
 from codex_swap.pool import paths, store
 from codex_swap.pool.record_id import resolve_record_id
-from test_refresh import (FAR, NOW, FakeTokenEndpoint, Reply, access_token, endpoint, fresh_module_state,  # noqa: F401
-                          jwt, native_access, row, token_body)
+from codex_swap.proxy import policy
+from test_refresh import (FAR, NOW, REUSED, FakeTokenEndpoint, Reply, access_token, endpoint,  # noqa: F401
+                          fresh_module_state, jwt, native_access, row, token_body)
 
 pytestmark = oracle.requires_oracle
 
@@ -105,6 +106,9 @@ def test_upstream_leader_and_python_follower_spend_the_token_once(endpoint: Fake
 
 def test_neither_side_steals_an_expired_lock_left_by_a_dead_holder(endpoint: FakeTokenEndpoint, temp_home: Path,
                                                                    monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both wait out their budget and leave the lock. Upstream then reports the lease as busy; Codex
+    Swap, seeing the owner is gone, says the login needs sign-in (the deviation in docs/PYTHON-PORT.md):
+    that lock is never released, so no wait ever ends it."""
     monkeypatch.setenv("CODEX_AUTH_REFRESH_LEASE_WAIT_MS", "1000")
     lease_dir().mkdir(parents=True)
     lock_file = lease_dir() / f"{sha('rt-1')}.lock"
@@ -112,12 +116,12 @@ def test_neither_side_steals_an_expired_lock_left_by_a_dead_holder(endpoint: Fak
                        "nonce": "00000000-0000-4000-8000-000000000000"}) + "\n"
     lock_file.write_text(dead)
     started = time.monotonic()
-    with pytest.raises(refresh.RefreshError, match="Another process") as caught:
+    with pytest.raises(refresh.RefreshError, match="a refresh was interrupted — sign in again") as caught:
         refresh.ensure_fresh(row(), auth_base=endpoint.base, now_ms=NOW)
     python_wait = time.monotonic() - started
     upstream = oracle.call("refresh_queue", temp_home, env=oracle.safe_env(temp_home, CODEX_AUTH_REFRESH_LEASE_WAIT_MS="1000"),
                            token="rt-1", fakeBase=endpoint.base)
-    assert not caught.value.invalidated
+    assert (caught.value.reason, caught.value.invalidated) == ("lease_orphaned", True)
     assert upstream["result"] == {"type": "failed", "reason": "coordination_error",
                                   "message": "Refresh blocked by lease coordination."}
     assert 0.9 < python_wait < 15 and 900 <= upstream["elapsedMs"] < 15_000  # both waited out the 1 s budget
@@ -271,21 +275,42 @@ SCENARIOS = [
     scenario("invalidation phrase", [row(refreshToken="rt-k")],
              Reply(status=401, body={"error": {"message": "Your authentication token has been invalidated. Please sign in again.",
                                                "code": "token_invalidated"}})),
-    scenario("invalid_grant", [row(refreshToken="rt-l", recordId="record:l")],
-             Reply(status=400, body={"error": "invalid_grant", "error_description": "Refresh token has already been used"})),
     scenario("server error", [row(refreshToken="rt-m")], Reply(status=503, body="<html>busy</html>")),
     scenario("connection dropped", [row(refreshToken="rt-n")], Reply(close=True)),
     scenario("200 that is not JSON", [row(refreshToken="rt-o")], Reply(body="{oops")),
     scenario("200 failing the schema", [row(refreshToken="rt-p")], Reply(body={"access_token": "at", "expires_in": -1})),
     scenario("empty refresh_token", [row(refreshToken="rt-q")], Reply(body=token_body(ROTATED, ""))),
-    scenario("longer non-auth cooldown is kept", [row(refreshToken="rt-r", coolingDownUntil=NOW + 600_000,
-                                                      cooldownReason="network-error")],
-             Reply(status=400, body={"error": "invalid_grant"})),
     scenario("short auth cooldown extended by an invalidation", [row(refreshToken="rt-s", coolingDownUntil=NOW + 5_000,
                                                                      cooldownReason="auth-failure")],
              Reply(status=401, body="Encountered invalidated oauth token for user, failing request")),
     scenario("phrase on a 2xx body is not an invalidation", [row(refreshToken="rt-t")],
              Reply(body="token has been invalidated")),
+    scenario("a bare 403 is transient on both sides", [row(refreshToken="rt-v")],
+             Reply(status=403, body="<html><title>Just a moment...</title></html>")),
+]
+# Refusals codex-multi-auth only cools down, since it reads no OAuth code and none of its phrases is
+# there, but the official Codex CLI treats as permanent: Codex Swap also marks them invalidated, with
+# their code (docs/PYTHON-PORT.md). Each pairs the scenario with that code.
+PERMANENT_HERE = [
+    (scenario("invalid_grant", [row(refreshToken="rt-l", recordId="record:l")],
+              Reply(status=400, body={"error": "invalid_grant", "error_description": "Refresh token has already been used"})),
+     "invalid_grant"),
+    (scenario("longer non-auth cooldown is kept", [row(refreshToken="rt-r", coolingDownUntil=NOW + 600_000,
+                                                       cooldownReason="network-error")],
+              Reply(status=400, body={"error": "invalid_grant"})), "invalid_grant"),
+    (scenario("refresh_token_reused", [row(refreshToken="rt-u")], Reply(status=401, body=REUSED)), "refresh_token_reused"),
+    (scenario("refresh_token_expired on a 400", [row(refreshToken="rt-x")],
+              Reply(status=400, body={"error": {"code": "refresh_token_expired", "message": "expired"}})),
+     "refresh_token_expired"),
+    (scenario("invalid_grant on a 403", [row(refreshToken="rt-y")], Reply(status=403, body={"error": "invalid_grant"})),
+     "invalid_grant"),
+]
+# And the other way: a 429 or 5xx is transient here, as in the official CLI, even when its body holds
+# one of upstream's phrases, which upstream then reads as an invalidation.
+TRANSIENT_HERE = [
+    scenario("a 5xx with a phrase", [row(refreshToken="rt-w")], Reply(status=500, body="token has been invalidated")),
+    scenario("a 429 with a phrase", [row(refreshToken="rt-z")],
+             Reply(status=429, body={"error": {"message": "Your authentication token has been invalidated."}})),
 ]
 
 
@@ -312,19 +337,28 @@ def python_ensure(sc: dict, endpoint: FakeTokenEndpoint) -> dict:
     return {**outcome, "text": Path(path).read_text()}
 
 
-def test_persisted_rotations_and_failures_match_upstream(endpoint: FakeTokenEndpoint, temp_home: Path) -> None:
-    for sc in SCENARIOS:
+def both_sides(scenarios: list[dict], endpoint: FakeTokenEndpoint, temp_home: Path) -> list[tuple[dict, dict, dict]]:
+    """Each scenario through upstream's ensureFreshAccessToken, then Codex Swap's ensure_fresh, each
+    spending the refresh token once: (scenario, upstream's outcome, Codex Swap's)."""
+    for sc in scenarios:
         if sc["reply"] is not None:
             endpoint.replies[sc["accounts"][sc["index"]]["refreshToken"]] = sc["reply"]
     env = oracle.safe_env(temp_home, CODEX_AUTH_REFRESH_LEASE_DIR=str(temp_home / "upstream-leases"))
     upstream = oracle.call("refresh_ensure_many", temp_home, env=env, fakeBase=endpoint.base, scenarios=[
-        {"poolText": pool_text(*sc["accounts"]), "index": sc["index"], "now": NOW} for sc in SCENARIOS])["results"]
-    for sc, expected in zip(SCENARIOS, upstream):
+        {"poolText": pool_text(*sc["accounts"]), "index": sc["index"], "now": NOW} for sc in scenarios])["results"]
+    outcomes = []
+    for sc, expected in zip(scenarios, upstream):
         token = sc["accounts"][sc["index"]]["refreshToken"]
         before = endpoint.count(token)
         python = python_ensure(sc, endpoint)
         assert "error" not in expected, (sc["name"], expected)
         assert endpoint.count(token) - before == before == (0 if sc["reply"] is None else 1), sc["name"]
+        outcomes.append((sc, expected, python))
+    return outcomes
+
+
+def test_persisted_rotations_and_failures_match_upstream(endpoint: FakeTokenEndpoint, temp_home: Path) -> None:
+    for sc, expected, python in both_sides(SCENARIOS, endpoint, temp_home):
         assert python["ok"] is expected["ok"], sc["name"]
         if expected["ok"]:
             assert python["accessToken"] == expected["accessToken"], sc["name"]
@@ -333,6 +367,75 @@ def test_persisted_rotations_and_failures_match_upstream(endpoint: FakeTokenEndp
         assert with_record_ids(python["text"]) == with_record_ids(expected["text"]), sc["name"]
         if sc["reply"] is None:
             assert python["text"] == expected["text"] == pool_text(*sc["accounts"]), sc["name"]
+
+
+def failed_row(sc: dict, permanent: bool, code: str | None = None) -> dict:
+    """The scenario's row after a refused refresh: cooled down (extend only) and, when `permanent`,
+    marked invalidated under codex-multi-auth's field names."""
+    account = dict(sc["accounts"][sc["index"]])
+    account.setdefault("recordId", resolve_record_id(account))
+    until = NOW + (300_000 if permanent else 30_000)
+    if until > account.get("coolingDownUntil", 0):
+        account.update(coolingDownUntil=until, cooldownReason="auth-failure")
+    if permanent:
+        account.update(authInvalidatedAt=NOW, authInvalidationErrorCode=code or "token_invalidated")
+    return account
+
+
+def split(text: str, index: int) -> tuple[dict, dict]:
+    """A saved pool without the row at `index`, and that row."""
+    pool = with_record_ids(text)
+    return pool, pool["accounts"].pop(index)
+
+
+def test_refusals_the_codex_cli_calls_permanent_are_marked_where_upstream_only_cools_down(
+        endpoint: FakeTokenEndpoint, temp_home: Path) -> None:
+    for (sc, expected, python), (_, code) in zip(both_sides([sc for sc, _ in PERMANENT_HERE], endpoint, temp_home),
+                                                 PERMANENT_HERE):
+        (theirs, their_row), (ours, our_row) = split(expected["text"], sc["index"]), split(python["text"], sc["index"])
+        assert ours == theirs, sc["name"]
+        assert (expected["ok"], bool(expected["invalidated"])) == (False, False), sc["name"]
+        assert their_row == failed_row(sc, permanent=False), sc["name"]
+        assert (python["ok"], python["invalidated"]) == (False, True), sc["name"]
+        assert our_row == failed_row(sc, permanent=True, code=code), sc["name"]
+
+
+def test_a_429_or_5xx_stays_transient_here_where_upstream_reads_its_phrase_as_an_invalidation(
+        endpoint: FakeTokenEndpoint, temp_home: Path) -> None:
+    for sc, expected, python in both_sides(TRANSIENT_HERE, endpoint, temp_home):
+        (theirs, their_row), (ours, our_row) = split(expected["text"], sc["index"]), split(python["text"], sc["index"])
+        assert ours == theirs, sc["name"]
+        assert (expected["ok"], bool(expected["invalidated"])) == (False, True), sc["name"]
+        assert their_row == failed_row(sc, permanent=True), sc["name"]
+        assert (python["ok"], python["invalidated"]) == (False, False), sc["name"]
+        assert our_row == failed_row(sc, permanent=False), sc["name"]
+
+
+def test_upstream_skips_a_row_marked_refresh_token_reused_as_it_skips_token_invalidated(
+        endpoint: FakeTokenEndpoint, temp_home: Path) -> None:
+    """The row Codex Swap's refresh marks with the official CLI's code loads in codex-multi-auth with
+    its mark, and upstream's selection gate skips it as invalidated, exactly as it skips a row marked
+    with upstream's own token_invalidated."""
+    endpoint.replies["rt-reused"] = Reply(status=401, body=REUSED)
+    endpoint.replies["rt-revoked"] = Reply(status=401, body={"error": {
+        "message": "Your authentication token has been invalidated.", "code": "token_invalidated"}})
+    reused = row(refreshToken="rt-reused", recordId="record:reused")
+    revoked = row(refreshToken="rt-revoked", recordId="record:revoked", accountId="acct-2", email="two@example.test")
+    healthy = row(refreshToken="rt-ok", recordId="record:ok", accountId="acct-3", email="three@example.test",
+                  expiresAt=FAR)
+    store.transaction(lambda _: {"version": 3, "accounts": [reused, revoked, healthy], "activeIndex": 0},
+                      paths.pool_path())
+    for account in (reused, revoked):
+        with pytest.raises(refresh.RefreshError) as caught:
+            refresh.ensure_fresh(account, auth_base=endpoint.base, now_ms=NOW)
+        assert caught.value.invalidated
+    loaded = oracle.call("load", temp_home)["result"]["accounts"]
+    assert [(a.get("authInvalidatedAt"), a.get("authInvalidationErrorCode")) for a in loaded] == [
+        (NOW, "refresh_token_reused"), (NOW, "token_invalidated"), (None, None)]
+    reasons = oracle.call("proxy_rate_limits", temp_home, cases=[
+        {"account": account, "model": "gpt-6.2-sol", "retryAfterMs": None, "workspaceId": None, "now": NOW}
+        for account in loaded])["results"]
+    assert [r["reason"] for r in reasons] == [policy.AUTH_INVALIDATION_MARKER, policy.AUTH_INVALIDATION_MARKER, None]
 
 
 # --- Native login sync vs syncNativeLogin ---------------------------------------------------

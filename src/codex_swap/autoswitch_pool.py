@@ -13,8 +13,9 @@ the Codex equivalent, with the methods the engine calls on it:
 - Usage comes only from the usage store (``usage_store.collect_usage`` in the engine's explicit
   fetch mode); a switch is the ``autoswitch`` pool op; handing a pin back is ``restore-auto``.
 - A target is freshened through ``auth.refresh.ensure_fresh`` (the shared refresh lease); Codex's
-  own ``auth.json`` is never read or written. A live engine also freshens an expired account
-  before reading its usage (``refresh_expired``), as Claude Swap's collection does.
+  own ``auth.json`` is never written, and is read only so a login that is also Codex's own is left
+  for Codex to refresh. A live engine also freshens an expired account before reading its usage
+  (``refresh_expired``), as Claude Swap's collection does.
 
 ``load()`` reads the pool once per tick; every other read answers from that snapshot, so one tick
 decides on one pool. The one exception is a credential this engine freshened, which replaces its
@@ -37,7 +38,7 @@ from .logging_config import log_switch
 from .pool import paths, store
 from .proxy import policy
 from .usage import FetchOutcome, request_blocker
-from .usage_store import UsageEntry, UsageStore, collect_usage, replan_new_active
+from .usage_store import UsageEntry, UsageStore, collect_usage, credential_fingerprint, replan_new_active
 
 # Freshen targets whose access token expires within this window (Claude Swap's number): the
 # routers refresh a token one minute before it expires, so a target switched to is never one a
@@ -60,6 +61,8 @@ _REFRESH_OUTCOMES = {
     "ok": FetchOutcome(skipped="refreshed"),
     "skip-live-session": FetchOutcome(skipped="live-session"),
     "invalid_grant": FetchOutcome(error="invalid_grant"),
+    "lease-orphaned": FetchOutcome(error="lease-orphaned"),
+    "codex-login": FetchOutcome(error="codex-login"),
     "lease-busy": FetchOutcome(error="lease-busy"),
     "transient": FetchOutcome(error="refresh-failed"),
 }
@@ -239,9 +242,12 @@ class PoolSource:
         pinned, or an expired account before its usage is read). The freshened credential replaces
         the account's row in this tick's snapshot.
 
-        Returns "ok", "invalid_grant" (a dead refresh token: quarantine), "lease-busy" (another
-        process holds this login's refresh lease), "transient" (any other failure: try the next
-        target, retry next tick) or "skip-live-session" (a `coswap run` session holds it).
+        Returns "ok", "invalid_grant" (a dead refresh token: quarantine), "lease-orphaned" (an
+        interrupted refresh left its lease behind, so the token is never refreshed again: quarantine
+        too), "codex-login" (the refresh token is also Codex's own login, which Codex refreshes:
+        quarantine until the credential changes), "lease-busy" (another process holds this login's
+        refresh lease), "transient" (any other failure: try the next target, retry next tick) or
+        "skip-live-session" (a `coswap run` session holds it).
         """
         account = self._account(account_key)
         if account is None:
@@ -253,6 +259,10 @@ class PoolSource:
             fresh = freshen(dict(account), pool_path=self.pool_path, skew_ms=FRESHEN_BUFFER_MS,
                             now_ms=int(self._now_ms()))
         except refresh.RefreshError as error:
+            if error.reason == "lease_orphaned":
+                return "lease-orphaned"
+            if error.reason == "codex_login":
+                return "codex-login"
             if error.invalidated:
                 return "invalid_grant"
             return "lease-busy" if error.reason == "coordination_error" else "transient"
@@ -294,9 +304,13 @@ class PoolSource:
             account = self._account(account_key)
             if account is None or request_blocker(account, self.store.clock() * 1000) != USAGE_TOKEN_EXPIRED:
                 continue
-            claims = self.store.reserve([account_key], respect_plans=False, repair_overslept=scheduled)
+            fingerprints = {account_key: credential_fingerprint(account)}
+            claims = self.store.reserve([account_key], respect_plans=False, repair_overslept=scheduled,
+                                        fingerprints=fingerprints)
             if not claims:
-                continue  # Backing off from a failed attempt, or another collector is reading it.
+                # Backing off from a failed attempt, another collector is reading it, or the usage
+                # endpoint refused this credential for good (only a new one is asked again).
+                continue
             status = "transient"
             try:
                 status = self.freshen(account_key)
@@ -304,7 +318,7 @@ class PoolSource:
                 if status == "ok" and (fresh is None or request_blocker(fresh, self.store.clock() * 1000) is not None):
                     status = "transient"  # Nothing readable came back: a failed attempt.
             finally:
-                self.store.record({account_key: _REFRESH_OUTCOMES[status]}, claims)
+                self.store.record({account_key: _REFRESH_OUTCOMES[status]}, claims, fingerprints=fingerprints)
             statuses[account_key] = status
         return statuses
 

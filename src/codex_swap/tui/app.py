@@ -612,6 +612,11 @@ class CodexSwapApp(App[LoginRequest]):
         stored = self.live_quotas.get(key(row.ref))
         return stored.last_error if stored is not None else None
 
+    def error_code(self, row: Row) -> str | None:
+        """The code the server named with that failure ("token_revoked", ...), read the same way."""
+        stored = self.live_quotas.get(key(row.ref))
+        return stored.error_code if stored is not None else None
+
     def reading_stamps(self) -> dict[str, float | None] | None:
         """Each account's shown reading time, by model.key: what the row flash compares. None until the
         first usage pass has been applied."""
@@ -1026,7 +1031,8 @@ class CodexSwapApp(App[LoginRequest]):
         if cancel is not self._cancel:
             return
         old = self.live_quotas
-        self.live_quotas = {id_: replace(old[id_], unavailable=True, last_error=quota.last_error)
+        self.live_quotas = {id_: replace(old[id_], unavailable=True, last_error=quota.last_error,
+                                         error_code=quota.error_code)
                             if quota.unavailable and not (quota.five_hour or quota.weekly) and id_ in old else quota
                             for id_, quota in found.items()}
         self._usage_seen = True

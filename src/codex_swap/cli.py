@@ -584,13 +584,28 @@ def _ui(backend: Any, view: str) -> None:
         if login is None:
             return
         # Browser sign-in runs in the plain terminal, then the dashboard comes back with the result.
-        try:
-            notice = backend.add(login.target)
-        except BackendError as error:
-            notice = str(error)
-        except Exception:  # noqa: BLE001 - never show raw upstream or network details
-            notice = "Sign-in did not complete."
+        notice = _dashboard_sign_in(backend, login.target)
         view = "home"
+
+
+def _dashboard_sign_in(backend: Any, target: Any) -> str:
+    """The dashboard's sign-in, in the plain terminal. Each one that saved a login asks `add`'s "Add
+    another account?" there (yes adds an account). Returns the last result, the notice the dashboard
+    comes back with."""
+    from . import switcher
+    while True:
+        try:
+            result = backend.sign_in(target)
+        except BackendError as error:
+            return str(error)
+        except Exception:  # noqa: BLE001 - never show raw upstream or network details
+            return "Sign-in did not complete."
+        if result.ref is None:
+            return result.message
+        print(result.message)
+        if not switcher.add_another():
+            return result.message
+        target = None
 
 
 AUTO_EPILOG = """
@@ -1077,7 +1092,12 @@ def run(argv: list[str], backend: Any) -> int | None:
     guard_root()
     payload: dict | None = None
     if args.add_account is not None:
-        switcher.add_account(backend, args.add_account or None, slot=args.slot, alias=args.alias, assume_yes=args.yes)
+        # In a terminal, each sign-in that saved a login asks "Add another account?". The target, --slot
+        # and --alias belong to the first; each next sign-in adds an account.
+        target, slot, alias = args.add_account or None, args.slot, args.alias
+        while (switcher.add_account(backend, target, slot=slot, alias=alias, assume_yes=args.yes)
+               and switcher.add_another()):
+            target = slot = alias = None
     elif args.remove_account:
         switcher.remove_account(backend, args.remove_account, assume_yes=args.yes)
     elif args.disable_account is not None:

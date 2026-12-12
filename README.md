@@ -42,8 +42,10 @@ Read this before you save more than one account.
 ## Quick start
 
 Install Python 3.12 or later, [uv](https://docs.astral.sh/uv/), and the
-official Codex CLI. The current compatibility baseline is Codex CLI 0.172.0 and
-the codex-multi-auth 2.26.2 account pool format.
+official Codex CLI. Codex Swap works with Codex CLI 0.172.0 and later (last
+checked with 0.175.0, which rejects unknown `-c` settings; every setting
+`coswap run` passes is still accepted) and with the codex-multi-auth 2.26.2
+account pool format.
 
 Install the commands from GitHub:
 

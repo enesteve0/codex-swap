@@ -45,7 +45,7 @@ from ..poll_policy import relevant_windows
 from ..settings import SETTING_SPECS
 from .base import CodexScreen
 from .modals import ConfirmModal
-from .widgets import DARK, AccountsPanel, ModeRow, Palette
+from .widgets import DARK, AccountsPanel, ModeRow, Palette, state_note
 
 _EVENT_ROLES = {
     "switch": "accent",
@@ -376,8 +376,10 @@ class AutoScreen(CodexScreen):
         The same windows and lines as the engine: each account's own line (``coswap threshold``, else
         the session threshold), the weekly line, and the session threshold as the ruler every
         account is scored on. Candidates are the accounts a pin could route to (Claude Swap's
-        switchable accounts). A row names the email without a workspace tag, as Claude Swap's does,
-        and a row too wide for the box shortens the name so its figure stays whole."""
+        switchable accounts). A login the usage endpoint refused, which the engine never picks, comes
+        last with its state ("needs sign-in"), whatever its last reading said. A row names the email
+        without a workspace tag, as Claude Swap's does, and a row too wide for the box shortens the
+        name so its figure stays whole."""
         app = self.codex
         palette = self._palette()
         settings = self._settings
@@ -396,7 +398,11 @@ class AutoScreen(CodexScreen):
             head = Text(f"  {row.slot:>2}  ", style=palette.foreground)
             name = Text(row.email, style=palette.foreground)
             tail = Text()
-            if binding is None:
+            refused = state_note(row, app.last_error(row))
+            if refused is not None:
+                tail.append(f"  {refused[1]}", style=palette.sev_warn)
+                rank = 1000.0
+            elif binding is None:
                 tail.append("  usage unknown", style=palette.muted)
                 rank = 999.0
             else:

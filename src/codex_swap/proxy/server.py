@@ -31,7 +31,7 @@ from yarl import URL
 
 from ..auth import refresh
 from ..auth.claims import decode_jwt
-from ..model import AccountRef, key, ref
+from ..model import AccountRef, index_of, key, ref
 from ..pool import store
 from ..pool._js import is_finite_number, js_trim
 from ..pool.lock import PoolLockError, file_lock
@@ -215,10 +215,13 @@ class Router:
         tried: set[str] = set()
         skips: dict[str, str] = {}  # by account key: a reorder mid-request must not move a reason
         attempts, budget, failure = 0, None, None
+        signed_out: str | None = None  # the account a 401 just invalidated: the request ends with it
         while True:
             now = _now_ms()
             pool = await self._blocking(store.read_pool, self.pool_path)
             pin = policy.effective_pin(pool, self.session_account)
+            if signed_out is not None:
+                return self._signed_out(pool, pin, signed_out, family, model, skips, now)
             if budget is None:
                 # Pinned mode, a session's forced pin included, never rotates; automatic mode tries at
                 # most four accounts.
@@ -233,11 +236,21 @@ class Router:
             attempt = [key(ref(account))]  # the account's keys, for `tried` and its skip reason
             tried.update(attempt)
             try:
-                fresh = await self._blocking(functools.partial(refresh.ensure_fresh, account, pool_path=self.pool_path))
+                fresh = await self._blocking(functools.partial(refresh.ensure_fresh, account, pool_path=self.pool_path,
+                                                               codex_home=self.codex_home))
             except refresh.RefreshError as error:
-                # ensure_fresh already saved what upstream saves for a failed refresh, and
-                # deliberately nothing when another router holds the refresh lease.
-                skips.update(dict.fromkeys(attempt, policy.AUTH_INVALIDATION_MARKER if error.invalidated else "auth-failure"))
+                # ensure_fresh already saved what upstream saves for a failed refresh, and deliberately
+                # nothing for a lease or for Codex's own login. A refresh the token endpoint refused for
+                # good ends the request, as a 401 that invalidates the login does (and as upstream's
+                # does): presenting the next account's token right after a revocation is how a cascade
+                # starts. An interrupted refresh's lease or Codex's own login revoked nothing, so those
+                # go on to the next account; a pin ends in _unavailable.
+                reason = (policy.AUTH_INVALIDATION_MARKER if error.invalidated
+                          else policy.CODEX_LOGIN if error.reason == "codex_login" else "auth-failure")
+                skips.update(dict.fromkeys(attempt, reason))
+                if error.invalidated and error.reason is None:
+                    signed_out = attempt[0]
+                    continue
                 failure = "auth-failure"
                 continue
             # A refresh can rotate a legacy row's token, which changes its derived identity.
@@ -269,7 +282,7 @@ class Router:
                 upstream.close()
                 return wire.error_response(502, "upstream_redirect_rejected",
                                            "Upstream endpoint attempted a redirect; redirects are never followed.")
-            if rotating and upstream.status in (401, 429):
+            if upstream.status == 401 or (rotating and upstream.status == 429):
                 raw = await _read_error_body(upstream)
                 text, now = raw.decode("utf-8", "replace"), _now_ms()
                 if upstream.status == 429 and not policy.is_quota_429(429, text):
@@ -283,11 +296,17 @@ class Router:
                     skips.update(dict.fromkeys(attempt, "rate-limited"))
                     failure = "rate-limit"
                     continue
+                # A 401, on any route, is this pool login's problem and never reaches Codex: Codex
+                # answers a 401 by refreshing its own login and retrying. Mark the account as upstream
+                # does. One that invalidates the login ends the request, as upstream's does: presenting
+                # each account's token in turn right after a revocation is how a cascade of
+                # invalidations starts. Answered from the next read, so a reorder cannot misname it.
                 if policy.is_token_invalidation(text):
                     code = policy.error_code(text) or "token_invalidated"
                     await self._edit(serving, lambda pool, row: policy.mark_invalidated(row, code, now))
-                    return wire.json_response(401, policy.token_invalidation_error(text),
-                                              headers=wire.client_headers(upstream.headers))
+                    skips.update(dict.fromkeys(attempt, policy.AUTH_INVALIDATION_MARKER))
+                    signed_out = key(serving)
+                    continue
                 await self._edit(serving, lambda pool, row: policy.mark_auth_cooldown(row, policy.AUTH_FAILURE_COOLDOWN_MS, now))
                 skips.update(dict.fromkeys(attempt, "auth-failure"))
                 failure = "auth-failure"
@@ -343,14 +362,38 @@ class Router:
 
     def _unavailable(self, pool: store.Pool | None, pin: policy.Pin | None, family: str, model: str | None,
                      skips: dict[str, str], now: int, reason: str) -> web.Response:
-        """No account may take the request: always a 429, since Codex retries a 503 about 30 times.
-        Skip reasons are reported at each account's slot in `pool`, the latest read."""
+        """No account may take the request: a 429, since Codex retries a 503 about 30 times, or a 400
+        when the pin's login needs sign-in or is also Codex's own, which no wait cures (never a 401,
+        which would send Codex to refresh its own login). Skip reasons are reported at each account's
+        slot in `pool`, the latest read."""
         slots = policy.skips_by_slot(pool, skips)
         if pin is not None:
             pinned = pool["accounts"][pin.index] if pool and pin.index is not None else None
+            if pinned is not None and slots.get(pin.index) == policy.AUTH_INVALIDATION_MARKER:
+                return wire.json_response(400, policy.needs_sign_in(pin.index, pinned, slots, forced=pin.forced))
+            if pinned is not None and slots.get(pin.index) == policy.CODEX_LOGIN:
+                return wire.json_response(400, policy.codex_own_login(pin.index, pinned, slots, forced=pin.forced))
             reset_at = policy.recovery_at(pinned, family, model, now) if pinned is not None else None
             return wire.json_response(429, policy.pinned_unavailable(pin.index, slots, reset_at, now, forced=pin.forced))
         return wire.json_response(429, policy.pool_exhausted(reason, policy.min_wait_ms(pool, family, model, now), slots))
+
+    def _signed_out(self, pool: store.Pool | None, pin: policy.Pin | None, identity: str, family: str,
+                    model: str | None, skips: dict[str, str], now: int) -> web.Response:
+        """The answer once a 401 invalidated the login of the account `identity` names: a 400, never a
+        401 and never another account. The account is named by its slot in `pool`, read after the mark.
+        In automatic mode the body adds that the next request uses another account, only when the mark
+        was saved and another account is eligible. An account that has left the pool meanwhile gets
+        _unavailable's answer."""
+        accounts = pool["accounts"] if pool else []
+        index = index_of(accounts, identity)
+        if index is None:
+            return self._unavailable(pool, pin, family, model, skips, now, "auth-failure")
+        slots, account = policy.skips_by_slot(pool, skips), accounts[index]
+        if pin is not None and pin.index == index:
+            return wire.json_response(400, policy.needs_sign_in(index, account, slots, forced=pin.forced))
+        moves_on = (policy.invalidated(account)
+                    and policy.eligible_count(pool, family, model, now, self.session_account) > 0)
+        return wire.json_response(400, policy.signed_out(index, account, slots, moves_on=moves_on))
 
     # Blocking helpers, run in the executor.
 

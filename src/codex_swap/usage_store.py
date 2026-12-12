@@ -10,6 +10,14 @@ A failed request updates the error and backoff fields and never touches the last
 (stale-on-error). States derived from the credential ("needs sign-in", "disabled", …) are
 re-derived on every pass and never written.
 
+The server's refusal of a saved login (usage.AUTH_KINDS: a revoked login, a deactivated workspace
+or account, an unexplained 401) is stored with a short hash of the credential it refused
+(``credentialFingerprint``, ``credential_fingerprint``) and the server's code (``lastErrorCode``).
+It is never trusted for a decision and reads as a sentinel. While the pool row still holds that
+credential, a definitive refusal stops every request, and an unexplained 401 waits
+AUTH_UNKNOWN_BACKOFF_S before each retry and then stops too. A new credential (a sign-in, or a
+router's refresh) makes the refusal history: the account is read again at once.
+
 Locking protocol, never holding the lock across network I/O:
 (a) lock, re-read, decide and claim the accounts to fetch (``claimUntil``), unlock;
 (b) fetch with no lock held;
@@ -20,12 +28,14 @@ crashed claimer's claim ages out.
 Readings another machine took can be adopted (``adopt``, for ``coswap import-usage``), with a hold
 (``heldUntil``) that keeps every collector on this machine from fetching the account meanwhile.
 
-Not ported (no Codex equivalent): the dead refresh-token quarantine and refused-credential stamps
-(the store never refreshes a token: only the live auto-switch engine does, before asking it, and it
-quarantines a dead login itself), and header-probe rejections.
+Not ported (no Codex equivalent): the dead refresh-token quarantine (the store never refreshes a
+token: only the live auto-switch engine does, before asking it, and it quarantines a dead login
+itself) and header-probe rejections. The refusals above stand in for Claude Swap's
+refused-credential stamps, keyed by the usage endpoint's own answer.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
@@ -45,8 +55,10 @@ from .locking import FileLock
 from .model import Quota, Window, key, ref
 from .poll_policy import (EDGE_BACKOFF_S, EXHAUSTED_INTERVAL_S, JITTER_FRAC, RECENT_429_WINDOW_S, RESET_SLACK_S,
                           SERVE_TTL_S, plan_after_fetch, relevant_windows)
-from .usage import FetchOutcome, fetch_outcomes, request_blocker
+from .usage import (AUTH_KINDS, AUTH_REVOKED, AUTH_STOP_KINDS, AUTH_UNKNOWN, ERROR_CODE, FetchOutcome,
+                    fetch_outcomes, request_blocker)
 
+# New fields are optional, so a file written before them still loads (and older builds ignore them).
 SCHEMA_VERSION = 1
 
 # Freshness is the reader's judgment per purpose. SERVE_TTL_S (fresher: serve without fetching)
@@ -67,6 +79,12 @@ RATE_LIMIT_TRUST_MAX_AGE_S = 7200.0
 BACKOFF_BASE_S = 30.0
 BACKOFF_CAP_S = 600.0
 BACKOFF_MAX_SHIFT = 32
+# An unexplained 401 (usage.AUTH_UNKNOWN): the waits before each retry while the same credential
+# keeps getting one: 30 minutes, then 2 hours, then 6 hours. One more counts as a revoked login,
+# which is not asked again until the credential changes.
+AUTH_UNKNOWN_BACKOFF_S = (1800.0, 7200.0, 21600.0)
+# The fields that describe the server's refusal of one credential, dropped with it.
+_AUTH_FIELDS = ("lastErrorCode", "credentialFingerprint", "authFailures")
 # A long Retry-After is honored with this margin (a retry exactly on the deadline was measured to
 # re-block for another hour), bounded by RETRY_AFTER_FLOOR_CAP_S.
 RETRY_AFTER_MARGIN_S = 900.0
@@ -82,6 +100,46 @@ def _num(value: object) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         return None
     return float(value)
+
+
+def _code(value: object) -> str | None:
+    """A stored server code, when it is an identifier (usage.ERROR_CODE): never other text."""
+    return value if isinstance(value, str) and ERROR_CODE.fullmatch(value) else None
+
+
+def _auth_kind(kind: object) -> str | None:
+    """``kind`` when it is the server's refusal of a saved login (usage.AUTH_KINDS), else None. The one
+    test every reader of a refusal goes through: trust, the decision value and the request stop."""
+    return kind if isinstance(kind, str) and kind in AUTH_KINDS else None
+
+
+def credential_fingerprint(account: Mapping[str, Any]) -> str:
+    """A short hash of the saved credential a usage request is made with (the row's access and refresh
+    tokens), to tell one credential from the next: a sign-in or a router's refresh replaces it. Never
+    the tokens themselves."""
+    tokens = [account.get(field) if isinstance(account.get(field), str) else ""
+              for field in ("accessToken", "refreshToken")]
+    return hashlib.sha256(json.dumps(tokens).encode("utf-8")).hexdigest()[:16]
+
+
+def _same_credential(row: Mapping[str, Any], fingerprint: str | None) -> bool:
+    """Whether a stored refusal was for the credential ``fingerprint`` names. A reader with no pool row
+    to compare (``fingerprint`` None) takes it that it was."""
+    return fingerprint is None or row.get("credentialFingerprint") == fingerprint
+
+
+def _standing_refusal(row: Mapping[str, Any], fingerprint: str | None) -> str | None:
+    """The row's refusal of the saved login while it still describes that credential, else None."""
+    kind = _auth_kind(row.get("lastError"))
+    return kind if kind is not None and _same_credential(row, fingerprint) else None
+
+
+def _reset_failures(row: dict) -> None:
+    """Drop a row's failure state: the kind, the count, the wait and a refusal's fields (its code,
+    credential and count)."""
+    row.update(lastError=None, consecutiveFailures=0, backoffUntil=None)
+    for field in _AUTH_FIELDS:
+        row.pop(field, None)
 
 
 # Readings as stored
@@ -151,10 +209,18 @@ class UsageEntry:
     # Until when a reading adopted from another machine (``coswap import-usage --hold``) keeps every
     # collector off this account.
     held_until: float | None = None
+    # The code the server's error body named for the last failure (an identifier only), if any.
+    error_code: str | None = None
 
     @property
     def plan_type(self) -> str | None:
         return self.last_good.plan_type if self.last_good is not None else None
+
+    @property
+    def auth_failure(self) -> str | None:
+        """The usage endpoint's refusal of this account's saved login (one of usage.AUTH_KINDS) while it
+        stands. ``UsageStore.entries`` leaves out a refusal of a credential the account no longer has."""
+        return _auth_kind(self.last_error)
 
     def fresh(self, now: float, ttl: float = SERVE_TTL_S) -> bool:
         return self.fetched_at is not None and now - self.fetched_at <= ttl
@@ -180,10 +246,14 @@ class UsageEntry:
         return self.held_until is not None and now < self.held_until
 
     def decision_value(self) -> Quota | str | None:
-        """What a switch decision runs on: the sentinel, else the last good reading while it is
-        recent enough to trust (STALE_OK_S, or ``trust_extended``), else None (unknown)."""
+        """What a switch decision runs on: the sentinel, else a standing refusal of the saved login (a
+        sentinel too: no reading of a refused login is trusted, however recent), else the last good
+        reading while it is recent enough to trust (STALE_OK_S, or ``trust_extended``), else None
+        (unknown)."""
         if self.sentinel is not None:
             return self.sentinel
+        if self.auth_failure is not None:
+            return self.auth_failure
         if self.last_good is not None and self.age_s is not None and (self.age_s <= STALE_OK_S or self.trust_extended):
             return self.last_good
         return None
@@ -204,9 +274,11 @@ def with_sentinel(entry: UsageEntry, sentinel: str | None) -> UsageEntry:
 
 
 # The failure kinds this code writes to a row's lastError: usage.classify_error's (an HTTP status as
-# "http-<code>") and the auto-switch engine's refresh failures (autoswitch_pool._REFRESH_OUTCOMES).
+# "http-<code>"), usage.classify_auth's refusals of a saved login, and the auto-switch engine's refresh
+# failures (autoswitch_pool._REFRESH_OUTCOMES).
 FAILURE_KINDS = frozenset({"timeout", "tls-cert", "network", "bad-response", "identity-mismatch",
-                           "invalid_grant", "lease-busy", "refresh-failed"})
+                           "invalid_grant", "lease-orphaned", "codex-login", "lease-busy",
+                           "refresh-failed"}) | AUTH_KINDS
 _HTTP_KIND = re.compile(r"http-[0-9]{3}")
 
 
@@ -286,14 +358,47 @@ def failure_backoff_s(consecutive_failures: int, retry_after_s: float | None, *,
     return max(asked, computed)
 
 
-def _row_eligible(row: Mapping[str, Any], now: float, respect_plans: bool, repair_overslept: bool = False) -> bool:
+def _refusal(row: dict, kind: str, fingerprint: str | None, now: float) -> tuple[str, float | None]:
+    """Record on ``row`` that the server refused the credential ``fingerprint`` names; returns the kind
+    to store and until when no request may go out (None for a definitive refusal: no time lifts it,
+    only a new credential does). An unexplained 401 waits AUTH_UNKNOWN_BACKOFF_S[n - 1] after the
+    n-th in a row for one credential; the one after the last wait counts as a revoked login."""
+    strikes = row.pop("authFailures", None)
+    strikes = strikes if isinstance(strikes, int) and not isinstance(strikes, bool) and strikes > 0 else 0
+    if fingerprint is not None:
+        row["credentialFingerprint"] = fingerprint
+    if kind != AUTH_UNKNOWN:
+        return kind, None
+    if strikes >= len(AUTH_UNKNOWN_BACKOFF_S):
+        return AUTH_REVOKED, None
+    row["authFailures"] = strikes + 1
+    return kind, now + AUTH_UNKNOWN_BACKOFF_S[strikes]
+
+
+def _store_code(row: dict, code: str | None) -> None:
+    """Keep the server's code beside the failure kind (an identifier only), or drop an earlier one."""
+    if _code(code) is not None:
+        row["lastErrorCode"] = code
+    else:
+        row.pop("lastErrorCode", None)
+
+
+def _row_eligible(row: Mapping[str, Any], now: float, respect_plans: bool, repair_overslept: bool = False,
+                  fingerprint: str | None = None) -> bool:
     """Whether a stored row may be fetched now, evaluated under the lock.
 
     ``respect_plans`` (on-demand surfaces): stale (older than SERVE_TTL_S) and due (past its plan,
     or no plan yet, or an impossible plan with ``repair_overslept``). Otherwise (the engine, and an
-    explicit refresh): due or stale. Backoff, an adopted reading's hold and a live claim always win.
+    explicit refresh): due or stale. A definitive refusal of the saved login (AUTH_STOP_KINDS) while
+    the row holds the credential ``fingerprint`` names, backoff, an adopted reading's hold and a live
+    claim always win. A refusal of an earlier credential no longer holds the account back.
     """
+    refusal = _standing_refusal(row, fingerprint)
+    if refusal in AUTH_STOP_KINDS:
+        return False
     backoff_until = _num(row.get("backoffUntil"))
+    if refusal is None and _auth_kind(row.get("lastError")) is not None:
+        backoff_until = None  # The wait was for a credential the account no longer has.
     if backoff_until is not None and now < backoff_until:
         return False
     held_until = _num(row.get("heldUntil"))
@@ -341,8 +446,11 @@ class UsageStore:
     def _write_rows(self, rows: dict[str, dict]) -> None:
         atomic_write_json(self.path, {"schemaVersion": SCHEMA_VERSION, "accounts": rows})
 
-    def entries(self, keys: Iterable[str]) -> dict[str, UsageEntry]:
-        """The stored state of each account (an empty entry when nothing is stored)."""
+    def entries(self, keys: Iterable[str], fingerprints: Mapping[str, str] | None = None) -> dict[str, UsageEntry]:
+        """The stored state of each account (an empty entry when nothing is stored). ``fingerprints``
+        (account key -> ``credential_fingerprint`` of its saved row) leaves out a refusal of a
+        credential the account no longer has, with its count and its wait; without it, a stored
+        refusal stands."""
         now = self.clock()
         rows = self._read_rows()
         result: dict[str, UsageEntry] = {}
@@ -360,23 +468,31 @@ class UsageStore:
             claim_until = _num(row.get("claimUntil"))
             held_until = _num(row.get("heldUntil"))
             last_error = row.get("lastError") if isinstance(row.get("lastError"), str) else None
+            backoff_until = _num(row.get("backoffUntil"))
+            error_code = _code(row.get("lastErrorCode"))
+            fingerprint = fingerprints.get(account_key) if fingerprints is not None else None
+            if _auth_kind(last_error) is not None and _standing_refusal(row, fingerprint) is None:
+                # A sign-in or a refresh replaced the refused credential: nothing is known against
+                # the new one yet.
+                failures, last_error, backoff_until, error_code = 0, None, None, None
             if last_error == "http-429":
                 within_ceiling = _rate_limited_trust_ok(last_good, age_s, now)
             else:
                 within_ceiling = age_s is not None and age_s <= TRUST_MAX_AGE_S
             # Staleness the server or the scheduler chose keeps decisions on the last reading. A
             # live claim does too: another collector's result is in flight. So does a live hold:
-            # another machine polls this account and hands its readings over.
-            trust_extended = within_ceiling and (
+            # another machine polls this account and hands its readings over. Never a reading of a
+            # login the server refused: it may never move again.
+            trust_extended = _auth_kind(last_error) is None and within_ceiling and (
                 failures > 0 or (next_poll_at is not None and now < next_poll_at)
                 or (claim_until is not None and now < claim_until)
                 or (held_until is not None and now < held_until))
             result[account_key] = UsageEntry(
                 last_good=last_good, fetched_at=fetched_at, age_s=age_s, last_attempt_at=_num(row.get("lastAttemptAt")),
-                consecutive_failures=failures, last_error=last_error, backoff_until=_num(row.get("backoffUntil")),
+                consecutive_failures=failures, last_error=last_error, backoff_until=backoff_until,
                 next_poll_at=next_poll_at, poll_interval_s=_num(row.get("pollIntervalS")),
                 last_429_at=_num(row.get("last429At")), trust_extended=trust_extended, claim_until=claim_until,
-                held_until=held_until)
+                held_until=held_until, error_code=error_code)
         return result
 
     def _mutate(self, keys: Iterable[str], mutator: Callable[[str, dict], None]) -> None:
@@ -386,9 +502,12 @@ class UsageStore:
                 mutator(account_key, rows.setdefault(account_key, {}))
             self._write_rows(rows)
 
-    def reserve(self, keys: Iterable[str], *, respect_plans: bool, repair_overslept: bool = False) -> dict[str, str]:
+    def reserve(self, keys: Iterable[str], *, respect_plans: bool, repair_overslept: bool = False,
+                fingerprints: Mapping[str, str] | None = None) -> dict[str, str]:
         """Win the right to fetch: re-check eligibility and stamp a bounded claim in one locked pass.
-        Returns account key → claim id. Writes nothing when nothing is eligible."""
+        ``fingerprints`` (account key -> ``credential_fingerprint``) names the credential each request
+        would use: one the server refused for good is never claimed. Returns account key → claim id.
+        Writes nothing when nothing is eligible."""
         keys = list(keys)
         if not keys:
             return {}
@@ -398,7 +517,8 @@ class UsageStore:
             rows = self._read_rows()
             for account_key in keys:
                 row = rows.get(account_key)
-                if row is not None and not _row_eligible(row, now, respect_plans, repair_overslept):
+                fingerprint = fingerprints.get(account_key) if fingerprints is not None else None
+                if row is not None and not _row_eligible(row, now, respect_plans, repair_overslept, fingerprint):
                     continue
                 row = rows.setdefault(account_key, {})
                 claim_id = uuid.uuid4().hex
@@ -409,11 +529,14 @@ class UsageStore:
         return won
 
     def record(self, outcomes: Mapping[str, FetchOutcome], claims: Mapping[str, str],
-               plans: Mapping[str, tuple[float, float]] | None = None) -> set[str]:
+               plans: Mapping[str, tuple[float, float]] | None = None,
+               fingerprints: Mapping[str, str] | None = None) -> set[str]:
         """Merge outcomes fenced by the claims that produced them; a late writer whose claim was
         replaced is ignored. A reading resets the failure fields and stores its plan in the same
         write; a failure never touches the last reading; a skipped request only releases its claim.
-        Returns the accepted keys."""
+        A refusal of the saved login is stored with the credential it refused (``fingerprints``:
+        account key -> ``credential_fingerprint`` of the row the request used) and outlives a
+        transient failure of the same credential. Returns the accepted keys."""
         if not outcomes:
             return set()
         now = self.clock()
@@ -439,15 +562,28 @@ class UsageStore:
                     row["consecutiveFailures"] = 0
                     row["lastError"] = None
                     row["backoffUntil"] = None
+                    for field in _AUTH_FIELDS:
+                        row.pop(field, None)
                 else:
+                    fingerprint = fingerprints.get(account_key) if fingerprints is not None else None
+                    if _auth_kind(row.get("lastError")) is not None and _standing_refusal(row, fingerprint) is None:
+                        _reset_failures(row)  # This request used a credential that replaced the refused one.
                     failures = int(_num(row.get("consecutiveFailures")) or 0) + 1
                     row["consecutiveFailures"] = failures
-                    row["lastError"] = outcome.error
                     rate_limited = outcome.error == "http-429"
                     if rate_limited:
                         row["last429At"] = now
-                    row["backoffUntil"] = now + failure_backoff_s(failures, outcome.retry_after_s,
-                                                                  rate_limited=rate_limited)
+                    if _auth_kind(outcome.error) is not None:
+                        row["lastError"], row["backoffUntil"] = _refusal(row, outcome.error, fingerprint, now)
+                        _store_code(row, outcome.code)
+                    else:
+                        row["backoffUntil"] = now + failure_backoff_s(failures, outcome.retry_after_s,
+                                                                      rate_limited=rate_limited)
+                        if _auth_kind(row.get("lastError")) is None:
+                            # A refusal of this credential outlives a timeout or a 5xx: it is still
+                            # what the account waits on.
+                            row["lastError"] = outcome.error
+                            _store_code(row, outcome.code)
             if accepted:
                 self._write_rows(rows)
         return accepted
@@ -519,16 +655,21 @@ class UsageStore:
         with self._lock():
             rows = self._read_rows()
             found = [rows[account_key] for account_key in keys if account_key in rows and any(
-                rows[account_key].get(field) for field in ("claimId", "consecutiveFailures", "lastError", "backoffUntil"))]
+                rows[account_key].get(field) for field in ("claimId", "consecutiveFailures", "lastError", "backoffUntil",
+                                                           *_AUTH_FIELDS))]
             for row in found:
-                row.update(claimId=None, claimUntil=0.0, consecutiveFailures=0, lastError=None, backoffUntil=None)
+                row.update(claimId=None, claimUntil=0.0)
+                _reset_failures(row)
             if found:
                 self._write_rows(rows)
 
 
 def _log_failure(slot: int, outcome: FetchOutcome) -> None:
-    """One warning per failed request: the slot and the error kind, never the email or a token."""
+    """One warning per failed request: the slot, the error kind and the server's code, never the email,
+    a token or the response body."""
     cause = outcome.error or ""
+    if _code(outcome.code) is not None:
+        cause += f" ({outcome.code})"
     if outcome.retry_after_s is not None:
         cause += f", retry-after {outcome.retry_after_s:.0f}s"
     if outcome.error == "http-429":
@@ -556,12 +697,18 @@ def collect_usage(store: UsageStore, accounts: Sequence[Mapping[str, Any]], canc
     An account held for another machine's readings (``adopt``) is never fetched, and its expired
     token is no sentinel while the hold lasts: the held reading is what it waits on.
 
+    An account whose saved credential the server refused for good (AUTH_STOP_KINDS) is never
+    fetched until the pool row holds another credential, and reads as that refusal: a sentinel,
+    ahead of an expired token. Every surface's pass and the engine's reads come through here, so the
+    stop, the waits of an unexplained 401 and the resumption hold for all of them.
+
     ``scheduled`` (the auto-switch engine, which always passes ``only``) is Claude Swap's explicit
     fetch set: plans do not hold a stale reading back, so a due plan beats the serve TTL (urgent
     cadence); ``scheduled=True`` keeps a valid future plan and repairs only an impossible one,
     ``False`` (escalation) fetches every stale account in ``only``.
     """
     slots = {key(ref(account)): (slot, account) for slot, account in enumerate(accounts, start=1)}
+    fingerprints = {account_key: credential_fingerprint(account) for account_key, (_, account) in slots.items()}
     now_ms = store.clock() * 1000
     sentinels = {account_key: reason for account_key, (_, account) in slots.items()
                  if (reason := request_blocker(account, now_ms)) is not None}
@@ -570,9 +717,11 @@ def collect_usage(store: UsageStore, accounts: Sequence[Mapping[str, Any]], canc
     claims: dict[str, str] = {}
     if requested and not cancel.is_set():
         if scheduled is None:
-            claims = store.reserve(requested, respect_plans=not force, repair_overslept=not force)
+            claims = store.reserve(requested, respect_plans=not force, repair_overslept=not force,
+                                   fingerprints=fingerprints)
         else:
-            claims = store.reserve(requested, respect_plans=False, repair_overslept=scheduled)
+            claims = store.reserve(requested, respect_plans=False, repair_overslept=scheduled,
+                                   fingerprints=fingerprints)
     if claims:
         if on_fetch is not None:
             on_fetch()
@@ -596,8 +745,8 @@ def collect_usage(store: UsageStore, accounts: Sequence[Mapping[str, Any]], canc
                               plans[account_key][0] - now)
             elif outcome.error is not None:
                 _log_failure(slots[account_key][0], outcome)
-        store.record(outcomes, claims, plans)
-    entries = store.entries(slots)
+        store.record(outcomes, claims, plans, fingerprints)
+    entries = store.entries(slots, fingerprints)
     now = store.clock()
     for account_key, entry in entries.items():
         if sentinels.get(account_key) == "token-expired" and entry.held(now):
@@ -605,6 +754,12 @@ def collect_usage(store: UsageStore, accounts: Sequence[Mapping[str, Any]], canc
             # held account): that reading, not this token's refresh, is what the account waits on,
             # so it stays the decision value. The token is refreshed once the hold lapses.
             del sentinels[account_key]
+        refusal = entry.auth_failure
+        if refusal in AUTH_STOP_KINDS and sentinels.get(account_key) in (None, "token-expired"):
+            # No request goes out until the credential changes, and the server's refusal says more
+            # than the token's age. A disabled account or a pool that already says sign-in keeps its
+            # own reason.
+            sentinels[account_key] = refusal
     return {account_key: with_sentinel(entries[account_key], sentinels.get(account_key)) for account_key in slots}
 
 

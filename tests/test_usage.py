@@ -12,7 +12,7 @@ import pytest
 
 import socket
 
-from codex_swap.model import Window, key, ref
+from codex_swap.model import Quota, Window, key, ref
 from codex_swap.usage import FetchOutcome, fetch_outcomes, fetch_quotas, fetch_usage, request_blocker, workspace_id
 
 FAR = 4102444800000
@@ -182,6 +182,54 @@ def test_failures_are_classified_with_retry_after(fake, response, error: str, re
     assert one(fake, response) == FetchOutcome(error=error, retry_after_s=retry_after)
 
 
+# The usage endpoint's refusals of a saved login, as it sends them (synthetic messages where the real
+# one is not known).
+REVOKED = {"error": {"message": "Encountered invalidated oauth token for user, failing request", "type": None,
+                     "code": "token_revoked", "param": None}, "status": 401}
+INVALIDATED = {"error": {"message": "fixture message", "type": None, "code": "token_invalidated", "param": None},
+               "status": 401}
+DEACTIVATED_WORKSPACE = {"detail": {"code": "deactivated_workspace"}}
+
+
+@pytest.mark.parametrize(("response", "error", "code"), [
+    ((401, REVOKED), "auth-revoked", "token_revoked"),
+    ((401, INVALIDATED), "auth-revoked", "token_invalidated"),
+    ((401, {"error": {"message": "Your authentication token has been invalidated. Please sign in again."}}),
+     "auth-revoked", None),
+    ((402, DEACTIVATED_WORKSPACE), "workspace-deactivated", "deactivated_workspace"),
+    ((403, DEACTIVATED_WORKSPACE), "workspace-deactivated", "deactivated_workspace"),
+    ((401, DEACTIVATED_WORKSPACE), "auth-unknown", "deactivated_workspace"),  # Only a 402 or 403 says that.
+    ((401, {"code": "account_deactivated"}), "account-deactivated", "account_deactivated"),
+    ((403, {"error": {"code": "ACCOUNT_SUSPENDED"}}), "account-deactivated", "ACCOUNT_SUSPENDED"),
+    ((402, {"error": "account_deleted"}), "account-deactivated", "account_deleted"),
+    ((401, {"error": {"message": "fixture", "code": "invalid_api_key"}}), "auth-unknown", "invalid_api_key"),
+    ((401, {"error": "not a code, a sentence"}), "auth-unknown", None),
+    ((401, b""), "auth-unknown", None),
+    ((401, b"\xff\xfe not json"), "auth-unknown", None),
+    ((403, b"<html><title>Just a moment...</title></html>"), "http-403", None),
+    ((403, {"detail": {"code": "unsupported_country_region_territory"}}), "http-403",
+     "unsupported_country_region_territory"),
+    ((402, {}), "http-402", None),
+], ids=["revoked", "invalidated", "invalidation message", "402 workspace", "403 workspace", "401 workspace",
+        "account deactivated", "account suspended", "account deleted", "unknown 401 code", "a sentence",
+        "empty 401", "unreadable 401", "403 challenge page", "403 other code", "402 bare"])
+def test_a_refusal_of_the_login_is_classified_by_the_code_in_its_body(fake, response, error: str,
+                                                                      code: str | None) -> None:
+    outcome = one(fake, response)
+    assert outcome == FetchOutcome(error=error, code=code)
+    assert "Encountered" not in repr(outcome) and "fixture" not in repr(outcome), "only the kind and the code"
+
+
+def test_an_error_body_is_read_only_so_far_and_never_raises() -> None:
+    from codex_swap.usage import ERROR_BODY_MAX_BYTES, classify_auth
+    padded = json.dumps({"code": "token_revoked", "padding": "x" * ERROR_BODY_MAX_BYTES}).encode()
+    assert classify_auth(401, padded[:ERROR_BODY_MAX_BYTES]) == ("auth-unknown", None)  # Cut short: no JSON.
+    # Too deep to parse: json raises RecursionError (at this depth on every supported Python).
+    assert classify_auth(401, b"[" * 1_000_000 + b"]" * 1_000_000) == ("auth-unknown", None)
+    assert classify_auth(401, json.dumps({"code": "x" * 65}).encode()) == ("auth-unknown", None)
+    assert classify_auth(401, json.dumps({"code": "token_revoked\x1b[2J"}).encode()) == ("auth-unknown", None)
+
+
 def test_network_failures_and_timeouts_are_their_own_kinds(fake) -> None:
     usage, base = fake
     with socket.socket() as probe:  # A port that is closed by the time the request runs.
@@ -326,3 +374,91 @@ async def test_many_dashboard_ticks_make_one_request_per_account(fake, monkeypat
             if Counting.passes >= passes + 3:
                 break
         assert len(usage.requests) == 2
+
+
+# Refusals through the store, with the real request
+
+
+class StoreClock:
+    def __init__(self) -> None:
+        self.now = time.time()
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def test_a_bare_403_only_backs_off_like_any_failure(fake) -> None:
+    """A 403 that names no code may be an edge proxy's challenge: today's backoff, and the last reading
+    stays trusted while it fails, as for any failure. Nothing waits for a new credential."""
+    import functools
+
+    from codex_swap.usage_store import BACKOFF_BASE_S, UsageStore, collect_usage
+
+    usage, base = fake
+    clock = StoreClock()
+    store = UsageStore(clock=clock)
+    a = account("ws-a")
+    fetch = functools.partial(fetch_outcomes, base=base)
+
+    def collect() -> Any:
+        return collect_usage(store, [a], threading.Event(), fetch=fetch, rng=lambda: 0.5, force=True)[key(ref(a))]
+
+    usage.responses["ws-a"] = (200, usage_body("ws-a", primary={"used_percent": 10, "limit_window_seconds": 18000}))
+    collect()
+    clock.now += 300
+    usage.responses["ws-a"] = (403, b"<html><title>Just a moment...</title></html>")
+    entry = collect()
+    assert (entry.last_error, entry.error_code, entry.sentinel) == ("http-403", None, None)
+    assert entry.backoff_until == clock.now + BACKOFF_BASE_S
+    assert entry.trust_extended and isinstance(entry.decision_value(), Quota)
+    clock.now += BACKOFF_BASE_S - 1
+    collect()
+    assert len(usage.requests) == 2
+    clock.now += 1
+    collect()
+    assert len(usage.requests) == 3, "retried after the usual backoff"
+
+
+def test_the_dashboard_reads_a_refusal_with_its_code(fake, monkeypatch: pytest.MonkeyPatch) -> None:
+    """LocalBackend.usage carries a refusal of the login to the cards (Quota.last_error and error_code),
+    also once it is a sentinel that stops every request."""
+    import functools
+    from pathlib import Path
+
+    from codex_swap import usage_store
+    from codex_swap.local import LocalBackend
+    from codex_swap.pool import paths
+
+    usage, base = fake
+    monkeypatch.setattr(usage_store, "fetch_outcomes", functools.partial(fetch_outcomes, base=base))
+    a = account("ws-a", email="a@example.test")
+    Path(paths.pool_path()).write_text(json.dumps({"version": 3, "accounts": [a], "activeIndex": 0}))
+    usage.responses["ws-a"] = (401, REVOKED)
+    shown = LocalBackend().usage(threading.Event())[key(ref(a))]
+    assert (shown.last_error, shown.error_code, shown.unavailable) == ("auth-revoked", "token_revoked", True)
+    assert LocalBackend().usage(threading.Event(), force=True)[key(ref(a))].last_error == "auth-revoked"
+    assert len(usage.requests) == 1, "never asked again"
+
+
+def test_no_response_body_reaches_the_cache_or_the_log(fake, monkeypatch: pytest.MonkeyPatch, caplog) -> None:
+    import functools
+    import logging
+    from pathlib import Path
+
+    from codex_swap import data_paths, usage_store
+    from codex_swap.local import LocalBackend
+    from codex_swap.pool import paths
+
+    usage, base = fake
+    monkeypatch.setattr(usage_store, "fetch_outcomes", functools.partial(fetch_outcomes, base=base))
+    a = account("ws-a", email="a@example.test")
+    Path(paths.pool_path()).write_text(json.dumps({"version": 3, "accounts": [a], "activeIndex": 0}))
+    usage.responses["ws-a"] = (401, REVOKED)
+    with caplog.at_level(logging.WARNING, logger="codex-swap"):
+        LocalBackend().usage(threading.Event())
+    stored = data_paths.usage_cache_path().read_text()
+    assert '"lastError": "auth-revoked"' in stored and '"lastErrorCode": "token_revoked"' in stored
+    assert "Usage fetch failed for account #1: auth-revoked (token_revoked)" in caplog.text
+    for text in (stored, caplog.text):
+        assert "Encountered" not in text and "invalidated oauth" not in text and a["accessToken"] not in text
+        assert a["refreshToken"] not in text

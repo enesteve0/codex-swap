@@ -20,6 +20,8 @@ from codex_swap.autoswitch import (AllExhaustedEvent, ErrorEvent, NoSwitchEvent,
                                    RestoreEvent, SleepEvent, SwitchEvent, TickOutcome, UnquarantineEvent)
 from codex_swap.proxy import policy
 from codex_swap.settings import AutoSwitchSettings
+from codex_swap.usage import FetchOutcome, classify_auth
+from codex_swap.usage_store import UsageStore, credential_fingerprint
 from test_refresh import FakeTokenEndpoint, Reply, access_token, token_body
 
 
@@ -208,6 +210,77 @@ def test_an_expired_token_on_the_active_account_is_an_idle_hold() -> None:
     assert h.tick() is TickOutcome.NO_ACTION
     assert h.reasons() == ["active-idle"]
     assert h.engine._next_delay(TickOutcome.NO_ACTION) == autoswitch.NO_RESET_FALLBACK_S
+
+
+# The 401 the usage endpoint sent for a revoked login on Dec 5, through the real classifier.
+REVOKED_401 = json.dumps({"error": {"message": "Encountered invalidated oauth token for user, failing request",
+                                    "type": None, "code": "token_revoked", "param": None}, "status": 401}).encode()
+
+
+def revoked() -> FetchOutcome:
+    kind, code = classify_auth(401, REVOKED_401)
+    return FetchOutcome(error=kind, code=code)
+
+
+def test_the_engine_never_switches_to_a_login_the_usage_endpoint_revoked() -> None:
+    """Dec 5: the active account is over its line; the candidates' last good readings say 0% used, but
+    every check of them since answers 401 token_revoked. Those old readings never decide a switch, the
+    candidates are not asked again, and one comes back once it is signed in again."""
+    write_pool()
+    h = Harness()
+    old = Reading(0, 0, age=50 * 60, next_poll=-600)
+    seed(h.clock, {"a": (95, 40), "b": old, "c": old})
+    h.replies.update(a=Reading(95, 40), b=revoked(), c=revoked())
+    before = pool_bytes()
+    assert h.tick() is TickOutcome.BLOCKED
+    assert sorted(h.fetched) == ["b", "c"] and h.reasons() == ["no-comparison"]
+    poll = h.last("poll")
+    assert isinstance(poll, PollEvent) and poll.fetch_errors == {"2": "auth-revoked", "3": "auth-revoked"}
+    assert poll.human().endswith("| others: #2: ? (auth-revoked), #3: ? (auth-revoked)")
+    h.replies["a"] = Reading(100, 60)  # At its limit from its next read on.
+    for _ in range(10):
+        h.clock.advance(60)
+        h.tick()
+    h.clock.advance(86400)
+    h.tick()
+    assert h.switches() == [] and pool_bytes() == before
+    assert (h.fetched.count("b"), h.fetched.count("c")) == (1, 1)
+    assert h.reasons()[-1] == "no-comparison"
+    # b is signed in again: a new credential, read at once, and a target from then on.
+    write_pool([account("a"), account("b", refreshToken="refresh-b-again"), account("c")])
+    h.replies["b"] = Reading(10, 10)
+    assert h.tick() is TickOutcome.SWITCHED
+    assert pinned_name() == "b" and h.switches()[-1].trigger == "at-limit"
+    assert (h.fetched.count("b"), h.fetched.count("c")) == (2, 1)
+
+
+def test_an_active_login_the_usage_endpoint_revoked_fails_over() -> None:
+    """The active account's own check answers 401 token_revoked: its recent reading no longer counts,
+    and the engine fails over after the unhealthy ticks, as for any unreadable active account."""
+    write_pool()
+    h = Harness()
+    seed(h.clock, {"a": Reading(20, 10, age=200, next_poll=-1), "b": (10, 10), "c": (40, 10)})
+    h.replies["a"] = revoked()
+    outcomes = [h.tick() for _ in range(3)]
+    assert outcomes == [TickOutcome.NO_ACTION, TickOutcome.NO_ACTION, TickOutcome.SWITCHED]
+    assert h.reasons() == ["active-usage-unknown"] * 2 and h.switches()[-1].trigger == "failover"
+    assert pinned_name() == "b" and h.fetched.count("a") == 1
+
+
+def test_a_refusal_of_the_active_login_beats_its_expired_token() -> None:
+    """An expired token on the active account is an idle-hold (a router refreshes it when it uses it),
+    but not once the usage endpoint refused that very credential: it counts toward failover."""
+    expired = account("a", expiresAt=1)
+    write_pool([expired, account("b")])
+    h = Harness()
+    seed(h.clock, {"a": Reading(95, 10, age=600), "b": (10, 10)})
+    store = UsageStore(clock=h.clock)
+    claims = store.reserve([keyof("a")], respect_plans=False)  # Refused before the token expired.
+    assert store.record({keyof("a"): revoked()}, claims,
+                        fingerprints={keyof("a"): credential_fingerprint(expired)}) == {keyof("a")}
+    outcomes = [h.tick() for _ in range(3)]
+    assert outcomes == [TickOutcome.NO_ACTION, TickOutcome.NO_ACTION, TickOutcome.SWITCHED]
+    assert "active-idle" not in h.reasons() and pinned_name() == "b"
 
 
 def test_no_saved_accounts_and_no_candidates() -> None:
@@ -478,6 +551,31 @@ def test_a_target_near_expiry_is_refreshed_through_the_shared_lease_before_it_is
         assert saved["accounts"][2]["refreshToken"] == "refresh-c-2"
         assert saved["accounts"][1].get("authInvalidatedAt"), "the shared protocol marks an invalidated login"
         assert "account-quarantined" in live.kinds()
+    finally:
+        endpoint.close()
+
+
+def test_a_switch_target_that_is_also_codexs_own_login_is_quarantined_never_a_network_error() -> None:
+    """The switch-time freshen of the only candidate meets Codex's own login: a quarantine with its
+    reason, then no viable target. Never "could not freshen any candidate (network?)"."""
+    from pathlib import Path
+
+    from codex_swap.pool import paths
+    endpoint = FakeTokenEndpoint()
+    try:
+        clock = Clock()
+        soon = int(clock() * 1000) + 5 * 60_000  # inside FRESHEN_BUFFER_MS, not expired: read, then freshened
+        (Path(paths.codex_home()) / "auth.json").write_text(json.dumps({"tokens": {"refresh_token": "refresh-b"}}))
+        write_pool([account("a"), account("b", expiresAt=soon)])
+        live = Harness(clock=clock, freshen=functools.partial(refresh.ensure_fresh, auth_base=endpoint.base))
+        seed(clock, {"a": (92, 10), "b": (10, 10)})
+        before = pool_bytes()
+        assert live.tick() is TickOutcome.BLOCKED
+        assert live.kinds()[-2:] == ["account-quarantined", "no-switch"] and "error" not in live.kinds()
+        quarantined = live.last("account-quarantined")
+        assert isinstance(quarantined, QuarantineEvent) and (quarantined.number, quarantined.reason) == ("2", "codex-login")
+        assert live.last("no-switch").reason == "no-viable-target"
+        assert endpoint.count() == 0 and pool_bytes() == before
     finally:
         endpoint.close()
 

@@ -191,11 +191,15 @@ class LocalBackend:
                 # A newer cached quota names no plan: keep the stored reading's, with its own time, as
                 # `coswap list` shows it.
                 quota = dataclasses.replace(quota, plan_type=entry.plan_type, plan_at=entry.fetched_at * 1000)
-            kind = failure_kind(entry.last_error) if entry.sentinel is None else None
+            # The last failure, for "usage unavailable · …" or the usage endpoint's refusal of the
+            # login, unless another sentinel says why instead, as `coswap list` words it
+            # (switcher.usage_lines). A refusal's sentinel is the refusal itself.
+            # An expired token the engine could not refresh for good shows that failure, as `list` does.
+            from .switcher import stuck_refresh
+            kind = (failure_kind(entry.last_error) if entry.sentinel in (None, entry.auth_failure)
+                    or stuck_refresh(entry) is not None else None)
             if quota is not None and kind is not None:
-                # The last failure, for "usage unavailable · …", unless a sentinel says why instead,
-                # as `coswap list` words it (switcher.usage_lines).
-                quota = dataclasses.replace(quota, last_error=kind)
+                quota = dataclasses.replace(quota, last_error=kind, error_code=entry.error_code)
             if quota is not None:
                 found[account_key] = quota
         return found
@@ -206,13 +210,14 @@ class LocalBackend:
         that fetches only what is due (``only`` limits what may be fetched)."""
         return self._collect(cancel or threading.Event(), only=only)
 
-    def switch_decisions(self, items: list[Row]) -> dict[str, Quota | str | None]:
+    def switch_decisions(self, items: list[Row], *, store_only: bool = False) -> dict[str, Quota | str | None]:
         """The value each account's usage-aware switch is decided on (``AccountUsage.decision``), from
         one store pass that fetches only what is due: what `switch --strategy` and the dashboard's
-        Best pick compare."""
+        Best pick compare. ``store_only`` reads the store without any request (bare rotation, which
+        only skips the logins the usage endpoint refused)."""
         from .usage_store import UsageEntry
         now = time.time()
-        found = self.account_usage()
+        found = self.account_usage(only=() if store_only else None)
         return {key(row.ref): (found.get(key(row.ref)) or AccountUsage(UsageEntry())).decision(now)[0]
                 for row in items}
 
@@ -438,9 +443,6 @@ class LocalBackend:
         return found
 
     # Sign-in
-
-    def add(self, target: AccountRef | None) -> str:
-        return self.sign_in(target).message
 
     def sign_in(self, target: AccountRef | None, *,
                 check: Callable[[AccountRef, dict[str, Any]], None] | None = None) -> Any:

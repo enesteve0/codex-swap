@@ -453,9 +453,10 @@ Object.assign(ops, {
 // and what it wrote), so a test can prove a pre-write manager saved after Python's write, and so
 // is every change to its session affinity. `nativeOpenai` selects the app router's mode, and
 // `forcedAccountIndex` starts it with upstream's ephemeral per-invocation pin (issue #623), which
-// Codex Swap's `coswap run <account>` ports by account identity.
+// Codex Swap's `coswap run <account>` ports by account identity. `rejections` maps an access token to
+// the {status, body} the fake upstream answers every request it presents (a revoked login's 401).
 Object.assign(ops, {
-  async router_session({nativeOpenai, forcedAccountIndex}, io) {
+  async router_session({nativeOpenai, forcedAccountIndex, rejections}, io) {
     const http = await import("node:http");
     const {AccountManager} = await lib("accounts.js");
     const ids = await lib("storage/record-identity.js");
@@ -548,7 +549,11 @@ Object.assign(ops, {
         token: (req.headers.authorization ?? "").replace(/^Bearer\s+/i, ""), input: null};
       try { entry.input = JSON.parse(body).input ?? null; } catch { /* not JSON */ }
       upstreamLog.push(entry);
-      if (entry.path.endsWith("/codex/responses")) {
+      const rejection = rejections?.[entry.token];
+      if (rejection) {
+        res.writeHead(rejection.status, {"content-type": "application/json"});
+        res.end(JSON.stringify(rejection.body));
+      } else if (entry.path.endsWith("/codex/responses")) {
         const hold = holds.get(entry.input);
         let reply = "ok";
         if (hold) {
