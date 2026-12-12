@@ -89,6 +89,18 @@ def write_private(path: str, content: str) -> None:
         handle.write(content)
 
 
+def _copy_private(source: str, target: str) -> None:
+    """Copy ``source`` into a new file ``target`` that only its owner can read (0600, like the pool).
+
+    A backup holds every saved login's refresh token. Upstream's fs.copyFile keeps the pool's mode;
+    shutil.copyfile would create the copy with the umask's (0644 under the common 022). O_BINARY keeps
+    Windows from translating line endings in the copy."""
+    with open(source, "rb") as reader:
+        descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+        with os.fdopen(descriptor, "wb") as writer:
+            shutil.copyfileobj(reader, writer)
+
+
 def _unlink_quietly(path: str) -> None:
     try:
         os.unlink(path)
@@ -199,7 +211,8 @@ def _backup_min_interval_ms() -> int:
 
 def _rotate_backups(path: str, next_accounts: list[Any]) -> None:
     """Keep .bak, .bak.1, .bak.2 like upstream, skipping rotation inside the throttle window
-    when the credentials on disk are unchanged (storage.js:217-394). Best effort."""
+    when the credentials on disk are unchanged (storage.js:217-394). Best effort. Every copy is
+    staged owner-only, then renamed into place."""
     try:
         age_ms = _now_ms() - os.stat(backup_path(path)).st_mtime * 1000
     except OSError:
@@ -220,11 +233,11 @@ def _rotate_backups(path: str, next_accounts: list[Any]) -> None:
             if os.path.exists(previous):
                 target = backup_path(path, index)
                 stage = f"{target}.rotate.{nonce}.slot-{index}.tmp"
-                shutil.copyfile(previous, stage)
+                _copy_private(previous, stage)
                 staged.append((stage, target))
         latest = backup_path(path)
         stage = f"{latest}.rotate.{nonce}.latest.tmp"
-        shutil.copyfile(path, stage)
+        _copy_private(path, stage)
         staged.append((stage, latest))
         for stage, target in staged:
             retry_transient(lambda: os.replace(stage, target))

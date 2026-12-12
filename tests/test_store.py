@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -107,6 +108,31 @@ def test_backups_rotate_three_deep_and_skip_unchanged_credentials(pool_path: str
     store.transaction(lambda pool: {**pool, "affinityGeneration": 9})
     assert json.loads(Path(store.backup_path(pool_path)).read_text())["affinityGeneration"] == 2
     assert not [name for name in os.listdir(os.path.dirname(pool_path)) if ".rotate." in name or name.endswith(".tmp")]
+
+
+@pytest.mark.parametrize("writer", ["python", pytest.param("upstream", marks=oracle.requires_oracle)])
+def test_backups_are_owner_only_like_the_pool(pool_path: str, temp_home: Path, monkeypatch: pytest.MonkeyPatch,
+                                              writer: str) -> None:
+    """A backup holds every saved login's refresh token, so it is as private as the pool: upstream's
+    fs.copyFile keeps the pool's 0600. Under the common umask 022 a copy made with the umask's mode is
+    readable by everyone. On every platform the newest backup is the previous pool, byte for byte."""
+    monkeypatch.setenv("CODEX_AUTH_STORAGE_BACKUP_MIN_INTERVAL_MS", "0")
+    umask = os.umask(0o022)
+    try:
+        for generation in range(4):
+            before = Path(pool_path).read_bytes() if os.path.exists(pool_path) else b""
+            revised = _pool(ACCOUNT, affinityGeneration=generation)
+            if writer == "python":
+                store.transaction(lambda _, revised=revised: revised)
+            else:
+                oracle.call("save", temp_home, data=revised,
+                            env=oracle.safe_env(temp_home, CODEX_AUTH_STORAGE_BACKUP_MIN_INTERVAL_MS="0"))
+    finally:
+        os.umask(umask)
+    assert Path(store.backup_path(pool_path)).read_bytes() == before
+    if os.name != "nt":  # Windows has no POSIX modes.
+        modes = {index: stat.S_IMODE(os.stat(store.backup_path(pool_path, index)).st_mode) for index in range(3)}
+        assert modes == {0: 0o600, 1: 0o600, 2: 0o600}
 
 
 @oracle.requires_oracle
